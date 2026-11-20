@@ -323,6 +323,12 @@ export class Household {
     return new AnimeMove(this.shared.db, this.organizationId, this.library, this.shared.anime, this.tmdb).run();
   }
 
+  /** The anime id list: AniList entries, their TMDB places and the seasons they make up. */
+  async animeIds(): Promise<AnimeIds> {
+    await this.shared.anime.ids.ready().catch(() => {});
+    return this.shared.anime.ids;
+  }
+
   /** AniList, for the dashboard's Fix Match search. */
   get anilist(): Anilist {
     return this.shared.anime.anilist;

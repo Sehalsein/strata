@@ -37,6 +37,33 @@ const linked = (id: number, format: string, english: string, extra: object = {})
 
 const NOW = Math.floor(Date.now() / 1000);
 const MEDIA: Record<number, AnilistTitle> = {
+  // Frieren: the show (its first season), finished.
+  154587: {
+    ...linked(154587, "TV", "Frieren"),
+    title: { english: "Frieren", romaji: "Sousou no Frieren", native: "葬送のフリーレン" },
+    description: "The <i>journey</i> begins.<br><br>More &amp; more.",
+    status: "FINISHED",
+    episodes: 28,
+    duration: 24,
+    genres: ["Adventure", "Fantasy"],
+    averageScore: 91,
+    startDate: { year: 2023, month: 9, day: 29 },
+    endDate: { year: 2024, month: 3, day: 22 },
+    bannerImage: "https://img.anili.st/banner/154587.jpg",
+    studios: { nodes: [{ name: "Madhouse", isAnimationStudio: true }, { name: "Aniplex", isAnimationStudio: false }] },
+    trailer: { id: "yt123", site: "youtube" },
+    relations: {
+      edges: [
+        // Its own second season: a season on its page, not a related title.
+        { relationType: "SEQUEL", node: linked(182255, "TV", "Frieren Season 2") },
+        { relationType: "ADAPTATION", node: { ...linked(1, "MANGA", "Frieren (manga)"), type: "MANGA" } },
+        { relationType: "SIDE_STORY", node: linked(301, "MOVIE", "Frieren: The Movie") },
+        { relationType: "SEQUEL", node: linked(300, "TV", "Frieren Season 3") },
+        { relationType: "CHARACTER", node: linked(302, "TV", "Someone else") },
+      ],
+    },
+    recommendations: { nodes: [{ mediaRecommendation: linked(999, "TV", "Only On AniList") }, { mediaRecommendation: { ...linked(666, "TV", "Adult"), isAdult: true } }, { mediaRecommendation: null }] },
+  },
   // Frieren season 2: airing, episode 4 next.
   182255: {
     ...linked(182255, "TV", "Frieren Season 2"),
@@ -107,44 +134,58 @@ const catalog = () => new CatalogService(tmdb, library, progress, settings, { id
 const ref = (text: string) => parseRef(text)!;
 
 describe("AniList title pages", () => {
-  test("a show: AniList's data in TMDB's page shape, TMDB's backdrop, other seasons and recommendations as AniList cards", async () => {
+  test("a show: AniList's data in TMDB's page shape, every season on it, TMDB's backdrop, related titles and recommendations as AniList cards", async () => {
+    // Its second season's ref opens the show.
     const page = (await catalog().anilistTitle("u", ref("anilist:show:182255"))) as Record<string, any>;
     expect(page).toMatchObject({
       type: "show",
-      ref: "anilist:show:182255",
+      ref: "anilist:show:154587",
       tmdbId: 209867,
       imdbId: null,
-      title: "Frieren Season 2",
+      title: "Frieren",
       tagline: null,
-      overview: "The journey continues.\n\nMore & more.",
+      overview: "The journey begins.\n\nMore & more.",
       year: 2023,
-      firstAirDate: "2026-01-16",
+      firstAirDate: "2023-09-29",
+      // Where it stands now is its latest season's: airing.
       lastAirDate: null,
       status: "Returning Series",
       genres: ["Adventure", "Fantasy"],
-      rating: 9,
+      rating: 9.1,
       ratings: null,
       certification: "PG",
-      posterUrl: "https://img.anili.st/182255.jpg",
+      posterUrl: "https://img.anili.st/154587.jpg",
       backdropUrl: "https://image.tmdb.org/t/p/w1280/frieren.jpg",
       cast: [],
       trailer: { site: "youtube", key: "yt123", name: "Trailer" },
       available: [],
       inWatchlist: false,
       upNext: { season: 1, episode: 1, positionMs: 0, available: false },
-      anime: { anilistId: 182255, romaji: "Sousou no Frieren 2nd Season", native: "葬送のフリーレン 第2期", studios: ["Madhouse"], score: 90, nextEpisode: { episode: 4, airsAt: (NOW + 86_400) * 1000 } },
+      anime: { anilistId: 154587, romaji: "Sousou no Frieren", native: "葬送のフリーレン", studios: ["Madhouse"], score: 91, nextEpisode: { episode: 4, airsAt: (NOW + 86_400) * 1000 } },
     });
     expect(page.videos).toEqual([{ key: "yt123", name: "Trailer", type: "Trailer", url: "https://www.youtube.com/watch?v=yt123", thumbnailUrl: "https://i.ytimg.com/vi/yt123/hqdefault.jpg" }]);
-    expect(page.seasons).toEqual([{ season: 1, name: "Episodes", episodeCount: 10, airDate: "2026-01-16", posterUrl: "https://img.anili.st/182255.jpg", availableEpisodes: 0 }]);
-    // Sequels first; manga and other relations left out.
+    expect(page.seasons).toEqual([
+      { season: 1, name: "Season 1", episodeCount: 28, airDate: "2023-09-29", posterUrl: "https://img.anili.st/154587.jpg", availableEpisodes: 0 },
+      { season: 2, name: "Season 2", episodeCount: 10, airDate: "2026-01-16", posterUrl: "https://img.anili.st/182255.jpg", availableEpisodes: 0 },
+    ]);
+    // Sequels first; its own seasons, manga and other relations left out.
     expect(page.related.map((c: any) => [c.ref, c.badge])).toEqual([
       ["anilist:show:300", "Sequel"],
-      ["anilist:show:154587", "Prequel"],
       ["anilist:movie:301", "Side Story"],
     ]);
-    expect(page.related[1].tmdbId).toBe(209867);
     // Adult recommendations are left out.
     expect(page.recommendations.map((c: any) => c.ref)).toEqual(["anilist:show:999"]);
+  });
+
+  test("Play continues across seasons: after the first season's last episode, the second's first", async () => {
+    const watched = (titleId: number, episode: number) => ({ source: "anilist", mediaType: "episode", titleId, season: 1, episode, positionMs: 0, durationMs: 1, completed: true, updatedAt: 1 });
+    const store = { ...(progress as object), forShow: async (_: string, show: TitleRef) => (show.id === 154587 ? [watched(154587, 28)] : []) } as never;
+    const files = { availability: async () => new Map(), filesFor: async (show: TitleRef) => (show.id === 182255 ? [{ season: 1, episode: 1, provider: "torbox" }] : []) } as never;
+    const service = new CatalogService(tmdb, files, store, settings, { ids: ids(), anilist: { title: async (id: number) => MEDIA[id] ?? null } as unknown as Anilist, kitsu });
+    const page = (await service.anilistTitle("u", ref("anilist:show:154587"))) as Record<string, any>;
+    expect(page.upNext).toEqual({ season: 2, episode: 1, positionMs: 0, available: true });
+    expect(page.available).toEqual(["torbox"]);
+    expect(page.seasons.map((s: any) => s.availableEpisodes)).toEqual([0, 1]);
   });
 
   test("a title only AniList has: its banner as the backdrop, no TMDB id", async () => {
@@ -155,12 +196,12 @@ describe("AniList title pages", () => {
     expect(page.seasons[0].episodeCount).toBe(3);
   });
 
-  test("season 1: TMDB's names where Fribb maps the title, AniList's numbers, and what's still to air", async () => {
-    const season = (await catalog().anilistSeason("u", ref("anilist:show:182255"), 1))!;
-    expect(season).toMatchObject({ season: 1, name: "Episodes", posterUrl: "https://img.anili.st/182255.jpg" });
+  test("a later season is its AniList entry: TMDB's names where Fribb maps it, AniList's numbers, and what's still to air", async () => {
+    const season = (await catalog().anilistSeason("u", ref("anilist:show:154587"), 2))!;
+    expect(season).toMatchObject({ season: 2, name: "Season 2", posterUrl: "https://img.anili.st/182255.jpg" });
     expect(season.episodes).toHaveLength(10);
-    // AniList's episode 1 is TMDB's S1 E29.
-    expect(season.episodes[0]).toMatchObject({ season: 1, episode: 1, name: "TMDB E29", overview: "Overview 29", stillUrl: "https://image.tmdb.org/t/p/w780/s29.jpg", runtimeMinutes: 24, airDate: "2026-01-16" });
+    // AniList's episode 1 of the second season is TMDB's S1 E29.
+    expect(season.episodes[0]).toMatchObject({ season: 2, episode: 1, name: "TMDB E29", overview: "Overview 29", stillUrl: "https://image.tmdb.org/t/p/w780/s29.jpg", runtimeMinutes: 24, airDate: "2026-01-16" });
     expect(season.episodes[2]!.name).toBe("TMDB E31");
     // TMDB doesn't have it yet; AniList's schedule says when it airs.
     expect(season.episodes[3]).toMatchObject({ episode: 4, name: "Episode 4", airDate: "2026-02-06", stillUrl: null });
@@ -171,7 +212,10 @@ describe("AniList title pages", () => {
     const service = catalog();
     const season = (await service.anilistSeason("u", ref("anilist:show:999"), 1))!;
     expect(season.episodes.map((e) => e.name)).toEqual(["Episode 1", "Episode 2", "Episode 3"]);
-    expect(await service.anilistSeason("u", ref("anilist:show:182255"), 2)).toBeNull();
+    expect(await service.anilistSeason("u", ref("anilist:show:999"), 2)).toBeNull();
+    expect(await service.anilistSeason("u", ref("anilist:show:154587"), 3)).toBeNull();
+    // Season 1 is the show's own first season, whichever season's ref asks.
+    expect((await service.anilistSeason("u", ref("anilist:show:182255"), 1))!.episodes[0]).toMatchObject({ season: 1, episode: 1, name: "TMDB E1" });
     expect(await service.anilistSeason("u", ref("anilist:movie:21519"), 1)).toBeNull();
   });
 
@@ -195,7 +239,7 @@ describe("AniList title pages", () => {
     const service = catalog();
     expect(await service.anilistTitle("u", ref("anilist:show:666"))).toBeNull();
     expect(await service.anilistTitle("u", ref("anilist:show:12345"))).toBeNull();
-    expect(await service.anilistTitle("u", ref("anilist:movie:182255"))).toBeNull();
+    expect(await service.anilistTitle("u", ref("anilist:movie:154587"))).toBeNull();
   });
   test("an absurd episode count from AniList is capped, and only TMDB's seasons are asked for", async () => {
     const asked: number[] = [];
@@ -233,7 +277,8 @@ describe("AniList titles in the person's rows", () => {
       watchlist: [{ userId: "u", source: "anilist", type: "movie", titleId: 21519 }, { userId: "u", source: "anilist", type: "show", titleId: 999 }],
     })).homeProfile("u");
     const byId = Object.fromEntries(shelves.map((s) => [s.id, s.items]));
-    expect(byId.continue).toMatchObject([{ ref: "anilist:show:182255", title: "Frieren Season 2", posterUrl: "https://img.anili.st/182255.jpg", episode: { season: 1, episode: 2, name: "TMDB E30", stillUrl: "https://image.tmdb.org/t/p/w780/s30.jpg" } }]);
+    // Frieren's second season is the show's season 2.
+    expect(byId.continue).toMatchObject([{ ref: "anilist:show:154587", title: "Frieren", posterUrl: "https://img.anili.st/182255.jpg", episode: { season: 2, episode: 2, name: "TMDB E30", stillUrl: "https://image.tmdb.org/t/p/w780/s30.jpg" } }]);
     // Frieren S2 is in progress (not Up Next); 999's episode 3 is its last.
     expect(byId.nextUp).toBeUndefined();
     expect(byId.watchlist).toMatchObject([{ ref: "anilist:movie:21519", tmdbId: 372058 }, { ref: "anilist:show:999", title: "Only On AniList" }]);
@@ -243,9 +288,12 @@ describe("AniList titles in the person's rows", () => {
     const shelves = await service(rows({ completed: [row(999, 1, { completed: true })] })).homeProfile("u");
     expect(shelves.find((s) => s.id === "nextUp")!.items).toMatchObject([{ ref: "anilist:show:999", episode: { season: 1, episode: 2, name: "Episode 2" } }]);
     const catalog = service(rows({}));
-    expect(await catalog.nextEpisode(ref("anilist:show:182255"), 1, 2)).toMatchObject({ season: 1, episode: 3, name: "TMDB E31" });
+    // Autoplay is asked about the entry the library keeps; the answer is numbered as the apps number it.
+    expect(await catalog.nextEpisode(ref("anilist:show:182255"), 1, 2)).toMatchObject({ season: 2, episode: 3, name: "TMDB E31", stored: { titleId: 182255, season: 1, episode: 3 } });
     // Episode 4 hasn't aired.
     expect(await catalog.nextEpisode(ref("anilist:show:182255"), 1, 3)).toBeNull();
+    // The first season's last episode: the second season's first.
+    expect(await catalog.nextEpisode(ref("anilist:show:154587"), 1, 28)).toMatchObject({ season: 2, episode: 1, stored: { titleId: 182255, season: 1, episode: 1 } });
   });
 });
 

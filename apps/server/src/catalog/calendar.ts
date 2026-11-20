@@ -3,7 +3,7 @@ import { timed } from "../api/timing";
 import type { Library } from "../library";
 import type { ProgressStore } from "../progress";
 import type { Anilist } from "./anime/anilist";
-import type { AnimeEntry, AnimeIds } from "./anime/ids";
+import { entryTarget, type AnimeEntry, type AnimeIds } from "./anime/ids";
 import { resolveEpisode } from "./anime/match";
 import { formatRef, parseRef, tmdbRef, type TitleRef } from "./ref";
 import { imageUrl, type Tmdb, type TmdbSeason, type TmdbShow } from "./tmdb";
@@ -233,7 +233,10 @@ export class CalendarService {
           const s = await this.tmdb.show(r.titleId).catch(() => null);
           if (s) found = { title: s.name, poster: imageUrl(s.poster_path, "w342"), backdrop: imageUrl(s.backdrop_path, "w780"), tmdbId: s.id, next: showUpcoming(s, isoDate(today - DAY_S)) };
         } else if (this.anime) {
-          const m = await this.anime.anilist.title(r.titleId).catch(() => null);
+          // A show's next episode is its latest season's.
+          await this.anime.ids.ready().catch(() => {});
+          const latestId = r.type === "show" ? this.anime.ids.seasons(r.titleId).at(-1)! : r.titleId;
+          const m = await this.anime.anilist.title(latestId).catch(() => null);
           if (m && !m.isAdult) {
             const tmdbId = this.anime.ids.anilist(r.titleId)?.tmdbTv;
             found = { title: m.title.english || m.title.romaji || "", poster: m.coverImage?.large ?? null, backdrop: m.bannerImage ?? null, ...(tmdbId ? { tmdbId } : {}), next: anilistUpcoming(m, r.type, today * 1000) };
@@ -295,7 +298,9 @@ export class CalendarService {
     await Promise.all(
       all.map(async (e) => {
         const show = parseRef(e.ref);
-        e.available = !!show && e.season !== null && (await this.library.filesFor(show, e.season, e.episode)).length > 0;
+        if (!show || e.season === null) return void (e.available = false);
+        const at = this.anime && show.source === "anilist" ? entryTarget(this.anime.ids, { source: show.source, mediaType: "episode", titleId: show.id, season: e.season, episode: e.episode }) : null;
+        e.available = (await this.library.filesFor(at ? { ...show, id: at.titleId } : show, at?.season ?? e.season, e.episode)).length > 0;
       }),
     );
     return all.sort((a, b) => key(a).localeCompare(key(b)) || a.title.localeCompare(b.title));
@@ -330,20 +335,23 @@ export class CalendarService {
   private async anilistShowEpisodes(anilistIds: number[], from: number, to: number): Promise<CalendarEpisode[]> {
     if (!anilistIds.length || !this.anime) return [];
     const { anilist, ids } = this.anime;
-    const airing = await anilist.airing(anilistIds, from, to);
+    // Each show (by its first season, however it's listed) and every one of its seasons.
+    const seasonIds = [...new Set(anilistIds.flatMap((id) => ids.seasons(ids.showOf(id).id)))];
+    const airing = await anilist.airing(seasonIds, from, to);
     const media = new Map((await Promise.all([...new Set(airing.map((a) => a.mediaId))].map((id) => anilist.title(id).catch(() => null)))).filter((m) => !!m).map((m) => [m!.id, m!]));
     return airing.flatMap((a) => {
       const m = media.get(a.mediaId);
       if (!m || m.isAdult) return [];
       const tmdbId = ids.anilist(a.mediaId)?.tmdbTv;
+      const show = ids.showOf(a.mediaId);
       return [
         {
-          ref: formatRef({ source: "anilist", type: "show", id: a.mediaId }),
+          ref: formatRef({ source: "anilist", type: "show", id: show.id }),
           ...(tmdbId ? { tmdbId } : {}),
           title: m.title.english?.trim() || m.title.romaji?.trim() || "",
           posterUrl: m.coverImage?.extraLarge ?? m.coverImage?.large ?? null,
           backdropUrl: m.bannerImage ?? null,
-          season: 1,
+          season: show.season,
           episode: a.episode,
           name: null,
           airsAt: new Date(a.airingAt * 1000).toISOString(),
