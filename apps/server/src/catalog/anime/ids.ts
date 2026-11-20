@@ -47,6 +47,8 @@ export class AnimeIds {
   private byMal = new Map<number, AnimeEntry>();
   private byTv = new Map<number, AnimeEntry[]>();
   private byMovie = new Map<number, AnimeEntry>();
+  /** A show's seasons (AniList ids, first first), by any of them. See `seasons`. */
+  private seasonsByAnilist = new Map<number, number[]>();
   private loadedAt = 0;
   private loading = new SharedWork<"list", void>();
 
@@ -104,6 +106,31 @@ export class AnimeIds {
     return this.byMovie.get(tmdbId);
   }
 
+  /**
+   * The seasons of the show an AniList entry is a season of: the TV entries (TV and ONA,
+   * not films, OVAs or specials) the id list maps to the same TMDB show, in TMDB order,
+   * as AniList ids. The first is the show's id. Just `[anilistId]` for an entry the list
+   * doesn't group (no TMDB show, or not a TV season).
+   */
+  seasons(anilistId: number): number[] {
+    return this.seasonsByAnilist.get(anilistId) ?? [anilistId];
+  }
+
+  /** The show (its first season's AniList id) an AniList entry belongs to, and which season it is. */
+  showOf(anilistId: number): { id: number; season: number } {
+    const seasons = this.seasons(anilistId);
+    return { id: seasons[0]!, season: seasons.indexOf(anilistId) + 1 };
+  }
+
+  /**
+   * The AniList entry for a show's season `n`; the show itself for its season 1. Undefined
+   * when it has no such season, or `showId` is a later season rather than the show.
+   */
+  seasonEntry(showId: number, n: number): number | undefined {
+    const seasons = this.seasons(showId);
+    return seasons[0] === showId ? seasons[n - 1] : undefined;
+  }
+
   /** Replaces the index (also used by tests). */
   index(raw: RawEntry[]) {
     this.byAnilist.clear();
@@ -111,6 +138,7 @@ export class AnimeIds {
     this.byMal.clear();
     this.byTv.clear();
     this.byMovie.clear();
+    this.seasonsByAnilist.clear();
     // Downloaded data: only whole numbers in range go into TMDB paths and episode math.
     const id = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 && (v as number) < 1e9 ? (v as number) : undefined);
     const count = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 && (v as number) < 10_000 ? (v as number) : undefined);
@@ -144,7 +172,11 @@ export class AnimeIds {
         this.byTv.set(entry.tmdbTv, list);
       }
     }
-    for (const list of this.byTv.values()) list.sort((a, b) => (a.tmdbSeason ?? 0) - (b.tmdbSeason ?? 0) || a.tmdbOffset - b.tmdbOffset);
+    for (const list of this.byTv.values()) {
+      list.sort((a, b) => (a.tmdbSeason ?? 0) - (b.tmdbSeason ?? 0) || a.tmdbOffset - b.tmdbOffset);
+      const seasons = [...new Set(list.filter(isTvSeason).map((e) => e.anilistId!))];
+      if (seasons.length > 1) for (const id of seasons) this.seasonsByAnilist.set(id, seasons);
+    }
     this.loadedAt = Date.now();
   }
 
@@ -191,6 +223,14 @@ export class AnimeIds {
       episode_offset: r.episode_offset,
     }));
   }
+}
+
+/** Entry types that are a show's seasons; films, OVAs and specials stay titles of their own. */
+const SEASON_TYPES = new Set(["TV", "ONA"]);
+
+/** A TV season (or cour) of its TMDB show, on AniList: what `seasons` groups. */
+function isTvSeason(e: AnimeEntry): boolean {
+  return !!e.anilistId && !!e.tmdbTv && e.tmdbSeason !== 0 && (e.type === undefined || SEASON_TYPES.has(e.type));
 }
 
 /** Where the downloaded anime id list is kept between starts. */
@@ -289,4 +329,16 @@ export function tmdbEpisodeOf(entry: AnimeEntry, n: number, tmdbSeasons: { seaso
     remaining -= s.episodes;
   }
   return null;
+}
+
+/**
+ * An AniList episode as the library and progress keep it: each season is its own AniList
+ * entry, numbered from 1, so the show's S{n}E{e} is its season-n entry's S1E{e}. Anything
+ * else (TMDB's, a film, an entry's own season 1, a season the show doesn't have) is
+ * returned as it is.
+ */
+export function entryTarget<T extends { source: string; mediaType: string; titleId: number; season?: number | null; episode?: number | null }>(ids: AnimeIds, target: T): T {
+  if (target.source !== "anilist" || target.mediaType !== "episode" || !target.season || target.season === 1) return target;
+  const entry = ids.seasonEntry(target.titleId, target.season);
+  return entry ? { ...target, titleId: entry, season: 1 } : target;
 }

@@ -211,7 +211,8 @@ export class PlaybackService {
     private readonly ffmpeg: () => FfmpegInfo | null,
     private readonly torbox: () => TorboxClient | null,
     private readonly discovery: Discovery,
-    private readonly findNextEpisode: (show: TitleRef, season: number, episode: number) => Promise<EpisodeRef | null>,
+    /** The episode after one, as the apps number it; `stored` where the library keeps it apart (an AniList show's later season). */
+    private readonly findNextEpisode: (show: TitleRef, season: number, episode: number) => Promise<(EpisodeRef & { stored?: { titleId: number; season: number; episode: number } }) | null>,
     /** Told when a TorBox torrent is played, so housekeeping keeps it. */
     private readonly onPlayedTorrent: (torrentId: number) => void = () => {},
     /** Subtitles from the household's subtitle add-ons, as tracks (never throws, never slow for long). */
@@ -287,7 +288,7 @@ export class PlaybackService {
     }
 
     const [next, online, segments] = await Promise.all([nextLookup, onlineLookup, segmentsLookup]);
-    const nextTarget: SessionTarget | null = next ? { source: req.source, mediaType: "episode", titleId: req.titleId, season: next.season, episode: next.episode } : null;
+    const nextTarget: SessionTarget | null = next ? { source: req.source, mediaType: "episode", ...(next.stored ?? { titleId: req.titleId, season: next.season, episode: next.episode }) } : null;
     const nextInLibrary = nextTarget ? await findCandidates(this.library, this.settings(), nextTarget) : [];
     if (nextTarget) runtime.background(this.prewarm(nextTarget, nextInLibrary).catch((err) => log.debug("Pre-warm failed", err)));
 
@@ -320,7 +321,7 @@ export class PlaybackService {
       chapters: info.chapters,
       segments,
       reasons: plan.reasons,
-      nextEpisode: next ? { ...next, available: nextInLibrary.length > 0 || this.discovery.available } : null,
+      nextEpisode: next ? { season: next.season, episode: next.episode, name: next.name, stillUrl: next.stillUrl, available: nextInLibrary.length > 0 || this.discovery.available } : null,
     };
   }
 
