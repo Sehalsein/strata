@@ -141,7 +141,10 @@ public final class PlayerEngine {
     /// The video's frame size, which picture subtitles are placed against.
     public private(set) var videoSize: CGSize?
 
-    public private(set) var chapters: [Chapter] = [] { didSet { updateCurrentChapter() } }
+    public private(set) var chapters: [Chapter] = [] { didSet { updateCurrentChapter(); updateSkipPlan() } }
+    /// Where the intro, recap and credits are (the server's times and the chapter names), for
+    /// the skip button and Up Next.
+    public private(set) var skipPlan: SkipPlan = .empty
     /// The chapter playing now; stored, so views reading it redraw only when it changes.
     public private(set) var currentChapter: Chapter?
     /// What Up Next should offer (episodes only).
@@ -999,6 +1002,12 @@ public final class PlayerEngine {
         let top = (video.height - canvasHeight) / 2
         return CGRect(x: p.minX, y: (top + p.minY * canvasHeight) / video.height,
                       width: p.width, height: p.height * canvasHeight / video.height)
+    }
+
+    /// Rebuilt with the chapters, which are set once the session (its segments and duration) is.
+    private func updateSkipPlan() {
+        let plan = SkipPlan(segments: session?.segments ?? [], chapters: chapters, duration: duration)
+        if plan != skipPlan { skipPlan = plan }
     }
 
     private func updateCurrentChapter() {

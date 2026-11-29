@@ -17,6 +17,8 @@ struct WatchView: View {
     /// "Choose Source" after a source failed to play.
     @State private var showSources = false
     @State private var upNextDismissed = false
+    /// Dismissed over the credits: Up Next waits for the end of the file, as when there are no credit times.
+    @State private var watchingCredits = false
     /// Seconds the current load has taken, for saying what's happening when it's slow.
     @State private var loadingSeconds = 0
     @State private var pip = PiPController()
@@ -26,6 +28,8 @@ struct WatchView: View {
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     #if os(tvOS)
     @FocusState private var surfaceFocused: Bool
+    /// The skip button or Up Next, which take focus as they come up so a press of select acts on them.
+    @FocusState private var promptFocused: Bool
     #endif
 
     private var engine: PlayerEngine { services.engine }
@@ -113,7 +117,12 @@ struct WatchView: View {
             }
 
             // Reads the position itself, so the ticks re-render it and not the whole player.
-            UpNextOverlay(engine: engine, dismissed: $upNextDismissed, raised: chromeVisible, onPlay: playNext)
+            #if os(tvOS)
+            PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible,
+                            focus: $promptFocused, onPlay: playNext)
+            #else
+            PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible, onPlay: playNext)
+            #endif
         }
         .animation(.easeOut(duration: 0.25), value: chromeVisible)
         .animation(.easeOut(duration: 0.35), value: isStarting)
@@ -128,6 +137,8 @@ struct WatchView: View {
             if chromeVisible { chromeVisible = false } else { close() }
         }
         .onMoveCommand(perform: move)
+        // A prompt that went away leaves focus nowhere: back to the surface, so the remote still works.
+        .onChange(of: promptFocused) { _, focused in if !focused, !chromeVisible { surfaceFocused = true } }
         #endif
         // Turned on mid-film: bring the controls back for good.
         .onChange(of: voiceOver || switchControl) { _, on in if on { showChrome(autoHide: false) } }
@@ -317,6 +328,7 @@ struct WatchView: View {
 
     private func playNext() {
         upNextDismissed = false
+        watchingCredits = false
         guard let next = engine.nextEpisode else { return }
         let meta = PlaybackMeta(title: request.meta.title, subtitle: String(localized: "S\(next.season) · E\(next.episode) · \(next.name)", bundle: .module), artworkURL: next.stillUrl ?? request.meta.artworkURL, logoURL: request.meta.logoURL)
         Task { await engine.playNext(meta: meta) }
@@ -372,38 +384,109 @@ struct WatchView: View {
     }
 }
 
-/// Up Next in the last 30s of an episode with an available next one. Its own view
-/// because it reads the playhead, which moves several times a second.
-private struct UpNextOverlay: View {
+/// Over the video, bottom right: "Skip Intro" (recap, credits) while that part plays, and Up
+/// Next once the credits start, counting down 10 seconds to the next episode. Credits the
+/// story carries on after (a post-credits scene) get "Skip Credits", which lands on the
+/// scene, and Up Next waits until it has played. Without credit times, Up Next shows in the
+/// last 30 seconds, as before. Its own view because it reads the playhead, which moves
+/// several times a second.
+private struct PlaybackPrompts: View {
     let engine: PlayerEngine
+    /// Up Next turned down: the player closes at the end.
     @Binding var dismissed: Bool
+    @Binding var watchingCredits: Bool
     /// Above the controls while they show.
     let raised: Bool
+    #if os(tvOS)
+    var focus: FocusState<Bool>.Binding
+    #endif
     let onPlay: () -> Void
 
-    private var shows: Bool {
-        guard !dismissed, engine.nextEpisode?.available == true, engine.duration > 60 else { return false }
-        return engine.duration - engine.position <= 30 && engine.status == .playing
+    /// Where in the credits the card came up: the countdown runs from there, in media time,
+    /// so pausing holds it.
+    @State private var shownAt: TimeInterval?
+
+    static let creditsCountdown: TimeInterval = 10
+    static let endCardLead: TimeInterval = 30
+
+    private var plan: SkipPlan { engine.skipPlan }
+    /// Up Next comes up as the credits start (not when watching them).
+    private var outroStart: TimeInterval? { watchingCredits ? nil : plan.outroStart }
+
+    private var showsUpNext: Bool {
+        guard !dismissed, engine.nextEpisode?.available == true, engine.duration > 60, engine.status == .playing else { return false }
+        if let outroStart { return engine.position >= outroStart }
+        return engine.duration - engine.position <= Self.endCardLead
+    }
+
+    /// When the next episode starts by itself: 10 seconds after the card came up in the
+    /// credits, or the end of the file.
+    private var autoPlayAt: TimeInterval {
+        guard outroStart != nil, let shownAt else { return engine.duration }
+        return min(engine.duration, shownAt + Self.creditsCountdown)
+    }
+
+    private var countdown: Int { max(0, Int((autoPlayAt - engine.position).rounded(.up))) }
+
+    /// Up Next's own countdown ran out before the end of the file (the end starts it anyway).
+    private var autoPlayDue: Bool { showsUpNext && outroStart != nil && autoPlayAt < engine.duration - 0.5 && engine.position >= autoPlayAt }
+
+    private var skip: SkipPlan.Skip? {
+        guard !showsUpNext, engine.status == .playing || engine.status == .paused else { return nil }
+        return plan.skip(at: engine.position)
     }
 
     var body: some View {
         ZStack {
-            if let next = engine.nextEpisode, shows {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        UpNextCard(next: next, countdown: max(0, Int(engine.duration - engine.position)), onPlay: onPlay) {
-                            dismissed = true
-                        }
+            if let next = engine.nextEpisode, showsUpNext {
+                corner {
+                    let card = UpNextCard(next: next, countdown: countdown, duringCredits: outroStart != nil, onPlay: onPlay) {
+                        if outroStart != nil { watchingCredits = true } else { dismissed = true }
                     }
+                    #if os(tvOS)
+                    card.focusingPlay(focus).onAppear { focus.wrappedValue = true }
+                    #else
+                    card
+                    #endif
                 }
-                .padding(Metrics.gutter)
-                .padding(.bottom, raised ? 140 : 0)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else if let skip {
+                corner {
+                    SkipButton(kind: skip.kind) { Task { await engine.seek(to: skip.to) } }
+                        #if os(tvOS)
+                        .focused(focus)
+                        .onAppear { focus.wrappedValue = true }
+                        #endif
+                }
+                .id(skip.from)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shows)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: showsUpNext)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: skip?.from)
+        .onChange(of: showsUpNext) { _, shows in
+            if shows, shownAt == nil { shownAt = engine.position }
+        }
+        // Back before the credits (a seek, or the next episode): it comes up afresh there.
+        .onChange(of: engine.position < (plan.outroStart ?? .infinity)) { _, before in
+            if before {
+                shownAt = nil
+                watchingCredits = false
+            }
+        }
+        .onChange(of: autoPlayDue) { _, due in if due { onPlay() } }
+    }
+
+    private func corner(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                content()
+            }
+        }
+        .padding(Metrics.gutter)
+        .padding(.bottom, raised ? 140 : 0)
     }
 }
 

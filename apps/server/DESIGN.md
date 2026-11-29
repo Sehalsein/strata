@@ -211,6 +211,18 @@ response says which track to turn on (`selectedSubtitleId`), from `autoSubtitles
 only, when the audio is foreign, or always) and the audio's language
 (`src/playback/subtitleChoice.ts`).
 
+Skip segments: `segments` in the play and download responses lists the title's intro,
+recap, credits and preview in media time (`src/playback/skipSegments.ts`). They come from
+TheIntroDB (by TMDB id) and, for anime, AniSkip (by MyAnimeList id, for a release of the
+file's length, which wins for the kinds it has). Neither needs a key. Answers are cached
+in `api_cache` for every household (`skip:` keys, a week; "none yet" a day). A source with
+a segment well past the file's end was timed on another cut, so none of its times are
+used. A start waits at most 1.5 s for segments it hasn't cached, and the next episode's
+are fetched during pre-warm. The apps add segments from chapter names ("Opening", "ED",
+"Credits") and decide what to do with them (`SkipPlan` in StrataKit): skip buttons, and Up
+Next from the start of the closing credits. Anything after the credits that isn't a
+preview is a post-credits scene: the apps skip to it, never past it.
+
 Seeking: an HLS stream starts at the resume point (`startOffsetMs`). A seek outside it
 starts a new session at that offset, which replaces the old one.
 

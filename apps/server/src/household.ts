@@ -17,6 +17,7 @@ import type { Db } from "./db";
 import { Library } from "./library";
 import type { FfmpegInfo } from "./platform/ffmpeg";
 import { PlaybackError, PlaybackService, type UnlabeledTrack } from "./playback/service";
+import { SkipSegments } from "./playback/skipSegments";
 import { AddonSubtitleFinder, type OnlineSubtitle } from "./playback/addonSubtitles";
 import { subtitleLanguagesOf } from "./playback/subtitleChoice";
 import { toWebVtt } from "./playback/webvtt";
@@ -148,8 +149,9 @@ export class Household {
       () => shared.throttle.spend(`adds:${organizationId}`, ADDS_PER_HOUSEHOLD, "This household has added a lot of releases to TorBox today."),
       () => this.addons(), this.addonHealth, (data) => shared.box.seal(data, `link:${organizationId}`));
     this.onlineSubtitles = new AddonSubtitleFinder(() => this.addons(), (t) => this.discovery.stremioIds(t), () => this.subtitleLanguages(), shared.fetch, this.addonHealth);
+    const skipSegments = new SkipSegments(shared.cache, shared.anime.ids, async (id) => (await tmdb.show(id)).seasons.map((s) => ({ season: s.season_number, episodes: s.episode_count })), shared.fetch);
     this.playback = new PlaybackService(this.library, shared.sessions, shared.progress, settings, shared.ffmpeg, torbox, this.discovery, (show, s, e) => this.catalog.nextEpisode(show, s, e), (id) => this.housekeeping.recordPlayed(id),
-      (target) => this.subtitlesFor(target), (ref) => this.followAddonLink(ref));
+      (target) => this.subtitlesFor(target), (ref) => this.followAddonLink(ref), (target, durationMs) => skipSegments.find(target, durationMs));
   }
 
   /** What Play should go back to for this person's `target` in this household. */

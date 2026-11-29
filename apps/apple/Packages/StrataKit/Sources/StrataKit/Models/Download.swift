@@ -16,6 +16,8 @@ public struct DownloadResponse: Codable, Sendable, Hashable {
     /// The subtitle track to turn on as it starts playing (the server decides); nil for none.
     public var selectedSubtitleId: String?
     public var chapters: [Chapter]
+    /// Kept with the download, so skipping works offline.
+    public var segments: [SkipSegment]? = nil
 }
 
 public enum DownloadOutcome: Sendable, Hashable {
@@ -91,7 +93,7 @@ public struct DownloadItem: Codable, Sendable, Hashable, Identifiable {
         return PlayResponse(sessionId: "offline-\(id)", mode: response.mode, url: fileURL, remux: response.remux,
                             startOffsetMs: 0, seekToMs: start, durationMs: response.durationMs, candidate: response.candidate,
                             audioTracks: response.audioTracks, subtitleTracks: response.subtitleTracks, selectedSubtitleId: response.selectedSubtitleId, chapters: response.chapters,
-                            reasons: [String(localized: "Downloaded", bundle: .module)], nextEpisode: nil)
+                            reasons: [String(localized: "Downloaded", bundle: .module)], nextEpisode: nil, segments: response.segments)
     }
 }
 

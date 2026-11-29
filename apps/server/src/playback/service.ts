@@ -16,6 +16,7 @@ import type { EpisodeRef } from "../catalog/service";
 import { targetRef, type TitleRef } from "../catalog/ref";
 import type { SessionManager, SessionTarget, PlaybackSession } from "./sessions";
 import { runtime } from "#runtime";
+import type { SkipSegment } from "./skipSegments";
 
 const log = logger("playback");
 
@@ -58,6 +59,7 @@ export interface DownloadResponse {
   /** The track to turn on when it starts playing (see PlayResponse). */
   selectedSubtitleId: string | null;
   chapters: PlayResponse["chapters"];
+  segments: PlayResponse["segments"];
 }
 
 export interface PlayResponse {
@@ -107,6 +109,12 @@ export interface PlayResponse {
    */
   selectedSubtitleId: string | null;
   chapters: { startMs: number; title?: string }[];
+  /**
+   * Intro, recap, credits and preview, in media time, where the community databases know
+   * them for a cut of this length (the apps also read them from chapter names). Empty when
+   * unknown, or when finding out would have held up the start.
+   */
+  segments: SkipSegment[];
   reasons: string[];
   /** For episodes: what Up Next should offer, and whether it can play right away. */
   nextEpisode: { season: number; episode: number; name: string; stillUrl: string | null; available: boolean } | null;
@@ -121,6 +129,19 @@ const AUTO_TRIES = 3;
 /** A source the app named that isn't there any more. */
 const GONE = "That source isn't available any more. Pick another one.";
 const PROBE_FAILURE_TTL_MS = 60_000;
+/** How long a start waits for skip segments it hasn't cached: past this it starts without them. */
+const SEGMENTS_WAIT_MS = 1_500;
+
+/** `work`'s answer, or `fallback` once `ms` have passed (the work carries on, filling caches). */
+async function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((resolve) => (timer = setTimeout(() => resolve(fallback), ms)));
+  try {
+    return await Promise.race([work.catch(() => fallback), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** A read timeout or dropped connection, as opposed to a file ffprobe can't make sense of. */
 function isNetworkStall(err: unknown): boolean {
@@ -199,6 +220,8 @@ export class PlaybackService {
     private readonly resolveLink: (sealedRef: string) => Promise<string> = async () => {
       throw new PlaybackError("This server can't play add-on links.", 503);
     },
+    /** Where a title's intro and credits are, for a file this long (never throws). */
+    private readonly skipSegments: (target: SessionTarget, durationMs: number) => Promise<SkipSegment[]> = async () => [],
   ) {}
 
   async play(user: { userId: string }, req: PlayRequest): Promise<PlayResponse> {
@@ -227,6 +250,7 @@ export class PlaybackService {
     }
     const { file, info, input, inputKind, plan, remux, audioTracks, candidate } = prepared;
     refuseServerStream(plan, inputKind, req.caps);
+    const segmentsLookup = within(this.skipSegments(targetOf(req), info.durationMs), SEGMENTS_WAIT_MS, [] as SkipSegment[]);
 
     let startMs = req.startMs;
     if (startMs === undefined) {
@@ -262,7 +286,7 @@ export class PlaybackService {
       throw new PlaybackError(err instanceof Error ? err.message : String(err), 503);
     }
 
-    const [next, online] = await Promise.all([nextLookup, onlineLookup]);
+    const [next, online, segments] = await Promise.all([nextLookup, onlineLookup, segmentsLookup]);
     const nextTarget: SessionTarget | null = next ? { source: req.source, mediaType: "episode", titleId: req.titleId, season: next.season, episode: next.episode } : null;
     const nextInLibrary = nextTarget ? await findCandidates(this.library, this.settings(), nextTarget) : [];
     if (nextTarget) runtime.background(this.prewarm(nextTarget, nextInLibrary).catch((err) => log.debug("Pre-warm failed", err)));
@@ -294,6 +318,7 @@ export class PlaybackService {
         ...online,
       ], info, plan.audioStreamIndex),
       chapters: info.chapters,
+      segments,
       reasons: plan.reasons,
       nextEpisode: next ? { ...next, available: nextInLibrary.length > 0 || this.discovery.available } : null,
     };
@@ -305,6 +330,8 @@ export class PlaybackService {
    */
   async prepareDownload(req: Omit<PlayRequest, "startMs">): Promise<DownloadResponse> {
     const { file, info, input, inputKind, plan, remux, audioTracks, candidate } = await this.prepare(req);
+    // Kept with the download, so skipping works offline; a download can wait a little longer.
+    const segments = await within(this.skipSegments(targetOf(req), info.durationMs), 3 * SEGMENTS_WAIT_MS, [] as SkipSegment[]);
     return {
       fileId: file.id,
       url: inputKind === "url" ? input : `/api/files/${file.id}/content`,
@@ -322,6 +349,7 @@ export class PlaybackService {
         plan.audioStreamIndex,
       ),
       chapters: info.chapters,
+      segments,
     };
   }
 
@@ -388,8 +416,12 @@ export class PlaybackService {
       return;
     }
     const file = await this.library.get(best.fileId);
+    if (!file) return;
+    // Its skip segments cached, so Up Next starts with them (they need the file's length).
+    const durationMs = file.probeJson ? (JSON.parse(file.probeJson) as Partial<MediaInfo>).durationMs : undefined;
+    if (durationMs) runtime.background(this.skipSegments(target, durationMs).then(() => undefined));
     // Without ffprobe the app reads the next file when it gets there.
-    if (!file || file.probeJson || !this.ffmpeg()) return;
+    if (file.probeJson || !this.ffmpeg()) return;
     const { input } = await this.resolveInput(file);
     // Background work: no retry, so a bad file can't cost a second probe.
     await this.probeFile(file, input, { allowRetry: false });

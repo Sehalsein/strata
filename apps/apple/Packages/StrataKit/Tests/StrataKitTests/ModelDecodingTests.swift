@@ -241,6 +241,9 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(p.nextEpisode?.name, "Second")
         XCTAssertEqual(p.nextEpisode?.available, true)
         XCTAssertEqual(p.selectedAudio?.index, 1)
+        // A kind this app doesn't know decodes, and is never offered.
+        XCTAssertEqual(p.segments?.map(\.kind), [.intro, .credits, .other])
+        XCTAssertNil(try Fixture.decode(PlayResponse.self, "play_remux").segments)
     }
 
     func testPlayRemuxSubtitles() throws {

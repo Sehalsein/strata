@@ -187,16 +187,46 @@ private struct CaptionEdge: ViewModifier {
     }
 }
 
+/// "Skip Intro", "Skip Recap", "Skip Credits": over the video while that part plays.
+public struct SkipButton: View {
+    let kind: SkipSegment.Kind
+    let action: () -> Void
+
+    public init(kind: SkipSegment.Kind, action: @escaping () -> Void) {
+        self.kind = kind
+        self.action = action
+    }
+
+    public var body: some View {
+        GlassButton(Self.title(kind), systemImage: "forward.end.fill", action: action)
+    }
+
+    static func title(_ kind: SkipSegment.Kind) -> String {
+        switch kind {
+        case .intro: String(localized: "Skip Intro", bundle: .module)
+        case .recap: String(localized: "Skip Recap", bundle: .module)
+        case .credits: String(localized: "Skip Credits", bundle: .module)
+        case .preview: String(localized: "Skip Preview", bundle: .module)
+        case .other: String(localized: "Skip", bundle: .module)
+        }
+    }
+}
+
 /// "Up Next" card that counts down to the next episode.
 public struct UpNextCard: View {
     let next: NextEpisode
     let countdown: Int
+    /// Over the credits, staying means watching them; at the very end, it's just not now.
+    let duringCredits: Bool
     let onPlay: () -> Void
     let onDismiss: () -> Void
+    /// Tied to Play Now (see `focusingPlay`).
+    private var playFocus: FocusState<Bool>.Binding?
 
-    public init(next: NextEpisode, countdown: Int, onPlay: @escaping () -> Void, onDismiss: @escaping () -> Void) {
+    public init(next: NextEpisode, countdown: Int, duringCredits: Bool = false, onPlay: @escaping () -> Void, onDismiss: @escaping () -> Void) {
         self.next = next
         self.countdown = countdown
+        self.duringCredits = duringCredits
         self.onPlay = onPlay
         self.onDismiss = onDismiss
     }
@@ -212,7 +242,11 @@ public struct UpNextCard: View {
                 GlassEffectContainer(spacing: Metrics.space2) {
                     HStack(spacing: Metrics.space2) {
                         PlayButton(String(localized: "Play Now", bundle: .module), systemImage: "forward.fill", action: onPlay)
-                        GlassButton(String(localized: "Cancel", bundle: .module), action: onDismiss)
+                            .focusedIf(playFocus)
+                        // One word, kept on one line: the card is narrow beside Play Now.
+                        GlassButton(duringCredits ? String(localized: "Dismiss", bundle: .module) : String(localized: "Cancel", bundle: .module), action: onDismiss)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                 }
                 .padding(.top, Metrics.space2)
@@ -226,6 +260,21 @@ public struct UpNextCard: View {
                 .environment(\.colorScheme, .dark)
         }
         .frame(maxWidth: 520)
+    }
+}
+
+extension UpNextCard {
+    /// Ties `focus` to Play Now, so the player can move focus there as the card comes up (Apple TV).
+    public func focusingPlay(_ focus: FocusState<Bool>.Binding) -> UpNextCard {
+        var card = self
+        card.playFocus = focus
+        return card
+    }
+}
+
+private extension View {
+    @ViewBuilder func focusedIf(_ focus: FocusState<Bool>.Binding?) -> some View {
+        if let focus { focused(focus) } else { self }
     }
 }
 
