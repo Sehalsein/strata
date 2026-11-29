@@ -130,8 +130,16 @@ export function parseBecauseRowId(rowId: string): { type: TitleType; id: number 
 }
 
 /** What a person has started, finished or listed ("movie:603"), left out of what's recommended to them. */
-function seenKeys(history: { mediaType: string; titleId: number }[], listed: { type: TitleType; titleId: number }[]): Set<string> {
-  return new Set([...history.map((h) => `${h.mediaType === "movie" ? "movie" : "show"}:${h.titleId}`), ...listed.map((l) => `${l.type}:${l.titleId}`)]);
+/**
+ * What a person has played, listed or rated, as "type:id" keys to leave out of TMDB's
+ * recommendations. Only TMDB titles count: an AniList title with the same number is a
+ * different title, and mustn't hide one.
+ */
+function seenKeys(history: { source: string; mediaType: string; titleId: number }[], titles: { source: string; type: TitleType; titleId: number }[]): Set<string> {
+  return new Set([
+    ...history.filter((h) => h.source === "tmdb").map((h) => `${h.mediaType === "movie" ? "movie" : "show"}:${h.titleId}`),
+    ...titles.filter((t) => t.source === "tmdb").map((t) => `${t.type}:${t.titleId}`),
+  ]);
 }
 
 async function homeSafe<T>(label: string, fn: () => Promise<T>): Promise<T | null> {
@@ -1370,14 +1378,14 @@ export class CatalogService {
    */
   async history(userId: string, opts: { before?: number; limit?: number } = {}): Promise<{ items: HistoryCard[]; next: number | null }> {
     const limit = Math.min(Math.max(opts.limit ?? 30, 1), 60);
-    const rows = await this.progress.historyPage(userId, { before: opts.before, limit });
+    const { rows, full } = await this.progress.historyPage(userId, { before: opts.before, limit });
     const cards = await Promise.all(
       rows.map(async (row) => {
         const card = await this.continueCard(row).catch(() => null);
         return card && { ...card, completed: row.completed, watchedAt: new Date(row.updatedAt).toISOString() };
       }),
     );
-    return { items: cards.filter((c): c is HistoryCard => c !== null), next: rows.length === limit ? rows[rows.length - 1]!.updatedAt : null };
+    return { items: cards.filter((c): c is HistoryCard => c !== null), next: full ? rows[rows.length - 1]!.updatedAt : null };
   }
 
   /** This person's watching in numbers (see watchStats.ts), with cards for their top shows and their top genres. */

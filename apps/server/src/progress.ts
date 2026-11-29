@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, lt, sql } from "drizzle-orm";
 import type { Db } from "./db";
 import { continueHidden, progress, ratings, reminders, watchlist, type Rating } from "./db/schema";
 import { formatRef, targetRef, type TitleRef, type TitleTarget } from "./catalog/ref";
@@ -128,20 +128,31 @@ export class ProgressStore {
    * One page of what a person watched, newest first: each movie or episode once, as of the
    * last time they played it (`before`: the `updatedAt` the last page ended on). Plays too
    * short to resume aren't listed.
+   *
+   * `updatedAt` isn't unique, so a page never ends partway through a run of equal ones: it
+   * takes every row tied with its last (a little over `limit` then), and `before` that
+   * time on the next page leaves nothing out. `full` says the page reached `limit`, so
+   * older rows may follow.
    */
-  historyPage(userId: string, opts: { before?: number; limit?: number } = {}): Promise<ProgressRow[]> {
-    return this.db
+  async historyPage(userId: string, opts: { before?: number; limit?: number } = {}): Promise<{ rows: ProgressRow[]; full: boolean }> {
+    const limit = opts.limit ?? 30;
+    const listed = and(eq(progress.userId, userId), sql`(${progress.completed} OR ${progress.positionMs} >= ${RESUME_MIN_MS})`);
+    // Ties in a fixed order, so the same rows come back in the same order every time.
+    const order = [desc(progress.updatedAt), asc(progress.source), asc(progress.mediaType), asc(progress.titleId), asc(progress.season), asc(progress.episode)];
+    const rows = await this.db
       .select()
       .from(progress)
-      .where(
-        and(
-          eq(progress.userId, userId),
-          sql`(${progress.completed} OR ${progress.positionMs} >= ${RESUME_MIN_MS})`,
-          opts.before !== undefined ? lt(progress.updatedAt, opts.before) : undefined,
-        ),
-      )
-      .orderBy(desc(progress.updatedAt))
-      .limit(opts.limit ?? 30);
+      .where(and(listed, opts.before !== undefined ? lt(progress.updatedAt, opts.before) : undefined))
+      .orderBy(...order)
+      .limit(limit);
+    const last = rows[rows.length - 1];
+    if (rows.length < limit || !last) return { rows, full: false };
+    const tied = await this.db
+      .select()
+      .from(progress)
+      .where(and(listed, eq(progress.updatedAt, last.updatedAt)))
+      .orderBy(...order);
+    return { rows: [...rows.filter((r) => r.updatedAt !== last.updatedAt), ...tied], full: true };
   }
 
   /** Everything a person has progress on, for their stats. */

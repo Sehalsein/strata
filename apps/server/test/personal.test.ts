@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { and, eq } from "drizzle-orm";
+import { progress as progressTable, user } from "../src/db/schema";
 import { setUp, startTestServer, type TestServer } from "./helpers";
 
 // Ratings, watch history and stats, and profile PINs: each person's own.
@@ -32,6 +34,25 @@ describe("ratings", () => {
 });
 
 describe("history and stats", () => {
+  test("plays at the same moment aren't split across pages, so none is skipped", async () => {
+    const { progress } = server.services;
+    const userId = "history-ties";
+    await server.services.db.insert(user).values({ id: userId, name: "ties", email: "ties@example.com", emailVerified: true, createdAt: new Date(), updatedAt: new Date() });
+    for (const titleId of [11, 12, 13]) await progress.record(userId, { source: "tmdb", mediaType: "movie", titleId }, 5_400_000, 5_500_000);
+    await server.services.db.update(progressTable).set({ updatedAt: 2000 }).where(eq(progressTable.userId, userId));
+    await progress.record(userId, { source: "tmdb", mediaType: "movie", titleId: 14 }, 5_400_000, 5_500_000);
+    await server.services.db.update(progressTable).set({ updatedAt: 1000 }).where(and(eq(progressTable.userId, userId), eq(progressTable.titleId, 14)));
+
+    // A limit of 1 lands in the middle of the three at 2000: the page takes all three.
+    const first = await progress.historyPage(userId, { limit: 1 });
+    expect(first.rows.map((r) => r.titleId)).toEqual([11, 12, 13]);
+    expect(first.full).toBe(true);
+    const second = await progress.historyPage(userId, { before: first.rows.at(-1)!.updatedAt, limit: 1 });
+    expect(second.rows.map((r) => r.titleId)).toEqual([14]);
+    expect((await progress.historyPage(userId, { before: 1000, limit: 1 })).rows).toEqual([]);
+  });
+
+
   test("what was watched, newest first, a page at a time, and the numbers", async () => {
     await server.request("/api/progress", { method: "POST", token, json: { ref: "tmdb:movie:10378", positionMs: 5_400_000, durationMs: 5_500_000 } });
     const history = await json(await server.request("/api/history?limit=10", { token }));
