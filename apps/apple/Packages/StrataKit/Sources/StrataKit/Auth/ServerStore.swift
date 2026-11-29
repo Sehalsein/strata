@@ -618,13 +618,18 @@ public final class ServerStore {
     }
 
     /// Accepts an invitation with a sign-in this device already has (the invited email's),
-    /// then makes that sign-in active, in the new household. Returns false and sets
-    /// `lastError` on failure.
+    /// then makes that sign-in active, in the new household. A profile with a PIN must be
+    /// the active one already (its PIN entered): an invitation link mustn't open it, or
+    /// change its account, on a shared device. Returns false and sets `lastError` on failure.
     @discardableResult
     public func acceptInvitation(_ invitationId: String, with signInID: String) async -> Bool {
         lastError = nil
         guard let client = client(forSignIn: signInID) else {
             lastError = StrataError.wrap(Self.signedOut).message
+            return false
+        }
+        if signInID != activeID, await needsPin(signInID) {
+            lastError = String(localized: "Enter this profile's PIN first.", bundle: .module)
             return false
         }
         do {
