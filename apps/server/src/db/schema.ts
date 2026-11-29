@@ -37,6 +37,11 @@ export const user = pgTable("user", {
   banExpires: at("ban_expires"),
   /** Signed in with a temporary password from an admin: a new one is needed first. */
   mustChangePassword: boolean("must_change_password").notNull().default(false),
+  /**
+   * The profile's PIN, hashed (Better Auth's password hasher): the apps ask for it before
+   * switching to this profile on a shared device. Null: no PIN. Never sent to anyone.
+   */
+  profilePin: text("profile_pin"),
 });
 
 export const session = pgTable(
@@ -395,6 +400,24 @@ export const watchlist = pgTable(
     source: text("source").$type<TitleSource>().notNull().default("tmdb"),
     titleId: integer("title_id").notNull(),
     addedAt: ms("added_at").notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] })],
+);
+
+export type Rating = "down" | "up" | "love";
+
+/** What someone thought of a title: thumbs down, up, or love. "For you" leans on it. */
+export const ratings = pgTable(
+  "ratings",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    source: text("source").$type<TitleSource>().notNull().default("tmdb"),
+    type: text("type").$type<"movie" | "show">().notNull(),
+    titleId: integer("title_id").notNull(),
+    rating: text("rating").$type<Rating>().notNull(),
+    ratedAt: ms("rated_at").notNull().$defaultFn(now),
   },
   (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] })],
 );

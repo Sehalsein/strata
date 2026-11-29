@@ -53,6 +53,8 @@ public struct SavedSignIn: Codable, Sendable, Hashable, Identifiable {
     public var isServerAdmin: Bool
     /// Signed in with a temporary password from an admin: a new one comes first.
     public var mustChangePassword: Bool?
+    /// The profile has a PIN (as of the last `/api/me`): switching to it asks for it first.
+    public var hasPin: Bool?
 
     public init(serverID: String, userID: String, username: String?, name: String, household: Household? = nil,
                 viewerOnly: Bool = false, isServerAdmin: Bool = false) {
@@ -221,6 +223,11 @@ public final class ServerStore {
         hiddenServerIDs = Set(defaults.stringArray(forKey: Self.hiddenServersKey) ?? [])
         activeID = defaults.string(forKey: Self.activeKey).flatMap { id in signIns.contains { $0.id == id } ? id : nil }
             ?? (signIns.count == 1 ? signIns.first?.id : nil)
+        // A profile with a PIN on a shared device isn't reopened as it was: "Who's watching?"
+        // comes first, and picking it asks for the PIN.
+        if signIns.count > 1, let id = activeID, signIns.first(where: { $0.id == id })?.hasPin == true {
+            activeID = nil
+        }
         rebuildClient()
         Log.auth.info("ServerStore hydrated: \(self.signIns.count, privacy: .public) sign-in(s), active=\(self.activeID ?? "none", privacy: .public)")
     }
@@ -492,6 +499,25 @@ public final class ServerStore {
         guard id != activeID else { return }
         activate(id)
         Log.auth.info("switched sign-in to \(id, privacy: .public)")
+    }
+
+    /// Whether switching to this sign-in needs its PIN: asked of its server (which also
+    /// keeps the saved sign-in current); what was last known when the server can't be reached.
+    public func needsPin(_ id: String) async -> Bool {
+        guard let index = signIns.firstIndex(where: { $0.id == id }) else { return false }
+        guard let client = client(forSignIn: id), let me = try? await client.me() else { return signIns[index].hasPin == true }
+        if let i = signIns.firstIndex(where: { $0.id == id }), signIns[i].hasPin != me.hasPin {
+            signIns[i].hasPin = me.hasPin
+            persist()
+        }
+        return me.hasPin == true
+    }
+
+    /// Records that the active profile set or removed its PIN.
+    public func setHasPin(_ on: Bool, for id: String) {
+        guard let i = signIns.firstIndex(where: { $0.id == id }) else { return }
+        signIns[i].hasPin = on
+        persist()
     }
 
     /// Back to "Who's watching?" without signing anyone out.
@@ -844,5 +870,6 @@ extension SavedSignIn {
         viewerOnly = me.viewerOnly
         isServerAdmin = me.user.isServerAdmin
         mustChangePassword = me.mustChangePassword
+        hasPin = me.hasPin
     }
 }

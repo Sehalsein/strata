@@ -83,6 +83,7 @@ struct MovieDetailView: View {
                 #if os(tvOS)
                 .focused($heroFocus, equals: .list)
                 #endif
+                RateButton(ref: movie.ref, rating: movie.myRating)
                 if let remind = movie.remind { RemindButton(ref: movie.ref, reminder: remind) }
                 // Only when the server has sources to show.
                 if let sources = playOptions?.sources, !sources.isEmpty {

@@ -20,6 +20,8 @@ struct WhoIsWatchingView: View {
     /// as on first sign-in. Empty off the home network (the server says no).
     @State private var members: [HomeJoinChoices.Member] = []
     @State private var joining: String?
+    /// A profile with a PIN, waiting for it before the switch.
+    @State private var pinFor: SavedSignIn?
     /// tvOS focus starts on the active profile (or the first), not on "Add Profile".
     @FocusState private var focused: String?
 
@@ -98,13 +100,16 @@ struct WhoIsWatchingView: View {
         .pickerSheet(isPresented: $addAccount) {
             ConnectView(isAdding: true) { if isSheet { dismiss() } }
         }
+        .profilePinGate($pinFor) { _ in picked() }
     }
 
     private func pick(_ signIn: SavedSignIn) {
-        if signIn.id != store.activeID {
-            store.switchTo(signIn.id)
-            services.refreshClient()
+        Task {
+            await ProfileSwitch.start(signIn, services: services, ask: { pinFor = $0 }, switched: picked)
         }
+    }
+
+    private func picked() {
         onPicked()
         if isSheet { dismiss() }
     }

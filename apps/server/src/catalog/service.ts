@@ -1,7 +1,8 @@
-import type { FileProvider } from "../db/schema";
+import type { FileProvider, Rating } from "../db/schema";
 import type { ShelfSource } from "./addonRows";
 import { addonRowsOn, applyLayout, type PageId, type PageLayout } from "./pageLayouts";
 import { bestFirst, tasteSeeds, topPicks, type Rec } from "./forYou";
+import { topGenres, watchStats } from "./watchStats";
 import { anilistUpcoming, movieUpcoming, remindOf, showUpcoming } from "./upcoming";
 import { SharedWork } from "../inFlight";
 import { runtime } from "#runtime";
@@ -16,7 +17,7 @@ import { animeRating } from "./contentRating";
 import { tmdbEpisodeOf, type AnimeIds } from "./anime/ids";
 import { ANIME_CATEGORIES, type Kitsu, type KitsuRail } from "./anime/kitsu";
 import type { Omdb, Ratings } from "./omdb";
-import { formatRef, targetRef, tmdbRef, type TitleRef, type TitleTarget } from "./ref";
+import { formatRef, parseRef, targetRef, tmdbRef, type TitleRef, type TitleTarget } from "./ref";
 import type { TmdbEpisode } from "./tmdb";
 
 const log = logger("catalog");
@@ -72,6 +73,13 @@ export interface ContinueCard extends TitleCard {
   episode?: EpisodeRef;
   positionMs: number;
   durationMs: number;
+}
+
+/** A movie or episode in someone's watch history. */
+export interface HistoryCard extends ContinueCard {
+  completed: boolean;
+  /** When they last played it (ISO 8601). */
+  watchedAt: string;
 }
 
 export interface Shelf {
@@ -784,6 +792,8 @@ export class CatalogService {
         sources,
         progress: progressDto(mine.progress),
         inWatchlist: mine.listed,
+        /** This person's thumbs: "down", "up", "love", or null. */
+        myRating: mine.rating,
         remind: remindOf(anilistUpcoming(media, "movie", Date.now()), mine.reminded),
       };
     }
@@ -814,6 +824,8 @@ export class CatalogService {
       /** Where the Play button should go: an in-progress episode, else the next unwatched one. */
       upNext: anilistUpNext(files, watched, aired, episodeCount),
       inWatchlist: mine.listed,
+      /** This person's thumbs: "down", "up", "love", or null. */
+      myRating: mine.rating,
       remind: remindOf(anilistUpcoming(media, "show", Date.now()), mine.reminded),
     };
   }
@@ -980,15 +992,21 @@ export class CatalogService {
     return items.length >= 6 ? [{ id: `forYou-${type}`, title: "Top picks for you", kind: "titles", items }] : [];
   }
 
+  /** Thumbs down, up or love on a title (null takes it away); For you is built again with it. */
+  async rate(userId: string, ref: TitleRef, rating: Rating | null) {
+    await this.progress.setRating(userId, ref, rating);
+    this.forYouMemo.delete(userId);
+  }
+
   private forYouMemo = new SharedWork<string, { home: Shelf[]; byType: Record<TitleType, TitleCard[]> }>({ remember: true, ttlMs: 30 * 60_000, max: 500 });
 
   private async buildForYou(userId: string): Promise<{ home: Shelf[]; byType: Record<TitleType, TitleCard[]> }> {
     const none = { home: [], byType: { movie: [], show: [] } };
-    const [history, listed] = await Promise.all([this.progress.history(userId), this.progress.watchlist(userId)]);
-    const seeds = tasteSeeds(history, listed.map((l) => ({ source: l.source, type: l.type, titleId: l.titleId, addedAt: l.addedAt })));
+    const [history, listed, rated] = await Promise.all([this.progress.history(userId), this.progress.watchlist(userId), this.progress.ratings(userId)]);
+    const seeds = tasteSeeds(history, listed.map((l) => ({ source: l.source, type: l.type, titleId: l.titleId, addedAt: l.addedAt })), Date.now(), rated);
     if (!seeds.length) return none;
-    // Everything they've started, finished or listed is left out, as are the seeds themselves.
-    const seen = seenKeys(history, listed);
+    // Everything they've started, finished, listed or rated is left out, as are the seeds themselves.
+    const seen = seenKeys(history, [...listed, ...rated]);
     const details = await Promise.all(seeds.map(async (seed) => ({ seed, ...(await this.seedRecs(seed.type, seed.id)) })));
     const usable = details.filter((d) => d.name && d.items.length);
     if (!usable.length) return none;
@@ -1039,9 +1057,9 @@ export class CatalogService {
     const seed = parseBecauseRowId(rowId);
     if (!seed) return null;
     const { type, id } = seed;
-    const [history, listed, { name, items }] = await Promise.all([this.progress.history(userId), this.progress.watchlist(userId), this.seedRecs(type, id)]);
+    const [history, listed, rated, { name, items }] = await Promise.all([this.progress.history(userId), this.progress.watchlist(userId), this.progress.ratings(userId), this.seedRecs(type, id)]);
     if (!name) return null;
-    const seen = seenKeys(history, listed);
+    const seen = seenKeys(history, [...listed, ...rated]);
     const byId = new Map(items.map((r) => [r.id, r]));
     const recs = bestFirst(items.filter((r) => !seen.has(`${type}:${r.id}`)).map((r) => ({ type, id: r.id, rating: r.vote_average }))).slice(0, 20);
     const cards = await this.cards(recs.map((r) => byId.get(r.id)!), type);
@@ -1174,12 +1192,13 @@ export class CatalogService {
 
   /** This person's own state for a title page, looked up together: on My List, reminded, and (for a film) how far in. */
   private async mine(userId: string, ref: TitleRef, target?: Parameters<ProgressStore["get"]>[1]) {
-    const [listed, reminded, progress] = await Promise.all([
+    const [listed, reminded, rating, progress] = await Promise.all([
       this.progress.inWatchlist(userId, ref),
       this.progress.isReminded(userId, ref),
+      this.progress.rating(userId, ref),
       target ? this.progress.get(userId, target) : Promise.resolve(undefined),
     ]);
-    return { listed, reminded, progress };
+    return { listed, reminded, rating, progress };
   }
 
   async movie(userId: string, id: number) {
@@ -1222,6 +1241,8 @@ export class CatalogService {
       sources,
       progress: progressDto(mine.progress),
       inWatchlist: mine.listed,
+      /** This person's thumbs: "down", "up", "love", or null. */
+      myRating: mine.rating,
       /** "Remind me" when it comes out: only for a film with a release still to come. */
       remind: remindOf(movieUpcoming(m, region, today()), mine.reminded),
       anime,
@@ -1274,6 +1295,8 @@ export class CatalogService {
       /** Where the Play button should go: an in-progress episode, else the next unwatched one. */
       upNext,
       inWatchlist: mine.listed,
+      /** This person's thumbs: "down", "up", "love", or null. */
+      myRating: mine.rating,
       /** "Remind me" of its next premiere, when one is dated. */
       remind: remindOf(showUpcoming(s, today()), mine.reminded),
       anime,
@@ -1339,6 +1362,51 @@ export class CatalogService {
       positionMs: row.positionMs,
       durationMs: row.durationMs,
     };
+  }
+
+  /**
+   * One page of what this person watched, newest first: each movie or episode as of its
+   * last play, with when that was. `next` is what to pass as `before` for the page after.
+   */
+  async history(userId: string, opts: { before?: number; limit?: number } = {}): Promise<{ items: HistoryCard[]; next: number | null }> {
+    const limit = Math.min(Math.max(opts.limit ?? 30, 1), 60);
+    const rows = await this.progress.historyPage(userId, { before: opts.before, limit });
+    const cards = await Promise.all(
+      rows.map(async (row) => {
+        const card = await this.continueCard(row).catch(() => null);
+        return card && { ...card, completed: row.completed, watchedAt: new Date(row.updatedAt).toISOString() };
+      }),
+    );
+    return { items: cards.filter((c): c is HistoryCard => c !== null), next: rows.length === limit ? rows[rows.length - 1]!.updatedAt : null };
+  }
+
+  /** This person's watching in numbers (see watchStats.ts), with cards for their top shows and their top genres. */
+  async stats(userId: string) {
+    const s = watchStats(await this.progress.allProgress(userId));
+    const refs = (list: { ref: string }[]) => list.map((t) => parseRef(t.ref)).filter((r): r is TitleRef => r !== null);
+    const showRefs = refs(s.topShows);
+    const [tmdbCards, anilistCards] = await Promise.all([
+      this.titleCards(showRefs),
+      showRefs.some((r) => r.source === "anilist") ? this.anilistRefCards(showRefs.filter((r) => r.source === "anilist")) : Promise.resolve(new Map<string, TitleCard>()),
+    ]);
+    const topShows = s.topShows.flatMap((t) => {
+      const card = tmdbCards.get(t.ref) ?? anilistCards.get(t.ref);
+      return card ? [{ ...card, minutes: t.minutes, episodes: t.episodes }] : [];
+    });
+    // Genres from TMDB's details (cached) of the most-watched titles; AniList's have their own.
+    const genres = await Promise.all(
+      refs(s.topTitles).map(async (ref, i) => {
+        const minutes = s.topTitles[i]!.minutes;
+        try {
+          if (ref.source === "anilist") return { minutes, genres: [] as string[] };
+          const d = ref.type === "movie" ? await this.tmdb.movie(ref.id) : await this.tmdb.show(ref.id);
+          return { minutes, genres: d.genres.map((g) => g.name) };
+        } catch {
+          return { minutes, genres: [] as string[] };
+        }
+      }),
+    );
+    return { allTime: s.allTime, thisYear: s.thisYear, byMonth: s.byMonth, topShows, topGenres: topGenres(genres) };
   }
 
   private async nextUp(userId: string): Promise<ContinueCard[]> {

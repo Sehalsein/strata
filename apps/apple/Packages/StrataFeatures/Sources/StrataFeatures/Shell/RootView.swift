@@ -265,7 +265,10 @@ struct MainShell: View {
         }
         // The Top Shelf's Play button, including one that launched the app.
         .onChange(of: services.coordinator.pendingPlay) { playPending() }
-        .onAppear { playPending() }
+        .onAppear { playPending(); resumePending(); searchPending() }
+        // Siri and Shortcuts: "Continue watching", "Search Strata for …".
+        .onChange(of: services.coordinator.pendingResume) { resumePending() }
+        .onChange(of: services.coordinator.pendingSearch) { searchPending() }
         // Episode notifications follow the calendar: on launch, account switches and return.
         .task(id: services.store.active.map { "\($0.id)/\($0.household?.id ?? "")" }) { await services.refreshEpisodeAlerts() }
         .onChange(of: scenePhase) { _, phase in
@@ -275,6 +278,19 @@ struct MainShell: View {
 }
 
 extension MainShell {
+    /// Resumes what Siri asked for, now that someone is signed in.
+    func resumePending() {
+        guard services.coordinator.pendingResume else { return }
+        services.coordinator.pendingResume = false
+        Task { await services.resumeLatest() }
+    }
+
+    /// Opens Search on what Siri asked for (the Search tab takes the query).
+    func searchPending() {
+        guard services.coordinator.pendingSearch != nil else { return }
+        tab = .search
+    }
+
     /// Plays the Top Shelf item a link asked for, now that someone is signed in.
     func playPending() {
         guard let item = services.coordinator.pendingPlay else { return }

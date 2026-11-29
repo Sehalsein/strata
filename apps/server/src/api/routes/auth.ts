@@ -3,14 +3,14 @@ import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { account, continueHidden, invitation, member, organization, passkey, progress, reminders, session, sourcePicks, user, watchlist } from "../../db/schema";
+import { account, continueHidden, invitation, member, organization, passkey, progress, ratings, reminders, session, sourcePicks, user, watchlist } from "../../db/schema";
 import { emailConfigured } from "../../email";
 import { API_VERSION, VERSION } from "../../version";
 import { body, permissions, requireAuth, requireHousehold, requireHouseholdAdmin, type Env } from "../context";
 import { CONTENT_LIMITS } from "../../catalog/contentRating";
 import { clientAddress, isLocalRequest, isLoopbackRequest } from "../localNetwork";
 import { checkSetupCode, clearSetupCode, newSetupCode } from "../../setupCode";
-import { retryMessage, SETUP_PER_ADDRESS, STARTS_PER_ADDRESS } from "../../throttle";
+import { PIN_PER_SESSION, retryMessage, SETUP_PER_ADDRESS, STARTS_PER_ADDRESS } from "../../throttle";
 import { publicCapabilities } from "../../profile";
 import { launchSecret } from "../../platform/launcher";
 import { sameSecret } from "../../secrets";
@@ -25,6 +25,35 @@ import { assertMayManage, SIGN_IN_CODE_HEADER, SIGN_IN_CODE_SECONDS, signInCodeS
  * sign-ins): server info, first-run setup, the home server's password-less join, "me",
  * and the household's settings for each member (kids, content limit).
  */
+
+/** A profile PIN: four digits. */
+const pinSchema = z.string().regex(/^\d{4}$/, "A PIN is four digits");
+
+/** Whether this account has a profile PIN, and its hash. */
+async function profilePinOf(c: Context<Env>, userId: string): Promise<string | null> {
+  const [row] = await c.var.services.db.select({ profilePin: user.profilePin }).from(user).where(eq(user.id, userId));
+  return row?.profilePin ?? null;
+}
+
+/**
+ * Checks a PIN against this account's, counting wrong ones per signed-in device (the
+ * throttle key is a hash of its session token, never the token). Throws 429 while locked,
+ * 403 for a wrong PIN.
+ */
+async function checkPin(c: Context<Env>, pin: string, hash: string) {
+  const s = c.var.services;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(c.var.session.token)));
+  const key = `pin:${[...digest.slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  const wait = await s.throttle.retryAfter(key);
+  if (wait) throw new HTTPException(429, { message: retryMessage(wait) });
+  const ctx = await s.auth.$context;
+  if (await ctx.password.verify({ hash, password: pin })) {
+    await s.throttle.reset(key);
+    return;
+  }
+  const locked = await s.throttle.fail(key, PIN_PER_SESSION);
+  throw new HTTPException(locked ? 429 : 403, { message: locked ? retryMessage(locked) : "That's not the PIN." });
+}
 
 const usernameSchema = z.string().trim().min(2).max(64).regex(/^[a-zA-Z0-9_.-]+$/, "Usernames can use letters, numbers, dots, dashes and underscores");
 
@@ -101,11 +130,13 @@ async function exportFor(c: Context<Env>, id: string): Promise<Response> {
   const releaseReminders = await db.select().from(reminders).where(eq(reminders.userId, id));
   const hiddenFromContinueWatching = await db.select().from(continueHidden).where(eq(continueHidden.userId, id));
   const copiesPlayed = await db.select().from(sourcePicks).where(eq(sourcePicks.userId, id));
+  const titleRatings = await db.select().from(ratings).where(eq(ratings.userId, id));
+  const [pin] = await db.select({ profilePin: user.profilePin }).from(user).where(eq(user.id, id));
   const strip = <T extends { userId?: unknown }>(rows: T[]) => rows.map(({ userId: _, ...r }) => r);
   const file = {
     exportedAt: new Date().toISOString(),
     server: c.var.services.settings.get().serverName,
-    account: person,
+    account: { ...person, hasProfilePin: !!pin?.profilePin },
     households: memberships,
     devices,
     signInMethods: signInMethods.map((m) => ({ ...m, provider: m.provider === "credential" ? "password" : m.provider })),
@@ -115,6 +146,7 @@ async function exportFor(c: Context<Env>, id: string): Promise<Response> {
     reminders: strip(releaseReminders),
     hiddenFromContinueWatching: strip(hiddenFromContinueWatching),
     copiesPlayed: strip(copiesPlayed),
+    ratings: strip(titleRatings),
   };
   return new Response(JSON.stringify(file, null, 2), {
     headers: { "Content-Type": "application/json", "Content-Disposition": `attachment; filename="strata-${person?.username ?? "account"}-data.json"` },
@@ -335,7 +367,47 @@ export const authRoutes = new Hono<Env>()
       : [];
     // Role of the household this device is in, for what it may do (`permissions`).
     if (household) c.var.session.role = household.role;
-    return c.json({ user: me, viewerOnly, mustChangePassword: c.var.session.mustChangePassword, household: household ?? null, permissions: permissions(c) });
+    const hasPin = !!(await profilePinOf(c, me.id));
+    return c.json({ user: me, viewerOnly, mustChangePassword: c.var.session.mustChangePassword, hasPin, household: household ?? null, permissions: permissions(c) });
+  })
+
+  // The profile's PIN, which the apps ask for before switching to it on a shared device. A
+  // lock on a profile, not a way to sign in: the device already holds the sign-in. Better
+  // Auth has no such feature, so this is Strata's, kept in an additional user field and
+  // hashed with Better Auth's password hasher. Changing or removing a PIN takes the current
+  // one; a household's admins can remove a member's (PATCH below).
+  .put("/me/pin", requireAuth, async (c) => {
+    const input = await body(c, z.object({ pin: pinSchema.nullable(), currentPin: z.string().optional() }));
+    if (c.var.session.viewerOnly) throw new HTTPException(403, { message: "This device can watch, not change the profile's PIN." });
+    const id = c.var.session.user.id;
+    const current = await profilePinOf(c, id);
+    if (current) {
+      if (!input.currentPin) throw new HTTPException(403, { message: "Enter the current PIN first." });
+      await checkPin(c, input.currentPin, current);
+    }
+    const profilePin = input.pin ? await (await c.var.services.auth.$context).password.hash(input.pin) : null;
+    await c.var.services.db.update(user).set({ profilePin }).where(eq(user.id, id));
+    return c.json({ hasPin: !!profilePin });
+  })
+
+  // Is this the profile's PIN? Asked with the profile's own sign-in, before the app switches
+  // to it. Five wrong ones lock the device out for 15 minutes.
+  .post("/me/pin/verify", requireAuth, async (c) => {
+    const input = await body(c, z.object({ pin: z.string().max(16) }));
+    const current = await profilePinOf(c, c.var.session.user.id);
+    if (!current) return c.json({ ok: true });
+    await checkPin(c, input.pin, current);
+    return c.json({ ok: true });
+  })
+
+  // Which of the household's members have a profile PIN, for the dashboard's Members page.
+  .get("/household/members/pins", requireAuth, requireHousehold, requireHouseholdAdmin, async (c) => {
+    const rows = await c.var.services.db
+      .select({ memberId: member.id, profilePin: user.profilePin })
+      .from(member)
+      .innerJoin(user, eq(user.id, member.userId))
+      .where(eq(member.organizationId, c.var.household.organizationId));
+    return c.json({ memberIds: rows.filter((r) => !!r.profilePin).map((r) => r.memberId) });
   })
 
   // Whose accounts the signed-in person may manage here (reset a password, download their
@@ -409,7 +481,13 @@ export const authRoutes = new Hono<Env>()
   .patch("/household/members/:memberId", requireAuth, requireHousehold, requireHouseholdAdmin, async (c) => {
     const input = await body(
       c,
-      z.object({ name: z.string().trim().min(1).max(64).optional(), contentLimit: z.enum(CONTENT_LIMITS).optional(), isKids: z.boolean().optional() }),
+      z.object({
+        name: z.string().trim().min(1).max(64).optional(),
+        contentLimit: z.enum(CONTENT_LIMITS).optional(),
+        isKids: z.boolean().optional(),
+        // Only `true`: an admin can remove a member's PIN (they forgot it), never set one.
+        removePin: z.literal(true).optional(),
+      }),
     );
     const patch: { contentLimit?: string; isKids?: boolean } = {};
     if (input.isKids !== undefined) {
@@ -440,6 +518,7 @@ export const authRoutes = new Hono<Env>()
     const columns = { id: member.id, userId: member.userId, contentLimit: member.contentLimit, isKids: member.isKids };
     const [row] = Object.keys(patch).length ? await db.update(member).set(patch).where(where).returning(columns) : await db.select(columns).from(member).where(where);
     if (!row) throw new HTTPException(404, { message: "No such member" });
+    if (input.removePin) await db.update(user).set({ profilePin: null }).where(eq(user.id, row.userId));
     // The name is the person's account's: it changes everywhere they're signed in.
     let name: string | undefined;
     if (input.name !== undefined) {

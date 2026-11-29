@@ -14,6 +14,8 @@ struct SettingsView: View {
     @State private var showLinkTV = false
     @State private var showChangePassword = false
     @State private var confirmSignOut = false
+    /// A profile with a PIN, waiting for it before the switch.
+    @State private var pinFor: SavedSignIn?
     /// Asked first: removing a profile from this device.
     @State private var removing: SavedSignIn?
     @State private var renaming: SavedServer?
@@ -71,6 +73,7 @@ struct SettingsView: View {
                 .pickerSheet(isPresented: $showLibraries) { NavigationStack { HouseholdPickerView(isSheet: true) } }
                 .pickerSheet(isPresented: $showAddProfile) { ConnectView(isAdding: true) }
                 .pickerSheet(isPresented: $showEditProfile) { EditProfileView() }
+                .profilePinGate($pinFor) { _ in }
                 #if os(iOS)
                 .sheet(isPresented: $showLinkTV) { ApproveDeviceView() }
                 .sheet(isPresented: $showChangePassword) { ChangePasswordView() }
@@ -164,8 +167,7 @@ struct SettingsView: View {
             Section {
                 ForEach(store.signIns.filter { $0.id != store.activeID }) { signIn in
                     Button {
-                        store.switchTo(signIn.id)
-                        services.refreshClient()
+                        Task { await ProfileSwitch.start(signIn, services: services, ask: { pinFor = $0 }, switched: {}) }
                     } label: {
                         HStack(spacing: Metrics.space3) {
                             ProfileAvatar(name: signIn.name, seed: signIn.id, size: Metrics.isTV ? 48 : 32, imageURL: store.imageURL(for: signIn))
@@ -202,6 +204,21 @@ struct SettingsView: View {
                                 Text(active.household?.name ?? String(localized: "Choose", bundle: .module))
                             } label: {
                                 Label(String(localized: "Library", bundle: .module), systemImage: "books.vertical")
+                            }
+                        }
+                    }
+                    NavigationLink { WatchHistoryView() } label: {
+                        Label(String(localized: "Watch History", bundle: .module), systemImage: "clock.arrow.circlepath")
+                    }
+                    NavigationLink { WatchStatsView() } label: {
+                        Label(String(localized: "Your Year in Strata", bundle: .module), systemImage: "chart.bar")
+                    }
+                    if !active.viewerOnly {
+                        NavigationLink { ProfilePinView() } label: {
+                            LabeledContent {
+                                Text(active.hasPin == true ? String(localized: "On", bundle: .module) : String(localized: "Off", bundle: .module))
+                            } label: {
+                                Label(String(localized: "Profile PIN", bundle: .module), systemImage: "lock")
                             }
                         }
                     }

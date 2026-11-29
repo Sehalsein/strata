@@ -296,9 +296,23 @@ struct BrowseListView: View {
 /// the automatic placement showed no field at all, and on iPad, in the toolbar, it was a
 /// second search button beside the tab bar's Search tab.
 struct SearchTab: View {
+    @Environment(AppServices.self) private var services
     @State private var query = ""
 
     var body: some View {
+        tab
+            // A search Siri or Shortcuts asked for.
+            .onAppear(perform: takePending)
+            .onChange(of: services.coordinator.pendingSearch) { takePending() }
+    }
+
+    private func takePending() {
+        guard let pending = services.coordinator.pendingSearch else { return }
+        services.coordinator.pendingSearch = nil
+        query = pending
+    }
+
+    @ViewBuilder private var tab: some View {
         #if os(iOS)
         StackHost(tab: .search) { SearchView(query: $query).searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Movies and shows", bundle: .module)) }
         #else

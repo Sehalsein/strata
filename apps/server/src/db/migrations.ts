@@ -312,4 +312,16 @@ export const migrations: string[] = [
   );
   CREATE INDEX source_picks_show ON source_picks(user_id, organization_id, source, media_type, title_id, updated_at);
   `,
+  /* 10: thumbs up / down / love on titles (For you leans on them), and a profile PIN (hashed) */ `
+  CREATE TABLE ratings (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT 'tmdb',
+    type TEXT NOT NULL,
+    title_id INTEGER NOT NULL,
+    rating TEXT NOT NULL,
+    rated_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, source, type, title_id)
+  );
+  ALTER TABLE "user" ADD COLUMN profile_pin TEXT;
+  `,
 ];

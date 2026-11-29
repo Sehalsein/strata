@@ -35,5 +35,6 @@
     "episode": 1,
     "positionMs": 120000
   },
-  "inWatchlist": false
+  "inWatchlist": false,
+  "myRating": null
 }
