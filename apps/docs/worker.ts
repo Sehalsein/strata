@@ -61,12 +61,15 @@ function retryAt(res: Response, fallbackMs: number) {
 
 // --- The guides' sections, read once per isolate from the built index.
 
-let chunks: Promise<Chunk[]> | undefined;
-function loadChunks(env: Env, url: URL) {
-  chunks ??= env.ASSETS.fetch(new URL("/ask/index.json", url).toString())
-    .then((r) => (r.ok ? (r.json() as Promise<AskIndex>) : Promise.reject(new Error(`index: HTTP ${r.status}`))))
-    .then((i) => i.chunks);
-  chunks.catch(() => (chunks = undefined));
+// Only the finished array is shared. Workers cancel a request's I/O when its visitor goes
+// away, so a fetch one request started could never finish for the others waiting on it
+// (as `apps/server/src/inFlight.ts` explains); each request reads it until one has.
+let chunks: Chunk[] | undefined;
+async function loadChunks(env: Env, url: URL): Promise<Chunk[]> {
+  if (chunks) return chunks;
+  const r = await env.ASSETS.fetch(new URL("/ask/index.json", url).toString());
+  if (!r.ok) throw new Error(`index: HTTP ${r.status}`);
+  chunks = ((await r.json()) as AskIndex).chunks;
   return chunks;
 }
 

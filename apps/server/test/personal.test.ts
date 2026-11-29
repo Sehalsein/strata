@@ -79,6 +79,12 @@ describe("profile PIN", () => {
     expect((await verify("5555")).status).toBe(429);
     const kimElsewhere = await signIn("kim", "kims-password");
     expect((await verify("5555", kimElsewhere)).status).toBe(200);
+    // Guesses sent all at once are counted before they're checked: still only five get looked at.
+    const kimThird = await signIn("kim", "kims-password");
+    const burst = await Promise.all(["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"].map((p) => verify(p, kimThird)));
+    expect(burst.filter((r) => r.status === 403).length).toBe(4);
+    expect(burst.filter((r) => r.status === 429).length).toBe(4);
+    expect((await verify("5555", kimThird)).status).toBe(429);
 
     // The household's admin sees who has one and can remove it (never set it).
     const kimMember = (await json(await server.request("/api/auth/organization/list-members", { token }))).members.find((m: any) => m.user.name === "kim");

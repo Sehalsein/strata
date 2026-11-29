@@ -91,7 +91,9 @@ function Nav() {
   );
 }
 
-function Sidebar({ current, onPick }: { current: string; onPick?: () => void }) {
+/** The guides by section. With `onPick` (the phone menu), a link hands its page to it to
+ * go to, so the menu can slide away first; otherwise links go straight there. */
+function Sidebar({ current, onPick }: { current: string; onPick?: (href: string) => void }) {
   return (
     <nav className="flex flex-col gap-7">
       {SECTIONS.map((section) => (
@@ -100,15 +102,20 @@ function Sidebar({ current, onPick }: { current: string; onPick?: () => void }) 
           <ul className="flex flex-col gap-0.5">
             {section.articles.map((a) => (
               <li key={a.path}>
-                <InternalLink
+                <a
                   href={a.path}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (onPick) onPick(a.path);
+                    else navigate(a.path);
+                  }}
                   className={cn(
                     "block rounded-xl px-3 py-1.5 text-sm transition-colors",
                     a.path === current ? "glass-thin font-medium text-white" : "text-white/60 hover:bg-white/[0.05] hover:text-white",
                   )}
                 >
-                  <span onClick={onPick}>{a.title}</span>
-                </InternalLink>
+                  {a.title}
+                </a>
               </li>
             ))}
           </ul>
@@ -200,7 +207,7 @@ export function ArticlePage({ article }: { article: Article }) {
         </div>
       </aside>
 
-      {menu && <MobileNav onClose={() => setMenu(false)}>{(close) => <Sidebar current={article.path} onPick={close} />}</MobileNav>}
+      {menu && <MobileNav onClose={() => setMenu(false)}>{(close) => <Sidebar current={article.path} onPick={(href) => close(() => navigate(href))} />}</MobileNav>}
     </div>
   );
 }

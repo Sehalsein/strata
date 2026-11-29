@@ -223,9 +223,9 @@ public final class ServerStore {
         hiddenServerIDs = Set(defaults.stringArray(forKey: Self.hiddenServersKey) ?? [])
         activeID = defaults.string(forKey: Self.activeKey).flatMap { id in signIns.contains { $0.id == id } ? id : nil }
             ?? (signIns.count == 1 ? signIns.first?.id : nil)
-        // A profile with a PIN on a shared device isn't reopened as it was: "Who's watching?"
-        // comes first, and picking it asks for the PIN.
-        if signIns.count > 1, let id = activeID, signIns.first(where: { $0.id == id })?.hasPin == true {
+        // A profile with a PIN isn't reopened as it was, even when it's the only one here:
+        // "Who's watching?" comes first, and picking it asks for the PIN.
+        if let id = activeID, signIns.first(where: { $0.id == id })?.hasPin == true {
             activeID = nil
         }
         rebuildClient()
@@ -313,8 +313,10 @@ public final class ServerStore {
         try await StrataClient(baseURL: url, session: session, cacheTTL: 0).homeJoinChoices()
     }
 
-    /// Joins a home server as `userId` without a password (watch-only), then makes that
-    /// sign-in active. Returns false and sets `lastError` on failure.
+    /// Joins a home server as `userId` without a password (watch-only) and saves that
+    /// sign-in. It becomes active at once unless the profile has a PIN: then it stays saved
+    /// but inactive, and the caller asks for the PIN (`switchTo` after the server accepts
+    /// it), as picking a saved profile does. Returns false and sets `lastError` on failure.
     @discardableResult
     public func join(url: URL, info: ServerInfo, userId: String) async -> Bool {
         isAuthenticating = true
@@ -322,7 +324,7 @@ public final class ServerStore {
         defer { isAuthenticating = false }
         do {
             let token = try await StrataClient(baseURL: url, session: session, cacheTTL: 0).join(userId: userId)
-            try await adopt(token: token, url: url, info: info)
+            try await adopt(token: token, url: url, info: info, unlessPin: true)
             Log.auth.info("join ok server=\(info.id, privacy: .public)")
             return true
         } catch {
@@ -442,8 +444,10 @@ public final class ServerStore {
     }
 
     /// Saves `token` for the account it belongs to on the server at `url`, and makes that
-    /// sign-in active. A known server (same id) gains the new address.
-    private func adopt(token: String, url: URL, info: ServerInfo) async throws {
+    /// sign-in active (with `unlessPin`, only when its profile has no PIN: a password-less
+    /// join mustn't open a profile its PIN protects). A known server (same id) gains the
+    /// new address.
+    private func adopt(token: String, url: URL, info: ServerInfo, unlessPin: Bool = false) async throws {
         let me = try await StrataClient(baseURL: url, token: token, session: session, cacheTTL: 0).me()
 
         // A server says who it is (its id) itself, so any server can claim to be one this
@@ -486,7 +490,7 @@ public final class ServerStore {
         signIn.apply(me)
         tokens.write(token, id)
         upsert(signIn)
-        activate(id)
+        if !(unlessPin && signIn.hasPin == true) { activate(id) }
     }
 
     // MARK: - Switching and signing out
@@ -504,8 +508,11 @@ public final class ServerStore {
     /// Whether switching to this sign-in needs its PIN: asked of its server (which also
     /// keeps the saved sign-in current); what was last known when the server can't be reached.
     public func needsPin(_ id: String) async -> Bool {
-        guard let index = signIns.firstIndex(where: { $0.id == id }) else { return false }
-        guard let client = client(forSignIn: id), let me = try? await client.me() else { return signIns[index].hasPin == true }
+        guard signIns.contains(where: { $0.id == id }) else { return false }
+        // Looked up again after the request: the list may have changed while it was out.
+        guard let client = client(forSignIn: id), let me = try? await client.me() else {
+            return signIns.first(where: { $0.id == id })?.hasPin == true
+        }
         if let i = signIns.firstIndex(where: { $0.id == id }), signIns[i].hasPin != me.hasPin {
             signIns[i].hasPin = me.hasPin
             persist()
@@ -811,8 +818,9 @@ public final class ServerStore {
         }
         persist()
         if activeID == id {
-            // With one sign-in left, it's who's watching; with several, ask.
-            if signIns.count == 1, let only = signIns.first { activate(only.id) } else { deactivate() }
+            // With one sign-in left, it's who's watching, unless its PIN has to be asked for
+            // first; with several, ask.
+            if signIns.count == 1, let only = signIns.first, only.hasPin != true { activate(only.id) } else { deactivate() }
         }
     }
 

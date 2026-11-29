@@ -74,10 +74,29 @@ struct TitleEntity: AppEntity {
     }
 
     init(card: TitleCard) {
-        id = card.ref.description
-        name = card.title
-        subtitle = card.year.map(String.init)
-        imageURL = card.posterUrl
+        self.init(id: card.ref.description, name: card.title, year: card.year, imageURL: card.posterUrl)
+    }
+
+    init(id: String, name: String, year: Int?, imageURL: URL?) {
+        self.id = id
+        self.name = name
+        subtitle = year.map(String.init)
+        self.imageURL = imageURL
+    }
+
+    /// Asks the signed-in profile's server for a title by its ref: for one saved in a
+    /// Shortcut or Spotlight that isn't in this launch's index (yet, or any more).
+    @MainActor
+    static func resolve(_ id: String, with client: StrataClient) async -> TitleEntity? {
+        guard let ref = TitleRef(string: id) else { return nil }
+        switch ref.type {
+        case .movie:
+            guard let m = try? await client.movie(ref, .fresh) else { return nil }
+            return TitleEntity(id: id, name: m.title, year: m.year, imageURL: m.posterUrl)
+        case .show:
+            guard let s = try? await client.show(ref, .fresh) else { return nil }
+            return TitleEntity(id: id, name: s.title, year: s.year, imageURL: s.posterUrl)
+        }
     }
 }
 
@@ -86,11 +105,23 @@ extension TitleEntity: IndexedEntity {}
 #endif
 
 struct TitleEntityQuery: EntityStringQuery {
-    /// What Spotlight was last given, so an item it hands back is known by name.
+    /// What Spotlight was last given, so an item it hands back is known by name; anything
+    /// else (a title saved in a Shortcut, or asked for on a cold launch before the index is
+    /// rebuilt) from the signed-in profile's server.
     @MainActor
     func entities(for identifiers: [String]) async throws -> [TitleEntity] {
         let known = SpotlightIndex.known
-        return identifiers.compactMap { known[$0] }
+        var found: [String: TitleEntity] = [:]
+        var missing: [String] = []
+        for id in identifiers {
+            if let entity = known[id] { found[id] = entity } else { missing.append(id) }
+        }
+        if !missing.isEmpty, let client = await appServices()?.store.client {
+            for id in missing.prefix(20) {
+                if let entity = await TitleEntity.resolve(id, with: client) { found[id] = entity }
+            }
+        }
+        return identifiers.compactMap { found[$0] }
     }
 
     @MainActor
@@ -144,17 +175,27 @@ struct StrataShortcuts: AppShortcutsProvider {
 @MainActor
 enum SpotlightIndex {
     private(set) static var known: [String: TitleEntity] = [:]
+    /// Bumped by every refresh and clear: work a newer one has replaced (a profile switch
+    /// cancels the last refresh, but its requests may still answer) stops before it touches
+    /// `known` or the index.
+    private static var generation = 0
 
     static func refresh(_ services: AppServices) async {
-        guard services.store.active != nil, let client = services.store.client else {
+        generation += 1
+        let mine = generation
+        guard let owner = services.store.activeID, let client = services.store.client else {
             await clear()
             return
         }
+        /// Still the newest refresh, for the same profile, and not cancelled.
+        func current() -> Bool { !Task.isCancelled && mine == generation && services.store.activeID == owner }
         async let shelves = try? client.homeProfile()
         async let listed = try? client.watchlist()
-        let continuing = (await shelves ?? []).filter { $0.kind == .continue }.flatMap(\.items)
+        let (homeShelves, listedCards) = (await shelves, await listed)
+        guard current() else { return }
+        let continuing = (homeShelves ?? []).filter { $0.kind == .continue }.flatMap(\.items)
         var seen = Set<String>()
-        let entities = (continuing + (await listed ?? []))
+        let entities = (continuing + (listedCards ?? []))
             .filter { seen.insert($0.ref.description).inserted }
             .prefix(100)
             .map(TitleEntity.init(card:))
@@ -162,11 +203,13 @@ enum SpotlightIndex {
         #if os(iOS)
         let index = CSSearchableIndex.default()
         try? await index.deleteAppEntities(ofType: TitleEntity.self)
+        guard current() else { return } // a newer refresh (or clear) does the indexing now
         try? await index.indexAppEntities(Array(entities))
         #endif
     }
 
     static func clear() async {
+        generation += 1
         known = [:]
         #if os(iOS)
         try? await CSSearchableIndex.default().deleteAppEntities(ofType: TitleEntity.self)

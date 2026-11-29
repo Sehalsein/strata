@@ -36,23 +36,26 @@ async function profilePinOf(c: Context<Env>, userId: string): Promise<string | n
 }
 
 /**
- * Checks a PIN against this account's, counting wrong ones per signed-in device (the
- * throttle key is a hash of its session token, never the token). Throws 429 while locked,
- * 403 for a wrong PIN.
+ * Checks a PIN against this account's, counting tries per signed-in device (the throttle
+ * key is a hash of its session token, never the token). Each try is counted before the PIN
+ * is checked, in one statement, so guesses sent at once can't get past five. Throws 429
+ * while locked, 403 for a wrong PIN.
  */
 async function checkPin(c: Context<Env>, pin: string, hash: string) {
   const s = c.var.services;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(c.var.session.token)));
   const key = `pin:${[...digest.slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
-  const wait = await s.throttle.retryAfter(key);
+  const { wait, left } = await s.throttle.take(key, PIN_PER_SESSION);
   if (wait) throw new HTTPException(429, { message: retryMessage(wait) });
   const ctx = await s.auth.$context;
   if (await ctx.password.verify({ hash, password: pin })) {
     await s.throttle.reset(key);
     return;
   }
-  const locked = await s.throttle.fail(key, PIN_PER_SESSION);
-  throw new HTTPException(locked ? 429 : 403, { message: locked ? retryMessage(locked) : "That's not the PIN." });
+  // The fifth wrong one: the device is locked out now. (Asked of this try, not of the key:
+  // with guesses sent at once, the fifth may lock it before the others are checked.)
+  if (left === 0) throw new HTTPException(429, { message: retryMessage(PIN_PER_SESSION.lockMs) });
+  throw new HTTPException(403, { message: "That's not the PIN." });
 }
 
 const usernameSchema = z.string().trim().min(2).max(64).regex(/^[a-zA-Z0-9_.-]+$/, "Usernames can use letters, numbers, dots, dashes and underscores");
@@ -379,6 +382,8 @@ export const authRoutes = new Hono<Env>()
   .put("/me/pin", requireAuth, async (c) => {
     const input = await body(c, z.object({ pin: pinSchema.nullable(), currentPin: z.string().optional() }));
     if (c.var.session.viewerOnly) throw new HTTPException(403, { message: "This device can watch, not change the profile's PIN." });
+    // A read-only deployment (the public demo) keeps its shared account as it is.
+    if (!permissions(c).change) throw new HTTPException(403, { message: "The demo can't be changed." });
     const id = c.var.session.user.id;
     const current = await profilePinOf(c, id);
     if (current) {
@@ -509,9 +514,11 @@ export const authRoutes = new Hono<Env>()
       if (!me.user.isServerAdmin && roleRank(target.role) >= roleRank(me.role ?? "")) {
         throw new HTTPException(403, { message: "Only someone above them in the household can change their settings." });
       }
-      if (input.name !== undefined) {
+      // Their name and PIN are their account's, in every household they're in: the same
+      // rule as resetting their password.
+      if (input.name !== undefined || input.removePin) {
         await assertMayManage(s.db, s.profile, (headers) => s.auth.api.getSession({ headers }), c.req.raw.headers, target.userId).catch((err: unknown) => {
-          throw new HTTPException(403, { message: err instanceof Error ? err.message : "You can't rename them." });
+          throw new HTTPException(403, { message: err instanceof Error ? err.message : input.name !== undefined ? "You can't rename them." : "You can't remove their PIN." });
         });
       }
     }

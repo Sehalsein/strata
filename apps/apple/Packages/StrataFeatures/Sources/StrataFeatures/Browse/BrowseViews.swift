@@ -297,6 +297,7 @@ struct BrowseListView: View {
 /// second search button beside the tab bar's Search tab.
 struct SearchTab: View {
     @Environment(AppServices.self) private var services
+    @Environment(\.selectedTab) private var selectedTab
     @State private var query = ""
 
     var body: some View {
@@ -304,10 +305,14 @@ struct SearchTab: View {
             // A search Siri or Shortcuts asked for.
             .onAppear(perform: takePending)
             .onChange(of: services.coordinator.pendingSearch) { takePending() }
+            .onChange(of: selectedTab) { takePending() }
     }
 
+    /// Only while Search is the tab on screen: once visited it stays alive under the
+    /// others, and taking the query there would leave it in a tab nobody sees (the shell
+    /// switches to Search while the query is still waiting).
     private func takePending() {
-        guard let pending = services.coordinator.pendingSearch else { return }
+        guard selectedTab == .search, let pending = services.coordinator.pendingSearch else { return }
         services.coordinator.pendingSearch = nil
         query = pending
     }

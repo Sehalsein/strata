@@ -36,7 +36,9 @@ struct WatchHistoryView: View {
         case .failed(let message) where entries.isEmpty:
             MessageView(systemImage: "exclamationmark.triangle", title: String(localized: "Couldn't load your history", bundle: .module), message: message)
         default:
-            if entries.isEmpty {
+            // An empty page can still have older ones after it (the server leaves out what
+            // this profile can't see after paging), so "Show More" stays reachable.
+            if entries.isEmpty, next == nil {
                 MessageView(systemImage: "clock", title: String(localized: "Nothing watched yet", bundle: .module),
                             message: String(localized: "Movies and episodes you play show up here.", bundle: .module))
             } else {
