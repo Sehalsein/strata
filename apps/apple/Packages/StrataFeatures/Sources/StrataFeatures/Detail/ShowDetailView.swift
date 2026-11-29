@@ -11,6 +11,8 @@ struct ShowDetailView: View {
     @State private var selectedSeason: Int?
     @State private var season: Loadable<SeasonDetail> = .loading
     @State private var inWatchlist = false
+    /// Counts your My List taps, for the haptic (not the page loading it).
+    @State private var listTaps = 0
     /// What Play does (Up Next), and the sources behind it; nil until the server answers.
     @State private var playOptions: PlayOptions?
     @State private var sourcesFor: EpisodeItem?
@@ -85,6 +87,7 @@ struct ShowDetailView: View {
                 GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
                     Task { await toggleWatchlist(show) }
                 }
+                .sensoryFeedback(.selection, trigger: listTaps)
                 #if os(tvOS)
                 .focused($heroFocus, equals: .list)
                 #endif
@@ -336,6 +339,7 @@ struct ShowDetailView: View {
 
     private func toggleWatchlist(_ show: ShowDetail) async {
         inWatchlist.toggle()
+        listTaps += 1
         let on = inWatchlist
         do { try await services.titles.setOnList(show.ref, on) } catch { inWatchlist = !on }
     }

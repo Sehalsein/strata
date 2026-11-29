@@ -318,6 +318,8 @@ struct HeroCarousel: View {
     @State private var listed: [String: Bool] = [:]
     /// What Play does for each title the carousel has shown, once the server has said.
     @State private var plays: [String: PlayOptions] = [:]
+    /// Counts your My List taps, for the haptic (not reloads or a failed save).
+    @State private var listTaps = 0
     @State private var index = 0
     /// Only moves on while it's on screen and the app is active: Home stays alive under
     /// other tabs and pushed pages (`onScreen`), and on the TV the page stack isn't lazy,
@@ -373,6 +375,7 @@ struct HeroCarousel: View {
         stack
             .onChange(of: cards.count) { if index >= cards.count { index = 0 } }
             .onChange(of: watchlist) { listed = [:] }
+            .sensoryFeedback(.selection, trigger: listTaps)
             .onAppear { onScreen = true }
             .onScrollVisibilityChange(threshold: 0.3) { inView = $0 }
             #if os(tvOS)
@@ -617,6 +620,7 @@ struct HeroCarousel: View {
 
     private func toggleList(_ card: TitleCard) {
         let on = !isListed(card)
+        listTaps += 1
         listed[key(card)] = on
         Task {
             // On success Home reloads, so the My List rail and Coming Up follow.

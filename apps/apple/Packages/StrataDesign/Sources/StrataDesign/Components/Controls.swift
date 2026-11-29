@@ -204,6 +204,8 @@ public struct GlassButton: View {
             }
             .font(Font.buttonLabel(size))
             .frame(minHeight: 30)
+            // "+" to "✓" (My List) morphs rather than swapping.
+            .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(.strataGlass)
         .controlSize(size)

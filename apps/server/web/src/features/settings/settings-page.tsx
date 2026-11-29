@@ -206,7 +206,7 @@ export default function SettingsPage({ scope = "household" }: { scope?: "househo
       {(dirty || saveError) && (
         <form
           onSubmit={save}
-          className="bg-background/95 animate-in slide-in-from-bottom-4 fixed inset-x-4 bottom-4 z-30 mx-auto flex max-w-3xl flex-col gap-2 rounded-xl border p-3 shadow-lg backdrop-blur sm:flex-row sm:items-center md:left-[calc(var(--sidebar-width)+1rem)]"
+          className="bg-background/95 animate-in fade-in slide-in-from-bottom-4 duration-300 ease-out fixed inset-x-4 bottom-4 z-30 mx-auto flex max-w-3xl flex-col gap-2 rounded-xl border p-3 shadow-lg backdrop-blur sm:flex-row sm:items-center md:left-[calc(var(--sidebar-width)+1rem)]"
           aria-label="Unsaved changes"
         >
           <p className="text-muted-foreground flex-1 text-sm">{saveError ? <span className="text-destructive">{saveError}</span> : "You have unsaved changes."}</p>

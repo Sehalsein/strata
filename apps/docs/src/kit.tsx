@@ -106,7 +106,7 @@ export function Code({ children, label }: { children: string; label?: string }) 
         data-md-skip
         className={cn("glass-thin absolute right-2.5 flex size-8 items-center justify-center rounded-full text-white/70 transition-opacity hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100", label ? "top-11" : "top-2.5")}
       >
-        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        {copied ? <Check className="animate-in fade-in zoom-in-75 blur-in-2 size-3.5 duration-200 ease-out" /> : <Copy className="size-3.5" />}
       </button>
     </div>
   );

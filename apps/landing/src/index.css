@@ -57,18 +57,47 @@
   }
 }
 
-/* The light running along "Your files → Your TV". */
+/* The light running along "Your files → Your TV". Transform, not `left`: no layout per frame. */
 @keyframes flow {
   from {
-    left: -35%;
+    transform: translateX(-105%);
   }
   to {
-    left: 100%;
+    transform: translateX(300%);
   }
 }
 @utility animate-flow {
   animation: flow 1.8s ease-in-out infinite;
   @media (prefers-reduced-motion: reduce) {
     animation: none;
+  }
+}
+
+/*
+ * An FAQ answer that opens instead of popping in, where the browser can animate
+ * <details> (::details-content + interpolate-size). Elsewhere it opens at once, as before.
+ */
+.details-smooth {
+  interpolate-size: allow-keywords;
+}
+.details-smooth::details-content {
+  height: 0;
+  opacity: 0;
+  overflow: clip;
+  transition:
+    height 300ms var(--ease-out),
+    opacity 200ms var(--ease-out),
+    content-visibility 300ms allow-discrete;
+}
+.details-smooth[open]::details-content {
+  height: auto;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .details-smooth::details-content {
+    transition:
+      opacity 200ms ease,
+      content-visibility 200ms allow-discrete;
+    height: auto;
   }
 }

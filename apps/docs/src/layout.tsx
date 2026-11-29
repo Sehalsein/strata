@@ -5,6 +5,7 @@ import { GlassLink, GlassMark, Glow } from "../../landing/src/ui";
 import { ARTICLES, SECTIONS, type Article } from "./articles";
 import { A } from "./kit";
 import { articleMarkdown } from "./markdown";
+import { MobileNav } from "./mobile-nav";
 import { navigate } from "./router";
 
 export const SITE_URL = "https://strata.sehalsein.com";
@@ -107,7 +108,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
   };
   return (
     <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/60 px-4 pt-[12vh] backdrop-blur-sm" onClick={onClose}>
-      <div className="glass animate-in fade-in zoom-in-95 w-full max-w-xl overflow-hidden rounded-[1.5rem] duration-150" style={{ backgroundColor: "rgba(18,20,26,0.85)" }} onClick={(e) => e.stopPropagation()}>
+      <div className="glass w-full max-w-xl overflow-hidden rounded-[1.5rem]" style={{ backgroundColor: "rgba(18,20,26,0.85)" }} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-3 border-b border-white/10 px-5">
           <Search className="size-4 shrink-0 text-white/50" />
           <input
@@ -258,16 +259,7 @@ export function ArticlePage({ article }: { article: Article }) {
         </div>
       </aside>
 
-      {menu && (
-        <div className="fixed inset-0 z-[55] bg-black/60 backdrop-blur-sm lg:hidden" onClick={() => setMenu(false)}>
-          <div className="glass animate-in slide-in-from-left absolute inset-y-3 left-3 w-72 overflow-y-auto rounded-[1.5rem] p-4 pt-5 duration-200" style={{ backgroundColor: "rgba(18,20,26,0.92)" }} onClick={(e) => e.stopPropagation()}>
-            <button type="button" onClick={() => setMenu(false)} aria-label="Close" className="absolute top-4 right-4 text-white/50 hover:text-white">
-              <X className="size-4" />
-            </button>
-            <Sidebar current={article.path} onPick={() => setMenu(false)} />
-          </div>
-        </div>
-      )}
+      {menu && <MobileNav onClose={() => setMenu(false)}>{(close) => <Sidebar current={article.path} onPick={close} />}</MobileNav>}
     </div>
   );
 }
@@ -286,7 +278,7 @@ function MarkdownActions({ article, body }: { article: Article; body: RefObject<
   return (
     <div className="flex items-center gap-1.5">
       <button type="button" onClick={copy} className="glass-thin flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-white/75 transition-colors hover:text-white">
-        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        {copied ? <Check className="animate-in fade-in zoom-in-75 blur-in-2 size-3.5 duration-200 ease-out" /> : <Copy className="size-3.5" />}
         {copied ? "Copied" : "Copy as Markdown"}
       </button>
       <a href={`${article.path}.md`} target="_blank" rel="noreferrer" title="View as Markdown" className="glass-thin flex size-8 items-center justify-center rounded-full text-white/75 transition-colors hover:text-white">

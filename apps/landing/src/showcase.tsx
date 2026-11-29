@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Baby, Check, Download, Folder, FolderPlus, Lock, MonitorSmartphone, Pause, Smartphone, Sparkles, Tv, UserPlus, Zap } from "lucide-react";
 import { Poster } from "@/components/poster-wall";
 import { cn } from "@/lib/utils";
-import { Reveal } from "./sections";
+import { Reveal, stagger } from "./sections";
 import { GlassMark, Glow, Heading } from "./ui";
 
 /** Some of the server's own profile pictures (this site passes /api through to it). */
@@ -126,7 +126,7 @@ export function Steps() {
       <Heading eyebrow="How it works" title="From your files to the sofa in three steps" />
       <ol className="grid gap-10 md:grid-cols-3 md:gap-6">
         {steps.map((s, i) => (
-          <Reveal key={s.title} delay={i * 120}>
+          <Reveal key={s.title} delay={stagger(i, 120)}>
             <li className="flex flex-col gap-5">
               {s.stage}
               <div className="flex gap-4">
@@ -149,7 +149,7 @@ export function Steps() {
 /** A feature card: a picture on top (dark, like the apps), then what it is. */
 function Card({ icon: Icon, title, body, children, className, visual }: { icon: typeof Zap; title: string; body: string; children: ReactNode; className?: string; visual?: string }) {
   return (
-    <div className={cn("group glass relative flex flex-col overflow-hidden rounded-[1.75rem] transition-all duration-300 hover:-translate-y-0.5 hover:border-white/25", className)}>
+    <div className={cn("group glass relative flex flex-col overflow-hidden rounded-[1.75rem] transition-[translate,border-color] duration-300 ease-out hover:-translate-y-0.5 hover:border-white/25", className)}>
       <div className={cn("relative flex min-h-48 flex-1 items-center justify-center overflow-hidden p-6", visual)}>
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_70%_60%_at_50%_0%,rgba(150,170,255,0.12),transparent)] opacity-70 transition-opacity duration-300 group-hover:opacity-100" />
         <div className="relative w-full">{children}</div>
@@ -171,12 +171,12 @@ function ProfilesVisual() {
       <p className="text-sm font-medium text-white/80">Who's watching?</p>
       <div className="flex flex-wrap justify-center gap-4 sm:gap-6">
         {AVATARS.map((a, i) => (
-          <div key={a.id} className="flex flex-col items-center gap-2" style={{ transitionDelay: `${i * 40}ms` }}>
+          <div key={a.id} className="flex flex-col items-center gap-2">
             <img
               src={`/api/avatars/${a.id}.png`}
               alt=""
-              className={cn("size-14 rounded-2xl transition-transform duration-300 group-hover:-translate-y-1 sm:size-[4.5rem]", i === 0 && "ring-2 ring-white ring-offset-2 ring-offset-[#14161b]")}
-              style={{ transitionDelay: `${i * 50}ms` }}
+              className={cn("size-14 rounded-2xl transition-[translate] duration-300 ease-out group-hover:-translate-y-1 group-hover:delay-(--d) sm:size-[4.5rem]", i === 0 && "ring-2 ring-white ring-offset-2 ring-offset-[#14161b]")}
+              style={{ ["--d" as string]: `${stagger(i, 50)}ms` }}
             />
             <span className={cn("text-xs", i === 0 ? "text-white" : "text-white/50")}>{a.name}</span>
           </div>
@@ -244,7 +244,7 @@ function DirectVisual() {
         Your files
       </span>
       <span className="relative h-px flex-1 overflow-hidden bg-white/15">
-        <span className="animate-flow absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white to-transparent" />
+        <span className="animate-flow absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white to-transparent" />
       </span>
       <span className="flex flex-col items-center gap-1.5">
         <span className="glass-solid flex size-11 items-center justify-center rounded-xl">
