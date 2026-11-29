@@ -233,8 +233,8 @@ export function cachedAnimeIdStore(cache: ApiCache): AnimeIdStore {
 }
 
 /**
- * The entry a TMDB episode belongs to, among `entries` that have `key` (an AniList or
- * Kitsu id), and its episode number within that entry. Both sites have one entry per
+ * The entry a TMDB episode belongs to, among `entries` that have `key` (an AniList,
+ * Kitsu or MyAnimeList id), and its episode number within that entry. Each site has one entry per
  * season or cour, numbered from 1:
  * - an entry in the episode's TMDB season: the one with the largest offset before it
  *   (Frieren S2 is TMDB S1 from episode 29: S1E30 is its episode 2);
@@ -244,7 +244,7 @@ export function cachedAnimeIdStore(cache: ApiCache): AnimeIdStore {
  */
 export function entryEpisode(
   entries: AnimeEntry[],
-  key: "anilistId" | "kitsuId",
+  key: "anilistId" | "kitsuId" | "malId",
   season: number,
   episode: number,
   tmdbSeasons: { season: number; episodes: number }[],

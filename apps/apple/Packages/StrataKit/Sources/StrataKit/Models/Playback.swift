@@ -388,6 +388,9 @@ public struct PlayResponse: Codable, Sendable, Hashable {
     public var chapters: [Chapter]
     public var reasons: [String]
     public var nextEpisode: NextEpisode?
+    /// Intro, recap, credits and preview, where the server knows them (older servers don't
+    /// send any). The player adds what the chapter names say: see `SkipPlan`.
+    public var segments: [SkipSegment]? = nil
 
     public var duration: TimeInterval { TimeInterval(durationMs) / 1000 }
     public var startOffset: TimeInterval { TimeInterval(startOffsetMs) / 1000 }

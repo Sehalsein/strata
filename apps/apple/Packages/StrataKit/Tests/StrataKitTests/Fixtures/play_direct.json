@@ -35,6 +35,11 @@
   ],
   "subtitleTracks": [],
   "chapters": [],
+  "segments": [
+    { "kind": "intro", "startMs": 60000, "endMs": 90000 },
+    { "kind": "credits", "startMs": 1300000, "endMs": 1400000 },
+    { "kind": "sponsor", "startMs": 10000, "endMs": 20000 }
+  ],
   "reasons": [],
   "nextEpisode": {
     "season": 1,
