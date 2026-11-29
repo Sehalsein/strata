@@ -26,6 +26,8 @@ export interface SharedWorkOptions {
 export class SharedWork<K, V> {
   private readonly inProgress = new Map<K, Promise<V>>();
   private readonly done = new Map<K, { value: V; at: number }>();
+  /** Bumped by `delete`: work started before it is neither joined nor remembered after. */
+  private readonly generation = new Map<K, number>();
   private readonly share: boolean;
 
   constructor(private readonly options: SharedWorkOptions = {}) {
@@ -39,17 +41,20 @@ export class SharedWork<K, V> {
     if (kept) this.done.delete(key);
     const running = this.share ? this.inProgress.get(key) : undefined;
     if (running) return running;
+    const gen = this.generation.get(key) ?? 0;
     const started = work();
     if (this.share) {
       this.inProgress.set(key, started);
-      started.then(
-        () => this.inProgress.delete(key),
-        () => this.inProgress.delete(key),
-      );
+      const settled = () => {
+        if (this.inProgress.get(key) === started) this.inProgress.delete(key);
+      };
+      started.then(settled, settled);
     }
     if (this.options.remember) {
       started.then(
         (value) => {
+          // Deleted while it ran: what it worked from has changed since.
+          if ((this.generation.get(key) ?? 0) !== gen) return;
           if (!keep(value)) return;
           this.done.delete(key);
           this.done.set(key, { value, at: Date.now() });
@@ -67,9 +72,14 @@ export class SharedWork<K, V> {
     return this.inProgress.has(key);
   }
 
-  /** Forgets a remembered value (a running one finishes for whoever waits on it). */
+  /**
+   * Forgets a remembered value, and any work for it still running: that finishes for
+   * whoever already waits on it, but later callers start afresh and it isn't remembered.
+   */
   delete(key: K) {
     this.done.delete(key);
+    this.inProgress.delete(key);
+    this.generation.set(key, (this.generation.get(key) ?? 0) + 1);
   }
 
   /** Forgets every remembered value whose key matches. */

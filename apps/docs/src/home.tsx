@@ -21,19 +21,19 @@ export function Home() {
         <PosterWall columns={8} className="absolute -inset-x-16 -top-24 bottom-0 -z-20 rotate-[-6deg] opacity-20" />
         <div className="absolute inset-0 -z-10 bg-gradient-to-b from-[#07080a]/40 via-[#07080a]/85 to-[#07080a]" />
         <div className="relative mx-auto flex max-w-4xl flex-col items-center px-5 text-center sm:px-8">
-          <div className="glass animate-in fade-in zoom-in-95 mb-8 flex size-16 items-center justify-center rounded-[1.3rem] duration-700">
+          <div className="glass animate-in fade-in zoom-in-95 mb-8 flex size-16 items-center justify-center rounded-[1.3rem] duration-600 ease-out">
             <GlassMark size={32} />
           </div>
-          <h1 className="animate-in fade-in slide-in-from-bottom-3 text-5xl leading-[1.04] font-semibold tracking-tight text-balance duration-700 sm:text-7xl">
+          <h1 className="animate-in fade-in slide-in-from-bottom-3 fill-mode-both delay-[60ms] ease-out text-5xl leading-[1.04] font-semibold tracking-tight text-balance duration-700 sm:text-7xl">
             Set up Strata, <span className="bg-gradient-to-b from-white to-white/55 bg-clip-text text-transparent">start to finish.</span>
           </h1>
-          <p className="animate-in fade-in slide-in-from-bottom-4 mt-6 max-w-2xl text-lg text-pretty text-white/60 duration-700">
+          <p className="animate-in fade-in slide-in-from-bottom-2 fill-mode-both mt-6 max-w-2xl text-lg text-pretty text-white/60 delay-[150ms] duration-600 ease-out">
             Install the server, point it at your media, connect TMDB and TorBox, add add-ons, invite the house and sign in on every screen.
           </p>
           <button
             type="button"
             onClick={openSearch}
-            className="glass animate-in fade-in slide-in-from-bottom-5 mt-10 flex h-14 w-full max-w-lg items-center gap-3 rounded-full px-5 text-left text-white/45 transition-colors duration-700 hover:text-white/70"
+            className="glass animate-in fade-in slide-in-from-bottom-1.5 fill-mode-both animation-duration-600 mt-10 flex h-14 w-full max-w-lg items-center gap-3 rounded-full px-5 text-left text-white/45 transition-[color,scale] [--tw-animation-delay:210ms] duration-150 ease-out hover:text-white/70 active:scale-[0.99]"
           >
             <Search className="size-5" />
             <span className="flex-1">Search the guides</span>

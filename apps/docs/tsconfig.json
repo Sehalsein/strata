@@ -22,5 +22,5 @@
       "*": ["../../node_modules/*", "../../node_modules/@types/*"]
     }
   },
-  "include": ["src", "llms.ts", "../landing/src/ui.tsx", "../landing/src/sections.tsx", "vite.config.ts"]
+  "include": ["src", "llms.ts", "ask.ts", "worker.ts", "../landing/src/ui.tsx", "../landing/src/sections.tsx", "vite.config.ts"]
 }

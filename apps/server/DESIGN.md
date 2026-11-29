@@ -228,6 +228,22 @@ starts a new session at that offset, which replaces the old one.
 
 Progress is reported to `POST /api/progress` during playback and on pause/stop.
 
+## Ratings, history and PINs
+
+- **Ratings** (`ratings` table): thumbs down, up or love per person and title. "For you"
+  (`catalog/forYou.ts`) adds 2 for up and 4 for love to a title's weight and leaves out a
+  title rated down, however much of it was watched; rated titles aren't recommended back.
+  Rating drops that person's cached For you.
+- **History and stats** come from `progress`, which keeps one row per movie or episode as
+  of its last play: a rewatch counts once, in the month it was last played
+  (`catalog/watchStats.ts`). Genres are TMDB's, weighted by minutes, for the 30 most-watched titles.
+- **Profile PIN**: four digits, hashed with Better Auth's password hasher into the
+  `profilePin` additional user field (never returned). Better Auth has no such feature, so
+  this is Strata policy: the apps ask for the PIN before switching to that profile and open
+  at "Who's watching?" when the last profile used has one. Five wrong PINs lock that device
+  (session) out for 15 minutes. Changing or removing a PIN takes the current one; a
+  household's admins can remove a member's (`PATCH /api/household/members/:id { removePin }`).
+
 ## API
 
 The routes are in `src/api/routes`; `src/api/app.ts` mounts them.
@@ -238,6 +254,8 @@ The routes are in `src/api/routes`; `src/api/app.ts` mounts them.
 GET  /api/info                         version, apiVersion, capabilities (no auth)
 POST /api/setup/admin  POST /api/join  first-run admin (home); home-network join
 GET  /api/me  /api/me/export  /api/privacy
+PUT  /api/me/pin  POST /api/me/pin/verify    profile PIN: set/remove, check before switching
+GET  /api/household/members/pins
 GET  /api/household/manageable         PATCH /api/household/members/:id
 POST /api/household/members/:id/sign-in-code
 GET  /api/avatars
@@ -252,6 +270,9 @@ GET  /api/stream/:sid/...              file bytes, HLS playlist/segments, WebVTT
 GET  /api/subtitles/:token.vtt         a subtitle add-on's subtitle, as WebVTT
 POST /api/progress  POST /api/watched  DELETE /api/continue/:type/:tmdbId
 GET/PUT /api/watchlist
+PUT  /api/ratings                      thumbs down / up / love; title pages carry `myRating`
+GET  /api/history?before=&limit=       what was watched, newest first, a page at a time
+GET  /api/stats                        time, films and episodes, by month, top shows, genres
 /api/admin/...                         household admins: status, settings, secrets, devices,
                                        files and matching, sessions, jobs, TorBox account
                                        server admin: logs, folder browser, update

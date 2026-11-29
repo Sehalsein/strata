@@ -95,8 +95,11 @@ export const api = {
   info: () => request<ServerInfo>("GET", "/info", undefined, { auth: false }),
 
   /** A member's name, kids flag and content limit in the active household (its admins). */
-  updateMember: (memberId: string, patch: { name?: string; contentLimit?: ContentLimit; isKids?: boolean }) =>
+  updateMember: (memberId: string, patch: { name?: string; contentLimit?: ContentLimit; isKids?: boolean; removePin?: true }) =>
     request<{ id: string; name?: string; contentLimit: ContentLimit; isKids: boolean }>("PATCH", `/household/members/${encodeURIComponent(memberId)}`, patch),
+
+  /** Which members of the active household have a profile PIN. */
+  memberPins: () => request<{ memberIds: string[] }>("GET", "/household/members/pins"),
 
   /** Whose accounts the signed-in person may manage in the active household (reset, data, delete). */
   manageable: () => request<{ userIds: string[] }>("GET", "/household/manageable"),

@@ -36,8 +36,11 @@ export default function SetupWizard({ info, onDone, onAccountCreated }: { info: 
   const first = firstAuthedStep(cloud);
   const [step, setStepState] = useState(() => initialStep(info));
   const [maxReached, setMaxReached] = useState(step);
+  // Which way the last move went, so a step enters from the side you're heading to.
+  const [dir, setDir] = useState<"forward" | "back" | null>(null);
 
   const setStep = (n: number) => {
+    setDir(n >= step ? "forward" : "back");
     setStepState(n);
     setMaxReached((m) => Math.max(m, n));
     storeStep(n);
@@ -71,7 +74,13 @@ export default function SetupWizard({ info, onDone, onAccountCreated }: { info: 
         </header>
 
         <main id="main" className="relative mx-auto flex w-full max-w-2xl flex-1 flex-col px-5 pt-10 sm:px-8 sm:pt-16">
-          <div key={key} className="animate-in fade-in slide-in-from-bottom-3 flex flex-1 flex-col duration-500">
+          <div
+            key={key}
+            className={cn(
+              "animate-in fade-in flex flex-1 flex-col duration-300 ease-out",
+              dir === "forward" ? "slide-in-from-right-6" : dir === "back" ? "slide-in-from-left-6" : "slide-in-from-bottom-3",
+            )}
+          >
             {key === "welcome" && <WelcomeStep info={info} onNext={next} />}
             {key === "account" && (
               <AccountStep
@@ -115,7 +124,7 @@ function Stepper({ steps, step, canJump, onJump }: { steps: WizardStep[]; step: 
                 className={cn("group flex w-full flex-col gap-2 rounded-sm text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50", jumpable && "cursor-pointer")}
               >
                 <span className="bg-foreground/10 block h-1 w-full overflow-hidden rounded-full">
-                  <span className={cn("bg-primary block h-full rounded-full transition-[width] duration-500 ease-out", i <= step ? "w-full" : "w-0", i === step && "shadow-[0_0_12px_var(--primary)]")} />
+                  <span className={cn("bg-primary block h-full origin-left rounded-full transition-[scale] duration-500 ease-out", i <= step ? "scale-x-100" : "scale-x-0", i === step && "shadow-[0_0_12px_var(--primary)]")} />
                 </span>
                 <span className={cn("hidden truncate text-xs transition-colors sm:block", current ? "text-foreground font-medium" : i < step ? "text-muted-foreground" : "text-muted-foreground/60", jumpable && "group-hover:text-foreground")}>
                   {s.label}

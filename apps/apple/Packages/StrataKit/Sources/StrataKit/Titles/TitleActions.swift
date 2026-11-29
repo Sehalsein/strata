@@ -45,6 +45,8 @@ public enum TitleChange: Sendable, Hashable {
     case reminder(TitleRef, on: Bool)
     case watched(PlaybackTarget, Bool)
     case hiddenFromContinue(TitleRef)
+    /// Thumbs down, up or love (nil: taken away). Home's "For you" follows it.
+    case rating(TitleRef, UserRating?)
     /// Playback stopped and its position was saved.
     case progress
 
@@ -194,6 +196,12 @@ public final class TitleActions: Sendable {
     public func setReminder(_ ref: TitleRef, _ on: Bool) async throws {
         try await perform { try await $0.setReminder(ref, on) }
         continuation.yield(.reminder(ref, on: on))
+    }
+
+    /// Thumbs down, up or love on a title; nil takes the rating away.
+    public func setRating(_ ref: TitleRef, _ rating: UserRating?) async throws {
+        try await perform { try await $0.setRating(ref, rating) }
+        continuation.yield(.rating(ref, rating))
     }
 
     /// Marks a movie or episode watched (it leaves Continue Watching) or unwatched.

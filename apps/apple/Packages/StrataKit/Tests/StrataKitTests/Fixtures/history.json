@@ -1,0 +1,19 @@
+{
+    "items": [
+        {
+            "type": "movie",
+            "ref": "tmdb:movie:10378",
+            "tmdbId": 10378,
+            "title": "Big Buck Bunny",
+            "year": 2008,
+            "posterUrl": "https://image.tmdb.org/t/p/w500/bbb.jpg",
+            "backdropUrl": null,
+            "available": ["local"],
+            "positionMs": 5400000,
+            "durationMs": 5500000,
+            "completed": true,
+            "watchedAt": "2026-11-29T17:30:00.000Z"
+        }
+    ],
+    "next": null
+}

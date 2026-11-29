@@ -22,6 +22,8 @@ struct InviteView: View {
     @State private var invitation: Invitation?
     /// This device's sign-in for the invited email, when it has one.
     @State private var signedIn: SavedSignIn?
+    /// The saved profile joining, while its PIN is asked for (it isn't the open one).
+    @State private var pinFor: SavedSignIn?
     @State private var loadError: String?
     @State private var step = Step.username
     @State private var username = ""
@@ -99,6 +101,8 @@ struct InviteView: View {
                 .animation(.easeOut(duration: 0.2), value: step)
             }
             .scrollDismissesKeyboard(.interactively)
+            // Once the PIN is accepted the profile is the open one: join with it.
+            .profilePinGate($pinFor) { _ in Task { await join() } }
             .background(Theme.bg.ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -266,6 +270,12 @@ struct InviteView: View {
         defer { joining = false }
         let joined: Bool
         if let signedIn {
+            // Joining with a saved profile that has a PIN opens it: ask for the PIN first
+            // (entering it switches to it), then join.
+            if signedIn.id != services.store.activeID, await services.store.needsPin(signedIn.id) {
+                pinFor = signedIn
+                return
+            }
             joined = await services.store.acceptInvitation(request.invitationId, with: signedIn.id)
         } else {
             let account: ServerStore.InvitationAccount = hasAccount

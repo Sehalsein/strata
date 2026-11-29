@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, Download, KeyRound, LoaderCircle, Mail, MoreHorizontal, Pencil, QrCode as QrCodeIcon, Trash, UserMinus, UserPlus, Users, X } from "lucide-react";
+import { Check, Copy, Download, KeyRound, LoaderCircle, LockOpen, Mail, MoreHorizontal, Pencil, QrCode as QrCodeIcon, Trash, UserMinus, UserPlus, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/app/session";
 import { api, errorMessage } from "@/lib/api";
@@ -82,6 +82,9 @@ export function MemberList({ selfId }: { selfId: string }) {
   // here, only in this household; the server's admin: anyone else).
   const manageable = useQuery({ queryKey: [...queryKeys.household, "manageable"], queryFn: api.manageable });
   const canManage = (m: Member) => m.userId !== selfId && !!manageable.data?.userIds.includes(m.userId);
+  // Who has a profile PIN (the apps ask for it before switching to them): a forgotten one can be removed here.
+  const pins = useQuery({ queryKey: [...queryKeys.household, "pins"], queryFn: api.memberPins });
+  const hasPin = (m: Member) => !!pins.data?.memberIds.includes(m.id);
   const deleteAccount = useApiMutation((m: Member) => authClient.deleteMemberAccount(m.userId), {
     success: (_, m) => `Deleted ${m.user.name}'s account`,
     invalidate: [queryKeys.household],
@@ -108,8 +111,9 @@ export function MemberList({ selfId }: { selfId: string }) {
     success: (_, { m, role }) => `${m.user.name}'s role is now ${ROLE_LABELS[role].label}`,
     invalidate: [queryKeys.household],
   });
-  const update = useApiMutation(({ m, patch }: { m: Member; patch: { name?: string; contentLimit?: ContentLimit; isKids?: boolean } }) => api.updateMember(m.id, patch), {
-    success: (res, { m }) => (res.name && res.name !== m.user.name ? `Renamed ${m.user.name} to ${res.name}` : `Saved ${m.user.name}`),
+  const update = useApiMutation(({ m, patch }: { m: Member; patch: { name?: string; contentLimit?: ContentLimit; isKids?: boolean; removePin?: true } }) => api.updateMember(m.id, patch), {
+    success: (res, { m, patch }) =>
+      patch.removePin ? `Removed ${m.user.name}'s PIN` : res.name && res.name !== m.user.name ? `Renamed ${m.user.name} to ${res.name}` : `Saved ${m.user.name}`,
     invalidate: [queryKeys.household],
   });
   const remove = useApiMutation((m: Member) => authClient.removeMember(m.id), { success: (_, m) => `Removed ${m.user.name}`, invalidate: [queryKeys.household] });
@@ -151,6 +155,7 @@ export function MemberList({ selfId }: { selfId: string }) {
                     <span className="truncate">{m.user.name}</span>
                     {self && <Badge variant="secondary">You</Badge>}
                     {m.isKids && <Badge variant="success">Kids</Badge>}
+                    {hasPin(m) && <Badge variant="secondary">PIN</Badge>}
                   </p>
                   <p className="text-muted-foreground truncate text-xs" title={new Date(m.createdAt).toLocaleString()}>
                     {email ? `${email} · ` : ""}Joined {relativeTime(new Date(m.createdAt).getTime())}
@@ -176,6 +181,11 @@ export function MemberList({ selfId }: { selfId: string }) {
                     <DropdownMenuItem onSelect={() => setShowingCode({ id: m.id, name: m.user.name })}>
                       <QrCodeIcon /> Sign-in code
                     </DropdownMenuItem>
+                    {hasPin(m) && (self || canManage(m)) && (
+                      <DropdownMenuItem onSelect={() => update.mutate({ m, patch: { removePin: true } })}>
+                        <LockOpen /> Remove profile PIN
+                      </DropdownMenuItem>
+                    )}
                     {canManage(m) && (
                       <>
                         <DropdownMenuItem onSelect={() => setResetting({ userId: m.userId, name: m.user.name })}>

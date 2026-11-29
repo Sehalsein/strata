@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ArrowLeft, ArrowRight, Check, Copy, FileText, Menu, Search, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { ArrowLeft, ArrowRight, Check, Copy, FileText, Menu, Search } from "lucide-react";
+import { preloadSearch, SearchDialog } from "./ask/dialog";
 import { cn } from "@/lib/utils";
 import { GlassLink, GlassMark, Glow } from "../../landing/src/ui";
 import { ARTICLES, SECTIONS, type Article } from "./articles";
 import { A } from "./kit";
 import { articleMarkdown } from "./markdown";
+import { MobileNav } from "./mobile-nav";
 import { navigate } from "./router";
 
 export const SITE_URL = "https://strata.sehalsein.com";
@@ -40,11 +42,16 @@ function Nav() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !(e.target instanceof HTMLInputElement))) {
         e.preventDefault();
+        preloadSearch();
         setSearching(true);
       }
     };
     addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
+    // Search by meaning needs an 8 MB model, so fetch it once the page is idle, unless the
+    // visitor is saving data or on a slow connection (then it loads when search opens).
+    const connection = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    const idle = connection?.saveData || /2g/.test(connection?.effectiveType ?? "") ? undefined : setTimeout(() => (window.requestIdleCallback ?? setTimeout)(preloadSearch), 1500);
+    return () => (removeEventListener("keydown", onKey), clearTimeout(idle));
   }, []);
   return (
     <>
@@ -58,6 +65,8 @@ function Nav() {
           <button
             type="button"
             onClick={() => setSearching(true)}
+            onPointerEnter={preloadSearch}
+            onFocus={preloadSearch}
             className="glass-thin ml-2 flex h-9 items-center gap-2 rounded-full px-3 text-sm text-white/55 transition-colors hover:text-white"
           >
             <Search className="size-4" />
@@ -82,74 +91,9 @@ function Nav() {
   );
 }
 
-function SearchDialog({ onClose }: { onClose: () => void }) {
-  const [q, setQ] = useState("");
-  const [active, setActive] = useState(0);
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => input.current?.focus(), []);
-  const results = useMemo(() => {
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return ARTICLES;
-    return ARTICLES.map((a) => {
-      const hay = `${a.title} ${a.summary} ${a.keywords ?? ""} ${a.section}`.toLowerCase();
-      const title = a.title.toLowerCase();
-      if (!words.every((w) => hay.includes(w))) return null;
-      return { a, score: words.reduce((s, w) => s + (title.includes(w) ? 2 : 1), 0) };
-    })
-      .filter((r): r is { a: Article; score: number } => r !== null)
-      .sort((x, y) => y.score - x.score)
-      .map((r) => r.a);
-  }, [q]);
-  const go = (a: Article | undefined) => {
-    if (!a) return;
-    onClose();
-    navigate(a.path);
-  };
-  return (
-    <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/60 px-4 pt-[12vh] backdrop-blur-sm" onClick={onClose}>
-      <div className="glass animate-in fade-in zoom-in-95 w-full max-w-xl overflow-hidden rounded-[1.5rem] duration-150" style={{ backgroundColor: "rgba(18,20,26,0.85)" }} onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center gap-3 border-b border-white/10 px-5">
-          <Search className="size-4 shrink-0 text-white/50" />
-          <input
-            ref={input}
-            value={q}
-            onChange={(e) => (setQ(e.target.value), setActive(0))}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") onClose();
-              if (e.key === "ArrowDown") (e.preventDefault(), setActive((i) => Math.min(i + 1, results.length - 1)));
-              if (e.key === "ArrowUp") (e.preventDefault(), setActive((i) => Math.max(i - 1, 0)));
-              if (e.key === "Enter") go(results[active]);
-            }}
-            placeholder="Search the guides: TorBox, add-ons, invite…"
-            className="h-14 flex-1 bg-transparent text-white outline-none placeholder:text-white/35"
-          />
-          <button type="button" onClick={onClose} aria-label="Close" className="text-white/50 hover:text-white">
-            <X className="size-4" />
-          </button>
-        </div>
-        <ul className="max-h-[50vh] overflow-y-auto p-2">
-          {results.length === 0 && <li className="px-4 py-8 text-center text-sm text-white/45">Nothing matches “{q}”.</li>}
-          {results.map((a, i) => (
-            <li key={a.path}>
-              <button
-                type="button"
-                onMouseEnter={() => setActive(i)}
-                onClick={() => go(a)}
-                className={cn("flex w-full flex-col items-start gap-0.5 rounded-xl px-4 py-2.5 text-left", i === active && "bg-white/[0.08]")}
-              >
-                <span className="text-[11px] font-medium tracking-wide text-white/40 uppercase">{a.section}</span>
-                <span className="font-medium text-white">{a.title}</span>
-                <span className="line-clamp-1 text-sm text-white/50">{a.summary}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </div>
-  );
-}
-
-function Sidebar({ current, onPick }: { current: string; onPick?: () => void }) {
+/** The guides by section. With `onPick` (the phone menu), a link hands its page to it to
+ * go to, so the menu can slide away first; otherwise links go straight there. */
+function Sidebar({ current, onPick }: { current: string; onPick?: (href: string) => void }) {
   return (
     <nav className="flex flex-col gap-7">
       {SECTIONS.map((section) => (
@@ -158,15 +102,20 @@ function Sidebar({ current, onPick }: { current: string; onPick?: () => void }) 
           <ul className="flex flex-col gap-0.5">
             {section.articles.map((a) => (
               <li key={a.path}>
-                <InternalLink
+                <a
                   href={a.path}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (onPick) onPick(a.path);
+                    else navigate(a.path);
+                  }}
                   className={cn(
                     "block rounded-xl px-3 py-1.5 text-sm transition-colors",
                     a.path === current ? "glass-thin font-medium text-white" : "text-white/60 hover:bg-white/[0.05] hover:text-white",
                   )}
                 >
-                  <span onClick={onPick}>{a.title}</span>
-                </InternalLink>
+                  {a.title}
+                </a>
               </li>
             ))}
           </ul>
@@ -258,16 +207,7 @@ export function ArticlePage({ article }: { article: Article }) {
         </div>
       </aside>
 
-      {menu && (
-        <div className="fixed inset-0 z-[55] bg-black/60 backdrop-blur-sm lg:hidden" onClick={() => setMenu(false)}>
-          <div className="glass animate-in slide-in-from-left absolute inset-y-3 left-3 w-72 overflow-y-auto rounded-[1.5rem] p-4 pt-5 duration-200" style={{ backgroundColor: "rgba(18,20,26,0.92)" }} onClick={(e) => e.stopPropagation()}>
-            <button type="button" onClick={() => setMenu(false)} aria-label="Close" className="absolute top-4 right-4 text-white/50 hover:text-white">
-              <X className="size-4" />
-            </button>
-            <Sidebar current={article.path} onPick={() => setMenu(false)} />
-          </div>
-        </div>
-      )}
+      {menu && <MobileNav onClose={() => setMenu(false)}>{(close) => <Sidebar current={article.path} onPick={(href) => close(() => navigate(href))} />}</MobileNav>}
     </div>
   );
 }
@@ -286,7 +226,7 @@ function MarkdownActions({ article, body }: { article: Article; body: RefObject<
   return (
     <div className="flex items-center gap-1.5">
       <button type="button" onClick={copy} className="glass-thin flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-white/75 transition-colors hover:text-white">
-        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        {copied ? <Check className="animate-in fade-in zoom-in-75 blur-in-2 size-3.5 duration-200 ease-out" /> : <Copy className="size-3.5" />}
         {copied ? "Copied" : "Copy as Markdown"}
       </button>
       <a href={`${article.path}.md`} target="_blank" rel="noreferrer" title="View as Markdown" className="glass-thin flex size-8 items-center justify-center rounded-full text-white/75 transition-colors hover:text-white">

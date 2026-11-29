@@ -7,6 +7,7 @@
         "isServerAdmin": true
     },
     "viewerOnly": false,
+    "hasPin": false,
     "household": {
         "id": "9e895efb-9561-47a1-b771-e7444228ae25",
         "name": "owner's home",

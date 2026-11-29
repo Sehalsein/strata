@@ -124,7 +124,6 @@ struct WatchView: View {
             PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible, onPlay: playNext)
             #endif
         }
-        .animation(.easeOut(duration: 0.25), value: chromeVisible)
         .animation(.easeOut(duration: 0.35), value: isStarting)
         .preferredColorScheme(.dark)
         #if os(iOS)
@@ -134,7 +133,7 @@ struct WatchView: View {
         #if os(tvOS)
         .onPlayPauseCommand { engine.togglePlay(); showChrome() }
         .onExitCommand {
-            if chromeVisible { chromeVisible = false } else { close() }
+            if chromeVisible { setChrome(false) } else { close() }
         }
         .onMoveCommand(perform: move)
         // A prompt that went away leaves focus nowhere: back to the surface, so the remote still works.
@@ -365,11 +364,18 @@ struct WatchView: View {
     #endif
 
     private func toggleChrome() {
-        if chromeVisible { chromeVisible = false } else { showChrome() }
+        if chromeVisible { setChrome(false) } else { showChrome() }
+    }
+
+    /// The controls' fade. Asked for (a tap, a press), it answers quickly both ways; when
+    /// they time out on their own it's slower, so the picture doesn't jump while you watch.
+    private func setChrome(_ visible: Bool, timedOut: Bool = false) {
+        guard visible != chromeVisible else { return }
+        withAnimation(.easeOut(duration: timedOut ? 0.4 : visible ? 0.2 : 0.18)) { chromeVisible = visible }
     }
 
     private func showChrome(autoHide: Bool = true) {
-        chromeVisible = true
+        setChrome(true)
         if autoHide { scheduleHide() } else { hideTask?.cancel() }
     }
 
@@ -379,7 +385,7 @@ struct WatchView: View {
         hideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, engine.status == .playing, !showDetails else { return }
-            chromeVisible = false
+            setChrome(false, timedOut: true)
         }
     }
 }
@@ -405,6 +411,9 @@ private struct PlaybackPrompts: View {
     /// Where in the credits the card came up: the countdown runs from there, in media time,
     /// so pausing holds it.
     @State private var shownAt: TimeInterval?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// In from the side they leave by; a fade alone with Reduce Motion.
+    private var promptTransition: AnyTransition { reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity) }
 
     static let creditsCountdown: TimeInterval = 10
     static let endCardLead: TimeInterval = 30
@@ -449,7 +458,7 @@ private struct PlaybackPrompts: View {
                     card
                     #endif
                 }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .transition(promptTransition)
             } else if let skip {
                 corner {
                     SkipButton(kind: skip.kind) { Task { await engine.seek(to: skip.to) } }
@@ -459,11 +468,11 @@ private struct PlaybackPrompts: View {
                         #endif
                 }
                 .id(skip.from)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .transition(promptTransition)
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: showsUpNext)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: skip?.from)
+        .animation(.smooth(duration: 0.35), value: showsUpNext)
+        .animation(.smooth(duration: 0.35), value: skip?.from)
         .onChange(of: showsUpNext) { _, shows in
             if shows, shownAt == nil { shownAt = engine.position }
         }

@@ -73,10 +73,11 @@ jobs:
           for f in $files; do
             echo "::group::$f"
             if ! bun test "./$f" 2>&1 | tee "$out"; then
-              # PGlite's WebAssembly sometimes crashes on these runners (never locally): the
-              # database itself dies, not a test. That, and only that, gets one more try.
-              if grep -qE "RuntimeError: (Aborted\(\)|Out of bounds memory access)" "$out"; then
-                echo "::warning file=apps/server/$f::PGlite crashed; running the file again"
+              # PGlite's WebAssembly sometimes crashes on these runners (never locally), and
+              # so, now and then, does Bun itself (a segfault: "Bun has crashed"). Either way
+              # the runtime died, not a test. That, and only that, gets one more try.
+              if grep -qE "RuntimeError: (Aborted\(\)|Out of bounds memory access)|Bun has crashed" "$out"; then
+                echo "::warning file=apps/server/$f::the runtime crashed (PGlite or Bun); running the file again"
                 bun test "./$f" || { failed=1; echo "::error file=apps/server/$f::tests failed"; }
               else
                 failed=1; echo "::error file=apps/server/$f::tests failed"

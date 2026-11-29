@@ -29,6 +29,9 @@ public final class AppServices {
     /// Whether the device has a network connection. Offline, the app shows downloads.
     public private(set) var isOnline = NetworkConditions.shared.isOnline
 
+    /// The app's services, for App Intents (they run in the app, once it's open).
+    public private(set) static weak var current: AppServices?
+
     public init(store: ServerStore? = nil) {
         DeviceInfo.captureName()
         let store = store ?? ServerStore()
@@ -56,6 +59,7 @@ public final class AppServices {
         Task { [weak self, changes = titles.changes] in
             for await change in changes { await self?.titleChanged(change) }
         }
+        Self.current = self
     }
 
     private func titleChanged(_ change: TitleChange) async {
@@ -129,6 +133,17 @@ public final class AppServices {
         guard let snapshot = TopShelf.load(), snapshot.signIn != store.active?.id else { return }
         if TopShelf.clear() { TVTopShelfContentProvider.topShelfContentDidChange() }
         #endif
+    }
+
+    /// Plays what's first in Continue Watching (else Up Next), as Siri's "Continue watching"
+    /// asks. False when there's nothing to resume.
+    @discardableResult
+    public func resumeLatest() async -> Bool {
+        guard case .loaded(let shelves) = await load({ try await $0.homeProfile() }) else { return false }
+        let card = (shelves.first { $0.id == "continue" } ?? shelves.first { $0.id == "nextUp" })?.items.first
+        guard let request = card?.watchRequest() else { return false }
+        play(request)
+        return true
     }
 
     /// Plays a Top Shelf item (the remote's Play button on it), if it's this person's;
@@ -417,6 +432,10 @@ public final class AppCoordinator {
     public var pendingTVLink: TVLinkRequest?
     public var pendingReset: ResetPasswordRequest?
     public var pendingInvite: InviteRequest?
+    /// Siri or Shortcuts asked to resume the latest in Continue Watching.
+    public var pendingResume = false
+    /// Siri or Shortcuts asked to search for this.
+    public var pendingSearch: String?
 
     public init() {}
 

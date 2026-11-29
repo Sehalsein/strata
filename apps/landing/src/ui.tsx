@@ -48,7 +48,7 @@ export function GlassLink({ href, children, solid, size = "md", className }: { h
     <a
       href={href}
       className={cn(
-        "inline-flex items-center justify-center gap-2 rounded-full font-semibold whitespace-nowrap transition-all duration-200 hover:scale-[1.03] active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none [&_svg]:size-[1.05em]",
+        "inline-flex items-center justify-center gap-2 rounded-full font-semibold whitespace-nowrap transition-[scale,background-color] duration-200 ease-out hover:scale-[1.03] active:scale-[0.97] active:duration-100 focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none [&_svg]:size-[1.05em]",
         solid ? "glass-solid" : "glass text-white hover:bg-white/15",
         size === "sm" && "h-9 px-4 text-sm",
         size === "md" && "h-11 px-5 text-sm",

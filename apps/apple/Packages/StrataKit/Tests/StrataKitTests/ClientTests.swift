@@ -562,6 +562,33 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(StubProtocol.recorded.count, 2)
         XCTAssertEqual(StubProtocol.recorded.first?.url?.absoluteString, "http://strata.test:8420/api/stream/s/subtitles/s2.vtt")
     }
+
+    func testRatingsHistoryAndPin() async throws {
+        StubProtocol.reset { req in
+            switch req.url?.path {
+            case "/api/history": return .fixture("history")
+            case "/api/me/pin": return .json(200, ["hasPin": true])
+            default: return .json(200, ["ok": true])
+            }
+        }
+        let c = client()
+        try await c.setRating(.tmdb(.movie, 10378), .up)
+        try await c.setRating(.tmdb(.movie, 10378), nil)
+        let page = try await c.history(before: 123)
+        XCTAssertEqual(page.items.count, 1)
+        let hasPin = try await c.setPin("1234")
+        XCTAssertTrue(hasPin)
+        try await c.verifyPin("1234")
+        let reqs = StubProtocol.recorded
+        XCTAssertEqual(reqs.map { "\($0.httpMethod!) \($0.url!.path)" }, [
+            "PUT /api/ratings", "PUT /api/ratings", "GET /api/history", "PUT /api/me/pin", "POST /api/me/pin/verify",
+        ])
+        XCTAssertEqual(reqs[0].jsonBody?["rating"] as? String, "up")
+        // Taking a rating away sends null, not nothing.
+        XCTAssertTrue(reqs[1].jsonBody?["rating"] is NSNull)
+        XCTAssertTrue(reqs[2].url!.query!.contains("before=123"))
+        XCTAssertEqual(reqs[3].jsonBody?["pin"] as? String, "1234")
+    }
 }
 
 final class SameOriginTests: XCTestCase {

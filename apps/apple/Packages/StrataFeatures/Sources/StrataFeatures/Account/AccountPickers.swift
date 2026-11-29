@@ -20,6 +20,8 @@ struct WhoIsWatchingView: View {
     /// as on first sign-in. Empty off the home network (the server says no).
     @State private var members: [HomeJoinChoices.Member] = []
     @State private var joining: String?
+    /// A profile with a PIN, waiting for it before the switch.
+    @State private var pinFor: SavedSignIn?
     /// tvOS focus starts on the active profile (or the first), not on "Add Profile".
     @FocusState private var focused: String?
 
@@ -98,13 +100,16 @@ struct WhoIsWatchingView: View {
         .pickerSheet(isPresented: $addAccount) {
             ConnectView(isAdding: true) { if isSheet { dismiss() } }
         }
+        .profilePinGate($pinFor) { _ in picked() }
     }
 
     private func pick(_ signIn: SavedSignIn) {
-        if signIn.id != store.activeID {
-            store.switchTo(signIn.id)
-            services.refreshClient()
+        Task {
+            await ProfileSwitch.start(signIn, services: services, ask: { pinFor = $0 }, switched: picked)
         }
+    }
+
+    private func picked() {
         onPicked()
         if isSheet { dismiss() }
     }
@@ -127,6 +132,12 @@ struct WhoIsWatchingView: View {
         defer { joining = nil }
         guard let probed = try? await store.probeServer(server.url.absoluteString) else { return }
         if await store.join(url: probed.url, info: probed.info, userId: member.id) {
+            // A profile with a PIN is saved but not opened: ask for it, as for a saved one.
+            let id = SavedSignIn.id(server: probed.info.id, user: member.id)
+            if store.activeID != id, let saved = store.signIns.first(where: { $0.id == id }) {
+                pinFor = saved
+                return
+            }
             services.refreshClient()
             onPicked()
             if isSheet { dismiss() }
@@ -251,6 +262,8 @@ struct JoinMemberPickerView: View {
 
     @State private var choices: Loadable<HomeJoinChoices> = .loading
     @State private var joining: String?
+    /// A member whose profile has a PIN, asked for before it opens.
+    @State private var pinFor: SavedSignIn?
     @State private var usePassword = false
     @FocusState private var focused: String?
 
@@ -297,6 +310,7 @@ struct JoinMemberPickerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg.ignoresSafeArea())
         .task { await load() }
+        .profilePinGate($pinFor) { _ in onSignedIn() }
         .onChange(of: choices.value?.members.first?.id) { _, first in
             if focused == nil { focused = first }
         }
@@ -322,7 +336,14 @@ struct JoinMemberPickerView: View {
     private func join(_ member: HomeJoinChoices.Member) async {
         joining = member.id
         defer { joining = nil }
-        if await services.store.join(url: target.url, info: target.info, userId: member.id) {
+        let store = services.store
+        if await store.join(url: target.url, info: target.info, userId: member.id) {
+            // A profile with a PIN is saved but not opened: ask for it first.
+            let id = SavedSignIn.id(server: target.info.id, user: member.id)
+            if store.activeID != id, let saved = store.signIns.first(where: { $0.id == id }) {
+                pinFor = saved
+                return
+            }
             onSignedIn()
         }
     }

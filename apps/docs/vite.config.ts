@@ -13,6 +13,7 @@ const dashboard = decodeURIComponent(new URL("../server/web/src", import.meta.ur
 const DOCS_URL = "https://docs.strata.sehalsein.com";
 
 type LlmsModule = typeof import("./llms");
+type AskModule = typeof import("./ask");
 type ArticlesModule = typeof import("./src/articles");
 
 async function llmsFiles(server: ViteDevServer, site: string) {
@@ -21,9 +22,17 @@ async function llmsFiles(server: ViteDevServer, site: string) {
   return llmsFiles(SECTIONS, site);
 }
 
+/** Ask's search model and index (ask.ts). */
+async function askFiles(server: ViteDevServer) {
+  const { askFiles } = (await server.ssrLoadModule("/ask.ts")) as AskModule;
+  const { SECTIONS } = (await server.ssrLoadModule("/src/articles/index.ts")) as ArticlesModule;
+  return askFiles(SECTIONS);
+}
+
 /**
- * /llms.txt, /llms-full.txt and a .md copy of every guide (see llms.ts): served on the fly
- * in dev, written into dist at build.
+ * /llms.txt, /llms-full.txt and a .md copy of every guide (see llms.ts), and Ask's
+ * /ask/model.bin and /ask/index.json (ask.ts): served on the fly in dev, written into dist
+ * at build.
  */
 function llms(): Plugin {
   let outDir = "dist";
@@ -37,6 +46,15 @@ function llms(): Plugin {
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const path = (req.url ?? "").split("?")[0]!.slice(1);
+        if (path === "ask/model.bin" || path === "ask/index.json") {
+          try {
+            const file = (await askFiles(server))[path]!;
+            res.setHeader("Content-Type", path.endsWith(".json") ? "application/json" : "application/octet-stream");
+            return res.end(file);
+          } catch (e) {
+            return next(e);
+          }
+        }
         if (!/^(llms(-full)?\.txt|.+\.md)$/.test(path)) return next();
         try {
           const file = (await llmsFiles(server, `http://${req.headers.host}`))[path];
@@ -52,13 +70,13 @@ function llms(): Plugin {
       if (!building) return;
       const server = await createServer({ configFile: false, root: import.meta.dirname, resolve: { alias: { "@": dashboard } }, server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
       try {
-        const files = await llmsFiles(server, DOCS_URL);
+        const files = { ...(await llmsFiles(server, DOCS_URL)), ...(await askFiles(server)) };
         for (const [path, text] of Object.entries(files)) {
           const out = join(outDir, path);
           await mkdir(dirname(out), { recursive: true });
           await writeFile(out, text);
         }
-        this.info?.(`llms: ${Object.keys(files).length} files`);
+        this.info?.(`llms and ask: ${Object.keys(files).length} files`);
       } finally {
         await server.close();
       }

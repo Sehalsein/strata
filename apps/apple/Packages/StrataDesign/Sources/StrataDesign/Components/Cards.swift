@@ -41,7 +41,9 @@ public struct StrataCardStyle: ButtonStyle {
                 #endif
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
                 .animation(.spring(response: 0.35, dampingFraction: 0.85), value: isFocused)
-                .animation(.spring(response: 0.25, dampingFraction: 0.9), value: configuration.isPressed)
+                // Asymmetric: the press shows the instant the finger lands (a slow press
+                // reads as lag), and the release settles back without overshoot.
+                .animation(configuration.isPressed ? .easeOut(duration: 0.1) : .smooth(duration: 0.3), value: configuration.isPressed)
         }
     }
 }

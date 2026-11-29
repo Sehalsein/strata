@@ -141,9 +141,31 @@
   --color-warn: var(--warn);
 }
 
+/*
+ * Motion. `ease-out` is redefined as a strong curve so every enter, exit and press
+ * starts fast; `ease-drawer` is the iOS sheet curve for edge sheets. Popups enter in
+ * ~150-200ms and leave faster than they came.
+ */
+@theme {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
+  }
+  /* tw-animate-css falls back to plain `ease`; popups take the strong ease-out instead. */
+  [data-slot="dropdown-menu-content"],
+  [data-slot="dropdown-menu-sub-content"],
+  [data-slot="select-content"],
+  [data-slot="tooltip-content"],
+  [data-slot="dialog-content"],
+  [data-slot="dialog-overlay"],
+  [data-slot="alert-dialog-content"],
+  [data-slot="alert-dialog-overlay"] {
+    --tw-ease: var(--ease-out);
   }
   html {
     -webkit-text-size-adjust: 100%;
@@ -249,5 +271,25 @@ body {
   animation: poster-drift var(--drift, 60s) linear infinite;
   @media (prefers-reduced-motion: reduce) {
     animation: none;
+  }
+}
+
+/*
+ * Reduced motion: keep the fades (they say something appeared), drop the travel.
+ * tw-animate-css builds every enter/exit from these variables, so zeroing them turns
+ * slides and zooms into plain cross-fades. Unlayered so it wins over the utilities.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    --tw-enter-translate-x: 0;
+    --tw-enter-translate-y: 0;
+    --tw-enter-scale: 1;
+    --tw-enter-rotate: 0;
+    --tw-exit-translate-x: 0;
+    --tw-exit-translate-y: 0;
+    --tw-exit-scale: 1;
+    --tw-exit-rotate: 0;
   }
 }

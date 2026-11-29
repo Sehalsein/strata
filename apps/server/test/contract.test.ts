@@ -69,3 +69,10 @@ test("catalog: home, search, titles and seasons", async () => {
   expect(missing(fixture("show"), await live("/api/titles/show/9001", { token }))).toEqual([]);
   expect(missing(fixture("season"), await live("/api/titles/show/9001/seasons/1", { token }))).toEqual([]);
 });
+
+test("ratings, watch history and stats", async () => {
+  expect((await server.request("/api/ratings", { method: "PUT", token, json: { ref: "tmdb:movie:10378", rating: "love" } })).status).toBe(200);
+  await server.request("/api/progress", { method: "POST", token, json: { ref: "tmdb:movie:10378", positionMs: 5_400_000, durationMs: 5_500_000 } });
+  expect(missing(fixture("history"), await live("/api/history", { token }))).toEqual([]);
+  expect(missing(fixture("stats"), await live("/api/stats", { token }))).toEqual([]);
+});

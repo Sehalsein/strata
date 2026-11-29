@@ -75,18 +75,18 @@ function Hero() {
       <div className="absolute inset-0 -z-10 bg-gradient-to-b from-[#07080a]/40 via-[#07080a]/80 to-[#07080a]" />
       <Glow className="-top-40 left-1/2 -z-10 size-[56rem] -translate-x-1/2" color="rgba(130,150,255,0.18)" />
       <div className="relative mx-auto flex max-w-6xl flex-col items-center px-5 text-center sm:px-8">
-        <div className="animate-in fade-in zoom-in-95 mb-8 duration-700">
+        <div className="animate-in fade-in zoom-in-95 mb-8 duration-600 ease-out">
           <div className="glass flex size-20 items-center justify-center rounded-[1.6rem]">
             <GlassMark size={40} />
           </div>
         </div>
-        <h1 className="animate-in fade-in slide-in-from-bottom-3 max-w-4xl text-5xl leading-[1.02] font-semibold tracking-tight text-balance duration-700 sm:text-7xl lg:text-8xl">
+        <h1 className="animate-in fade-in slide-in-from-bottom-3 fill-mode-both delay-[60ms] ease-out max-w-4xl text-5xl leading-[1.02] font-semibold tracking-tight text-balance duration-700 sm:text-7xl lg:text-8xl">
           Your media, <span className="bg-gradient-to-b from-white to-white/55 bg-clip-text text-transparent">beautifully.</span>
         </h1>
-        <p className="animate-in fade-in slide-in-from-bottom-4 mt-7 max-w-2xl text-lg text-pretty text-white/60 duration-700 sm:text-xl">
+        <p className="animate-in fade-in slide-in-from-bottom-2 fill-mode-both mt-7 max-w-2xl text-lg text-pretty text-white/60 delay-[150ms] duration-600 ease-out sm:text-xl">
           Strata turns the movies and shows you already have into a home screen worth sitting down to. Run it on your own Mac or Linux machine and watch on iPhone, iPad, Mac and Apple TV, with a profile for everyone in the house.
         </p>
-        <div className="animate-in fade-in slide-in-from-bottom-5 mt-10 flex w-full flex-col items-center justify-center gap-3 duration-700 sm:flex-row">
+        <div className="animate-in fade-in slide-in-from-bottom-1.5 fill-mode-both mt-10 flex w-full flex-col items-center justify-center gap-3 delay-[210ms] duration-600 ease-out sm:flex-row">
           <GlassLink href={MAC_DOWNLOAD} solid size="lg" className="w-full sm:w-auto">
             <Download /> Download for macOS
           </GlassLink>
@@ -97,7 +97,7 @@ function Hero() {
             Other ways to install
           </GlassLink>
         </div>
-        <div className="mt-8 flex items-center gap-3 text-sm text-white/50">
+        <div className="animate-in fade-in fill-mode-both mt-8 flex items-center gap-3 text-sm text-white/50 delay-[260ms] duration-500 ease-out">
           <div className="flex -space-x-2">
             {AVATARS.slice(0, 4).map((a) => (
               <img key={a} src={`/api/avatars/${a}.png`} alt="" className="size-8 rounded-full ring-2 ring-[#07080a]" />
@@ -114,7 +114,7 @@ function Hero() {
 /** The apps, drawn as they are now: the Apple TV home screen, and an iPhone in front of it. */
 function Devices() {
   return (
-    <div className="animate-in fade-in slide-in-from-bottom-8 relative mt-20 w-full max-w-5xl duration-1000" aria-hidden="true">
+    <div className="animate-in fade-in slide-in-from-bottom-8 fill-mode-both relative mt-20 w-full max-w-5xl delay-[300ms] duration-900 ease-out" aria-hidden="true">
       <Glow className="-inset-x-20 -inset-y-10 -z-10" color="rgba(255,255,255,0.08)" />
       {/* The TV: a featured title, its glass buttons, and a row of posters. */}
       <div className="glass rounded-[1.75rem] p-2.5">

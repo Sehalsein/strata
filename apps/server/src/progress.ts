@@ -1,6 +1,6 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, lt, sql } from "drizzle-orm";
 import type { Db } from "./db";
-import { continueHidden, progress, reminders, watchlist } from "./db/schema";
+import { continueHidden, progress, ratings, reminders, watchlist, type Rating } from "./db/schema";
 import { formatRef, targetRef, type TitleRef, type TitleTarget } from "./catalog/ref";
 
 export type ProgressRow = typeof progress.$inferSelect;
@@ -124,6 +124,42 @@ export class ProgressStore {
     return this.db.select().from(progress).where(eq(progress.userId, userId)).orderBy(desc(progress.updatedAt)).limit(limit);
   }
 
+  /**
+   * One page of what a person watched, newest first: each movie or episode once, as of the
+   * last time they played it (`before`: the `updatedAt` the last page ended on). Plays too
+   * short to resume aren't listed.
+   *
+   * `updatedAt` isn't unique, so a page never ends partway through a run of equal ones: it
+   * takes every row tied with its last (a little over `limit` then), and `before` that
+   * time on the next page leaves nothing out. `full` says the page reached `limit`, so
+   * older rows may follow.
+   */
+  async historyPage(userId: string, opts: { before?: number; limit?: number } = {}): Promise<{ rows: ProgressRow[]; full: boolean }> {
+    const limit = opts.limit ?? 30;
+    const listed = and(eq(progress.userId, userId), sql`(${progress.completed} OR ${progress.positionMs} >= ${RESUME_MIN_MS})`);
+    // Ties in a fixed order, so the same rows come back in the same order every time.
+    const order = [desc(progress.updatedAt), asc(progress.source), asc(progress.mediaType), asc(progress.titleId), asc(progress.season), asc(progress.episode)];
+    const rows = await this.db
+      .select()
+      .from(progress)
+      .where(and(listed, opts.before !== undefined ? lt(progress.updatedAt, opts.before) : undefined))
+      .orderBy(...order)
+      .limit(limit);
+    const last = rows[rows.length - 1];
+    if (rows.length < limit || !last) return { rows, full: false };
+    const tied = await this.db
+      .select()
+      .from(progress)
+      .where(and(listed, eq(progress.updatedAt, last.updatedAt)))
+      .orderBy(...order);
+    return { rows: [...rows.filter((r) => r.updatedAt !== last.updatedAt), ...tied], full: true };
+  }
+
+  /** Everything a person has progress on, for their stats. */
+  allProgress(userId: string): Promise<ProgressRow[]> {
+    return this.db.select().from(progress).where(eq(progress.userId, userId));
+  }
+
   /** The most recently completed episode per show, for Next Up. */
   async recentlyCompletedEpisodes(userId: string, limit = 30): Promise<ProgressRow[]> {
     const rows = await this.db
@@ -169,6 +205,32 @@ export class ProgressStore {
   async setReminder(userId: string, ref: TitleRef, on: boolean) {
     if (on) await this.db.insert(reminders).values({ userId, source: ref.source, type: ref.type, titleId: ref.id }).onConflictDoNothing();
     else await this.db.delete(reminders).where(this.reminder(userId, ref));
+  }
+
+  /** What the person thought of each title they rated, newest first. */
+  ratings(userId: string) {
+    return this.db.select().from(ratings).where(eq(ratings.userId, userId)).orderBy(desc(ratings.ratedAt));
+  }
+
+  async rating(userId: string, ref: TitleRef): Promise<Rating | null> {
+    return (await this.db.select({ rating: ratings.rating }).from(ratings).where(this.rated(userId, ref)))[0]?.rating ?? null;
+  }
+
+  /** Thumbs down, up or love; null takes the rating away. */
+  async setRating(userId: string, ref: TitleRef, rating: Rating | null) {
+    if (!rating) {
+      await this.db.delete(ratings).where(this.rated(userId, ref));
+      return;
+    }
+    const ratedAt = Date.now();
+    await this.db
+      .insert(ratings)
+      .values({ userId, source: ref.source, type: ref.type, titleId: ref.id, rating, ratedAt })
+      .onConflictDoUpdate({ target: [ratings.userId, ratings.source, ratings.type, ratings.titleId], set: { rating, ratedAt } });
+  }
+
+  private rated(userId: string, ref: TitleRef) {
+    return and(eq(ratings.userId, userId), eq(ratings.source, ref.source), eq(ratings.type, ref.type), eq(ratings.titleId, ref.id));
   }
 
   private reminder(userId: string, ref: TitleRef) {
