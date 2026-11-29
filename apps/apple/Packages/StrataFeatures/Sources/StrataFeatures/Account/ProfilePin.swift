@@ -44,6 +44,10 @@ struct PinEntryView: View {
     @State private var pin = ""
     @State private var checking = false
     @State private var error: String?
+    /// The check in flight, tied to this sheet: closing it cancels the check, and a
+    /// late answer (even the right PIN) then neither switches nor unlocks anything.
+    @State private var verifying: Task<Void, Never>?
+    @State private var closed = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -63,9 +67,9 @@ struct PinEntryView: View {
                     .focused($focused)
                     .onChange(of: pin) {
                         pin = String(pin.filter(\.isNumber).prefix(4))
-                        if pin.count == 4 { Task { await check() } }
+                        if pin.count == 4 { startCheck() }
                     }
-                    .onSubmit { Task { await check() } }
+                    .onSubmit(startCheck)
                     .disabled(checking)
                 if let error {
                     Text(error).font(.stFootnote).foregroundStyle(.red).multilineTextAlignment(.center)
@@ -75,10 +79,30 @@ struct PinEntryView: View {
             .padding(Metrics.space5)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(String(localized: "Cancel", bundle: .module)) { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(String(localized: "Cancel", bundle: .module)) {
+                        close()
+                        dismiss()
+                    }
+                }
             }
             .onAppear { focused = true }
         }
+        // Not swiped away mid-check: Cancel (which drops the check) is the way out then.
+        .interactiveDismissDisabled(checking)
+        .onDisappear(perform: close)
+    }
+
+    private func startCheck() {
+        guard !closed else { return }
+        verifying?.cancel()
+        verifying = Task { await check() }
+    }
+
+    private func close() {
+        closed = true
+        verifying?.cancel()
+        verifying = nil
     }
 
     private func check() async {
@@ -87,10 +111,13 @@ struct PinEntryView: View {
         defer { checking = false }
         do {
             try await client.verifyPin(pin)
+            // The sheet was closed while the server answered: that answer is dropped.
+            guard !Task.isCancelled, !closed else { return }
             services.store.switchTo(signIn.id)
             services.refreshClient()
             onUnlocked()
         } catch {
+            guard !Task.isCancelled, !closed else { return }
             let e = StrataError.wrap(error)
             self.error = e.status == 403 ? String(localized: "That's not the PIN. Try again.", bundle: .module) : e.message
             pin = ""
