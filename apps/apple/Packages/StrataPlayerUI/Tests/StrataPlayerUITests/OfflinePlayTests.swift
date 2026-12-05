@@ -39,7 +39,12 @@ final class OfflinePlayTests: XCTestCase {
         XCTAssertEqual(engine.position, 6, accuracy: 0.6, "resumes where it was left")
         XCTAssertEqual(engine.subtitleTracks.first?.isEmbedded, true)
 
-        try await Task.sleep(for: .seconds(2))
+        // Plays on. Waits for it rather than a fixed time: on a busy CI runner the decoder
+        // can take a couple of seconds to get going (it sat at 6.0 after 2s on one run).
+        let deadline = ContinuousClock.now + .seconds(10)
+        while engine.position <= 6.5, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         XCTAssertGreaterThan(engine.position, 6.5, "plays on")
         await engine.seek(to: 15)
         XCTAssertEqual(engine.position, 15, accuracy: 0.6)

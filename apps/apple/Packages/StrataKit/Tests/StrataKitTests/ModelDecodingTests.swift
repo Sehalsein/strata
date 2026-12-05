@@ -172,6 +172,7 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(m.progress?.completed, true)
         XCTAssertNil(m.resumeMs)
         XCTAssertTrue(m.inWatchlist)
+        XCTAssertNil(m.myRating)
         XCTAssertEqual(m.target, .movie(.tmdb(.movie, 10378)))
 
         let full = try Fixture.decode(MovieDetail.self, "movie_full")
@@ -363,5 +364,25 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(LanguageName.normalized("eng"), "en")
         XCTAssertEqual(LanguageName.normalized("en-US"), "en")
         XCTAssertNil(LanguageName.display("und"))
+    }
+
+    func testRatingHistoryAndStats() throws {
+        var json = try XCTUnwrap(String(data: Fixture.data("movie"), encoding: .utf8))
+        json = json.replacingOccurrences(of: "\"myRating\": null", with: "\"myRating\": \"love\"")
+        XCTAssertEqual(try JSONDecoder().decode(MovieDetail.self, from: Data(json.utf8)).myRating, .love)
+
+        let history = try Fixture.decode(HistoryPage.self, "history")
+        XCTAssertEqual(history.items.count, 1)
+        XCTAssertEqual(history.items[0].card.ref, .tmdb(.movie, 10378))
+        XCTAssertTrue(history.items[0].completed)
+        XCTAssertNotNil(history.items[0].watchedAt)
+        XCTAssertNil(history.next)
+
+        let stats = try Fixture.decode(WatchStats.self, "stats")
+        XCTAssertEqual(stats.allTime.minutes, 92)
+        XCTAssertEqual(stats.thisYear.year, 2026)
+        XCTAssertEqual(stats.topGenres.first?.name, "Animation")
+
+        XCTAssertEqual(try Fixture.decode(Me.self, "me").hasPin, false)
     }
 }

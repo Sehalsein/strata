@@ -1,13 +1,25 @@
-// The knowledge base at docs.strata.sehalsein.com (apps/docs): static files only, no
-// Worker code. Deploy with deploy.sh (Workers Builds runs it on merge to main; README.md).
+// The knowledge base at docs.strata.sehalsein.com (apps/docs): static files, plus Ask's two
+// routes under /api/ask (apps/docs/worker.ts). Deploy with deploy.sh (Workers Builds runs it
+// on merge to main; README.md).
+//   npx wrangler secret put OPENROUTER_API_KEY   # optional: without it, search works and Ask stays hidden
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "strata-docs",
+  "main": "../../apps/docs/worker.ts",
   "compatibility_date": "2026-10-01",
   "assets": {
     "directory": "../../apps/docs/dist",
+    "binding": "ASSETS",
     // Every guide's path (/addons/install, …) gets index.html; the app picks the article.
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
   },
+  // Questions per visitor per minute: a first filter before a free request is spent.
+  "ratelimits": [{ "name": "ASK_LIMIT", "namespace_id": "4110", "simple": { "limit": 6, "period": 60 } }],
+  "vars": {
+    // Tried in order. Each must be free (":free", or openrouter/free); worker.ts refuses others.
+    "ASK_MODELS": "google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-lightning:free,openrouter/free"
+  },
+  "observability": { "enabled": true, "logs": { "enabled": true } },
   "routes": [{ "pattern": "docs.strata.sehalsein.com", "custom_domain": true }]
 }

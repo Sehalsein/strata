@@ -3,6 +3,13 @@ import { ArrowRight, ChevronDown, FileVideo, Laptop, Smartphone, Tablet, Tv } fr
 import { Poster } from "@/components/poster-wall";
 import { cn } from "@/lib/utils";
 
+/**
+ * Delay for the i-th item of a group that enters together: each gap a little shorter
+ * than the last (0, 100, 170, 219, 253ms…), so the group reads as one wave rather than
+ * a metronome, and never runs past ~330ms however long the list.
+ */
+export const stagger = (i: number, step = 100) => Math.round((step * (1 - 0.7 ** i)) / 0.3);
+
 /** Fades its children in the first time they scroll into view (at once with reduced motion). */
 export function Reveal({ children, className, delay = 0 }: { children: ReactNode; className?: string; delay?: number }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -23,7 +30,7 @@ export function Reveal({ children, className, delay = 0 }: { children: ReactNode
     return () => io.disconnect();
   }, []);
   return (
-    <div ref={ref} className={cn("transition-all duration-700 ease-out", shown ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0", className)} style={{ transitionDelay: `${delay}ms` }}>
+    <div ref={ref} className={cn("transition-[opacity,translate] duration-600 ease-out", shown ? "translate-y-0 opacity-100" : "translate-y-4 opacity-0", className)} style={{ transitionDelay: `${delay}ms` }}>
       {children}
     </div>
   );
@@ -59,12 +66,12 @@ export function Transform() {
             ))}
           </ul>
         </Reveal>
-        <Reveal delay={150} className="flex justify-center">
+        <Reveal delay={100} className="flex justify-center">
           <div className="glass-solid flex size-12 items-center justify-center rounded-full">
             <ArrowRight className="size-5 rotate-90 lg:rotate-0" />
           </div>
         </Reveal>
-        <Reveal delay={300} className="glass rounded-[1.75rem] p-5">
+        <Reveal delay={170} className="glass rounded-[1.75rem] p-5">
           <p className="mb-3 text-xs font-medium text-white/45">After</p>
           <ul className="grid grid-cols-3 gap-3">
             {FILES.map((f) => (
@@ -95,7 +102,7 @@ export function Screens() {
     <section className="mx-auto max-w-6xl px-5 sm:px-8">
       <div className="glass grid grid-cols-2 overflow-hidden rounded-[1.75rem] md:grid-cols-4">
         {screens.map((s, i) => (
-          <Reveal key={s.name} delay={i * 80} className={cn("flex flex-col items-center gap-3 px-5 py-9 text-center", i > 0 && "md:border-l md:border-white/10", i % 2 === 1 && "border-l border-white/10 md:border-l", i > 1 && "border-t border-white/10 md:border-t-0")}>
+          <Reveal key={s.name} delay={stagger(i, 80)} className={cn("flex flex-col items-center gap-3 px-5 py-9 text-center", i > 0 && "md:border-l md:border-white/10", i % 2 === 1 && "border-l border-white/10 md:border-l", i > 1 && "border-t border-white/10 md:border-t-0")}>
             <s.icon className="size-8 text-white" strokeWidth={1.4} />
             <p className="text-lg font-semibold">{s.name}</p>
             <p className="text-sm text-white/50">{s.line}</p>
@@ -124,10 +131,10 @@ export function Faq() {
       </Reveal>
       <div className="glass divide-y divide-white/10 overflow-hidden rounded-[1.75rem]">
         {FAQ.map((item) => (
-          <details key={item.q} className="group px-6 py-5 transition-colors open:bg-white/[0.03] [&_summary::-webkit-details-marker]:hidden">
+          <details key={item.q} className="details-smooth group px-6 py-5 transition-colors open:bg-white/[0.03] [&_summary::-webkit-details-marker]:hidden">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-medium">
               {item.q}
-              <ChevronDown className="size-5 shrink-0 text-white/45 transition-transform group-open:rotate-180" />
+              <ChevronDown className="size-5 shrink-0 text-white/45 transition-transform duration-300 ease-out group-open:rotate-180" />
             </summary>
             <p className="mt-3 text-sm leading-relaxed text-white/60">{item.a}</p>
           </details>

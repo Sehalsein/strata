@@ -1,0 +1,7 @@
+{
+    "allTime": { "minutes": 92, "movies": 1, "episodes": 0, "shows": 0 },
+    "thisYear": { "year": 2026, "minutes": 92, "movies": 1, "episodes": 0, "shows": 0 },
+    "byMonth": [{ "month": "2026-11", "minutes": 92 }],
+    "topShows": [],
+    "topGenres": [{ "name": "Animation", "minutes": 92 }]
+}

@@ -565,6 +565,42 @@ public final class StrataClient: Sendable {
         await cache.remove(["/api/calendar"] + Self.titlePaths(ref))
     }
 
+    // MARK: - Ratings, history, stats
+
+    /// Thumbs down, up or love on a title; nil takes the rating away.
+    public func setRating(_ ref: TitleRef, _ rating: UserRating?) async throws {
+        let _: OKResponse = try await send("PUT", "/api/ratings", body: RatingBody(ref: ref, rating: rating))
+        await cache.remove(Self.titlePaths(ref))
+    }
+
+    /// What this person watched, newest first: pass the last page's `next` as `before`.
+    public func history(before: Int? = nil, limit: Int = 30) async throws -> HistoryPage {
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before { query.append(URLQueryItem(name: "before", value: String(before))) }
+        return try await get("/api/history", query: query, cached: false)
+    }
+
+    /// This person's watching in numbers.
+    public func stats() async throws -> WatchStats {
+        try await get("/api/stats", cached: false)
+    }
+
+    // MARK: - Profile PIN
+
+    /// Sets the profile's PIN (four digits), or removes it with nil. Changing or removing
+    /// one takes the current PIN.
+    @discardableResult
+    public func setPin(_ pin: String?, currentPin: String? = nil) async throws -> Bool {
+        let res: PinResponse = try await send("PUT", "/api/me/pin", body: SetPinBody(pin: pin, currentPin: currentPin))
+        return res.hasPin
+    }
+
+    /// Checks `pin` against this client's profile. Throws a 403 for a wrong one, 429 while
+    /// the device is locked out.
+    public func verifyPin(_ pin: String) async throws {
+        let _: OKResponse = try await send("POST", "/api/me/pin/verify", body: VerifyPinBody(pin: pin))
+    }
+
     /// Fetches a WebVTT track. The server extracts embedded tracks on demand and answers
     /// 202 while that runs; this retries with backoff (honouring Retry-After) until the
     /// text arrives, `maxWait` passes, or the task is cancelled.
@@ -796,6 +832,31 @@ private struct WatchlistBody: Encodable {
     var ref: TitleRef?
     var on: Bool
 }
+
+/// `rating: null` is sent, not left out: that's how a rating is taken away.
+private struct RatingBody: Encodable {
+    var ref: TitleRef
+    var rating: UserRating?
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(ref, forKey: .ref)
+        try c.encode(rating, forKey: .rating)
+    }
+    enum CodingKeys: String, CodingKey { case ref, rating }
+}
+/// `pin: null` removes the PIN.
+private struct SetPinBody: Encodable {
+    var pin: String?
+    var currentPin: String?
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(pin, forKey: .pin)
+        try c.encodeIfPresent(currentPin, forKey: .currentPin)
+    }
+    enum CodingKeys: String, CodingKey { case pin, currentPin }
+}
+private struct VerifyPinBody: Encodable { var pin: String }
+private struct PinResponse: Decodable { var hasPin: Bool }
 
 private struct ReminderBody: Encodable {
     var ref: TitleRef

@@ -4,7 +4,8 @@ import type { TitleType } from "./service";
  * "For you" on Home, from what each person watches in Strata (no outside service): their
  * taste is the titles they finished or watched most of, recent ones counting more; for the
  * strongest of those, TMDB's recommendations are pooled into "Top picks for you", and the
- * two strongest get "Because you watched …" rows. Pure: the catalog fetches and draws.
+ * two strongest get "Because you watched …" rows. Thumbs up and love make a title count
+ * for more; thumbs down takes it out of their taste. Pure: the catalog fetches and draws.
  */
 
 /** A movie or show (TMDB's), with how much it says about the person's taste. */
@@ -27,6 +28,18 @@ export interface Watched {
   updatedAt: number;
 }
 
+/** A thumbs up, down or love on a title. */
+export interface Rated {
+  source: string;
+  type: TitleType;
+  titleId: number;
+  rating: "down" | "up" | "love";
+  ratedAt: number;
+}
+
+/** What a rating adds to a title's weight (down takes the title out altogether). */
+const RATING_WEIGHT = { up: 2, love: 4 } as const;
+
 /** How many titles taste is drawn from, and how fast an old one fades (half its weight in this long). */
 const MAX_SEEDS = 8;
 const HALF_LIFE_DAYS = 45;
@@ -34,10 +47,16 @@ const HALF_LIFE_DAYS = 45;
 /**
  * The person's strongest titles, strongest first. A finished film counts 3, one watched
  * past a third 1.5; a show counts 1 plus half a point per finished episode (up to 4); a
- * title on My List counts 1. Older plays fade. Only TMDB titles (AniList's have no TMDB
- * recommendations).
+ * title on My List counts 1; a thumbs up adds 2 and a love 4. Older plays and ratings fade.
+ * A thumbs down leaves the title out, however much of it was watched. Only TMDB titles
+ * (AniList's have no TMDB recommendations).
  */
-export function tasteSeeds(history: Watched[], listed: { source: string; type: TitleType; titleId: number; addedAt: number }[], now = Date.now()): Seed[] {
+export function tasteSeeds(
+  history: Watched[],
+  listed: { source: string; type: TitleType; titleId: number; addedAt: number }[],
+  now = Date.now(),
+  rated: Rated[] = [],
+): Seed[] {
   const fade = (at: number) => Math.pow(0.5, Math.max(0, now - at) / (HALF_LIFE_DAYS * 86_400_000));
   const seeds = new Map<string, Seed & { at: number }>();
   const add = (type: TitleType, id: number, weight: number, at: number, watched = true) => {
@@ -64,7 +83,15 @@ export function tasteSeeds(history: Watched[], listed: { source: string; type: T
   }
   for (const [id, e] of episodes) add("show", id, Math.min(1 + e.done * 0.5, 4) * fade(e.at), e.at);
   for (const l of listed) if (l.source === "tmdb") add(l.type, l.titleId, 1 * fade(l.addedAt), l.addedAt, false);
-  return [...seeds.values()]
+  const disliked = new Set<string>();
+  for (const r of rated) {
+    if (r.source !== "tmdb") continue;
+    if (r.rating === "down") disliked.add(`${r.type}:${r.titleId}`);
+    else add(r.type, r.titleId, RATING_WEIGHT[r.rating] * fade(r.ratedAt), r.ratedAt, false);
+  }
+  return [...seeds.entries()]
+    .filter(([key]) => !disliked.has(key))
+    .map(([, s]) => s)
     .filter((s) => s.weight > 0.05)
     .sort((a, b) => b.weight - a.weight || b.at - a.at)
     .slice(0, MAX_SEEDS)

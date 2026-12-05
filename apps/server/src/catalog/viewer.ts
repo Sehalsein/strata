@@ -1,6 +1,7 @@
 import { HTTPException } from "hono/http-exception";
 import type { Household } from "../household";
 import type { MediaInfo } from "../media/probe";
+import type { Rating } from "../db/schema";
 import type { PlayRequest } from "../playback/service";
 import type { PlayReportDevice, PlayReportInput } from "../playback/reports";
 import type { DiscoveryTarget } from "../sources/discovery";
@@ -217,6 +218,24 @@ export class Viewer {
   /** May this person have `ref` on their list? Taking it off always is. */
   async assertMayList(ref: TitleRef, on: boolean) {
     if (on) await this.assertAllowed(ref);
+  }
+
+  /** Thumbs down, up or love (null: no rating). Only for titles this person may see. */
+  async rate(ref: TitleRef, rating: Rating | null) {
+    if (rating) await this.assertAllowed(ref);
+    await this.household.catalog.rate(this.userId, ref, rating);
+  }
+
+  /** What this person watched, newest first, a page at a time. */
+  async history(opts: { before?: number; limit?: number } = {}) {
+    const page = await this.household.catalog.history(this.userId, opts);
+    return { ...page, items: await this.cards(page.items) };
+  }
+
+  /** This person's watching in numbers. */
+  async stats() {
+    const stats = await this.household.catalog.stats(this.userId);
+    return { ...stats, topShows: await this.cards(stats.topShows) };
   }
 
   /** A fresh link for a library file (null: it's on this server's disk). */

@@ -1,4 +1,4 @@
-import { eq, lt, or, and, isNull } from "drizzle-orm";
+import { eq, lt, or, and, isNull, sql } from "drizzle-orm";
 import type { Db } from "./db";
 import { authAttempts } from "./db/schema";
 
@@ -74,6 +74,40 @@ export class Throttle {
     const values = { key, failures: failures >= rule.limit ? 0 : failures, windowStart: fresh || failures >= rule.limit ? now : row!.windowStart, lockedUntil };
     await this.db.insert(authAttempts).values(values).onConflictDoUpdate({ target: authAttempts.key, set: values });
     return lockedUntil && lockedUntil > now ? lockedUntil - now : 0;
+  }
+
+  /**
+   * Takes one attempt at `key` before it is checked, in a single statement, so attempts made
+   * at the same moment (on one server or several) can't all slip in under the limit before
+   * any of them is counted. `wait` is 0 when this attempt may go ahead, otherwise how long
+   * until the key may try again; `left` is how many more may go ahead after this one. The
+   * `limit`-th attempt in a window still goes ahead (with none left) and locks the key for
+   * any after it; `reset` clears the count once an attempt succeeds.
+   */
+  async take(key: string, rule: ThrottleRule): Promise<{ wait: number; left: number }> {
+    const now = this.now();
+    const lockAt = now + rule.lockMs;
+    const t = authAttempts;
+    const locked = sql`coalesce(${t.lockedUntil}, 0) > ${now}`;
+    // A new window: the last one ran out, or its lock did.
+    const fresh = sql`(${now} - ${t.windowStart} > ${rule.windowMs} or ${t.lockedUntil} is not null)`;
+    const [row] = await this.db
+      .insert(t)
+      .values({ key, failures: 1, windowStart: now, lockedUntil: rule.limit <= 1 ? lockAt : null })
+      .onConflictDoUpdate({
+        target: t.key,
+        set: {
+          // While locked every attempt still counts, so one over the limit is told apart
+          // from the one that reached it.
+          failures: sql`case when ${locked} then ${t.failures} + 1 when ${fresh} then 1 else ${t.failures} + 1 end`,
+          windowStart: sql`case when ${locked} then ${t.windowStart} when ${fresh} then ${now} else ${t.windowStart} end`,
+          lockedUntil: sql`case when ${locked} then ${t.lockedUntil} when ${fresh} then ${rule.limit <= 1 ? lockAt : null} when ${t.failures} + 1 >= ${rule.limit} then ${lockAt} else null end`,
+        },
+      })
+      .returning({ failures: t.failures, lockedUntil: t.lockedUntil });
+    const failures = row?.failures ?? 1;
+    if (failures <= rule.limit) return { wait: 0, left: rule.limit - failures };
+    return { wait: Math.max(1, (row?.lockedUntil ?? lockAt) - now), left: 0 };
   }
 
   /**

@@ -9,6 +9,8 @@ struct MovieDetailView: View {
     let ref: TitleRef
     @State private var detail: Loadable<MovieDetail> = .loading
     @State private var inWatchlist = false
+    /// Counts your My List taps, for the haptic (not the page loading it).
+    @State private var listTaps = 0
     /// What Play does, and the sources behind it; nil until the server answers.
     @State private var playOptions: PlayOptions?
     @State private var showSources = false
@@ -77,9 +79,11 @@ struct MovieDetailView: View {
                 GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
                     Task { await toggleWatchlist(movie) }
                 }
+                .sensoryFeedback(.selection, trigger: listTaps)
                 #if os(tvOS)
                 .focused($heroFocus, equals: .list)
                 #endif
+                RateButton(ref: movie.ref, rating: movie.myRating)
                 if let remind = movie.remind { RemindButton(ref: movie.ref, reminder: remind) }
                 // Only when the server has sources to show.
                 if let sources = playOptions?.sources, !sources.isEmpty {
@@ -171,6 +175,7 @@ struct MovieDetailView: View {
 
     private func toggleWatchlist(_ movie: MovieDetail) async {
         inWatchlist.toggle()
+        listTaps += 1
         let on = inWatchlist
         do { try await services.titles.setOnList(movie.ref, on) } catch { inWatchlist = !on }
     }

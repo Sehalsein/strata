@@ -108,6 +108,8 @@ public struct Me: Codable, Sendable, Hashable {
     /// Signed in with a temporary password from an admin: until a new one is chosen, the
     /// server answers nothing else. Absent from older servers.
     public var mustChangePassword: Bool?
+    /// The profile has a PIN: the apps ask for it before switching to it. Absent from older servers.
+    public var hasPin: Bool?
 
     public init(user: User, viewerOnly: Bool = false, household: Household? = nil) {
         self.user = user

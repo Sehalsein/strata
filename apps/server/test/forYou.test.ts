@@ -39,3 +39,19 @@ describe("top picks", () => {
     expect(picks.map((p) => p.id)).toEqual([100, 102, 103]);
   });
 });
+
+describe("ratings", () => {
+  test("love and thumbs up add to a title's weight; thumbs down takes it out, however much was watched", () => {
+    const rate = (titleId: number, rating: "down" | "up" | "love", type: "movie" | "show" = "movie") => ({ source: "tmdb", type, titleId, rating, ratedAt: now });
+    const seeds = tasteSeeds(
+      [play({ titleId: 10, completed: true }), play({ titleId: 11, completed: true }), play({ titleId: 12, completed: true })],
+      [],
+      now,
+      [rate(10, "down"), rate(11, "love"), rate(50, "up", "show"), { ...rate(60, "love"), source: "anilist" }],
+    );
+    expect(seeds.map((s) => `${s.type}:${s.id}`)).toEqual(["movie:11", "movie:12", "show:50"]);
+    expect(seeds[0]!.weight).toBeCloseTo(7, 3);
+    // Rated but never played: helps the picks, gets no "Because you watched" row.
+    expect(seeds.find((s) => s.id === 50)!.watched).toBe(false);
+  });
+});

@@ -649,6 +649,9 @@ export function createAuth(options: AuthOptions) {
         // Set when an admin resets the password to a temporary one (api/routes/auth.ts);
         // cleared by choosing a new one.
         mustChangePassword: { type: "boolean", required: false, defaultValue: false, input: false },
+        // The profile PIN's hash (api/routes/auth.ts, /me/pin): set only by Strata's route,
+        // never sent back in a session or user.
+        profilePin: { type: "string", required: false, input: false, returned: false },
       },
       changeEmail: { enabled: false },
       // Accounts are deleted by a household's admins (Members, Better Auth's admin

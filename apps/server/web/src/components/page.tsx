@@ -128,7 +128,7 @@ export function LiveIndicator({ lost }: { lost?: boolean }) {
   return (
     <span className={cn("inline-flex items-center gap-2 text-xs font-medium", lost ? "text-destructive" : "text-muted-foreground")} title={lost ? undefined : "Refreshes every 3 seconds"}>
       <span className={cn("relative flex size-2")}>
-        {!lost && <span className="bg-ok absolute inline-flex size-full animate-ping rounded-full opacity-60" />}
+        {!lost && <span className="bg-ok absolute inline-flex size-full rounded-full motion-safe:animate-ping opacity-60" />}
         <span className={cn("relative inline-flex size-2 rounded-full", lost ? "bg-destructive" : "bg-ok")} />
       </span>
       {lost ? "Connection lost — retrying" : "Live"}

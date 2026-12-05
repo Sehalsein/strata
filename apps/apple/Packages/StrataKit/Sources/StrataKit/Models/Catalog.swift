@@ -360,13 +360,15 @@ public struct MovieDetail: Codable, Sendable, Hashable, Identifiable {
     public var sources: [Candidate]
     public var progress: WatchProgress?
     public var inWatchlist: Bool
+    /// This person's thumbs down, up or love; nil for none (and from older servers).
+    public var myRating: UserRating?
     /// "Remind me" when it comes out: only for a film with a release still to come (and absent from older servers).
     public var remind: Reminder?
 
     enum CodingKeys: String, CodingKey {
         case type, tmdbId, imdbId, title, tagline, overview, year, releaseDate, runtimeMinutes, genres, rating, ratings, certification
         case posterUrl, backdropUrl, logoUrl, cast, directors, trailer, videos, anime, collection, related, recommendations, available, sources
-        case progress, inWatchlist, remind
+        case progress, inWatchlist, myRating, remind
         case sentRef = "ref"
     }
 
@@ -472,13 +474,15 @@ public struct ShowDetail: Codable, Sendable, Hashable, Identifiable {
     public var available: [Provider]
     public var upNext: UpNext?
     public var inWatchlist: Bool
+    /// This person's thumbs down, up or love; nil for none (and from older servers).
+    public var myRating: UserRating?
     /// "Remind me" of its next episode or premiere, when one is dated (absent from older servers).
     public var remind: Reminder?
 
     enum CodingKeys: String, CodingKey {
         case type, tmdbId, imdbId, title, tagline, overview, year, firstAirDate, lastAirDate, status, genres, rating, ratings
         case certification, posterUrl, backdropUrl, logoUrl, cast, trailer, videos, anime, seasons, related, recommendations, available
-        case upNext, inWatchlist, remind
+        case upNext, inWatchlist, myRating, remind
         case sentRef = "ref"
     }
 

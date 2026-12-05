@@ -383,6 +383,28 @@ export const catalogRoutes = new Hono<Env>()
     return c.json({ ok: true });
   })
 
+  // Thumbs down, up or love on a title (null takes it away). The title's page carries it as
+  // `myRating`; For you leans on it.
+  .put("/ratings", async (c) => {
+    const input = await body(c, z.object({ ref: z.string(), rating: z.enum(["down", "up", "love"]).nullable() }));
+    await viewer(c).rate(toTitle(input), input.rating);
+    return c.json({ ok: true, rating: input.rating });
+  })
+
+  // What this person watched, newest first: `before` is the `next` of the page before.
+  .get("/history", async (c) => {
+    const before = optionalInt(c.req.query("before"));
+    const limit = optionalInt(c.req.query("limit"));
+    const page = await viewer(c).history({ before, limit });
+    return c.json({ items: forApp(c, page.items), next: page.next });
+  })
+
+  // Their watching in numbers: time, films and episodes, by month, top shows and genres.
+  .get("/stats", async (c) => {
+    const stats = await viewer(c).stats();
+    return c.json({ ...stats, topShows: forApp(c, stats.topShows) });
+  })
+
   // "Remind me" when a title comes out: the calendar then lists it up to a year ahead, and
   // the apps notify on the day.
   .put("/reminders", async (c) => {

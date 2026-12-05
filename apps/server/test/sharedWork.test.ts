@@ -46,3 +46,15 @@ test("without remember, only work in progress is shared; past max the oldest goe
   await Bun.sleep(15);
   expect(await expiring.get("a", () => later(2))).toBe(2);
 });
+
+test("delete drops work in progress too: it isn't joined or remembered after, so later callers see the change", async () => {
+  const work = new SharedWork<string, number>({ remember: true, shareInFlight: true });
+  let release!: (v: number) => void;
+  const stale = work.get("a", () => new Promise<number>((r) => (release = r)));
+  work.delete("a"); // e.g. a rating changed while For you was being built from the old ones
+  const fresh = work.get("a", () => later(2));
+  release(1);
+  expect(await stale).toBe(1); // whoever was already waiting still gets it
+  expect(await fresh).toBe(2);
+  expect(await work.get("a", () => later(3))).toBe(2); // the fresh one is what's remembered
+});
