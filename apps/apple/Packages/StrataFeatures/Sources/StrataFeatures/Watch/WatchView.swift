@@ -3,6 +3,9 @@ import AVFoundation
 import StrataKit
 import StrataDesign
 import StrataPlayerUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Full-screen player: video, subtitles, glass chrome that hides after 3s,
 /// the server's "getting it ready" state, errors, and Up Next for episodes.
@@ -16,6 +19,21 @@ struct WatchView: View {
     @State private var showDetails = false
     /// "Choose Source" after a source failed to play.
     @State private var showSources = false
+    /// Apple TV: swipe down brings the controls up with focus on the track buttons.
+    @State private var focusTracks = false
+    /// The season's episode list.
+    @State private var showEpisodes = false
+    #if !os(tvOS)
+    /// "−10s" / "+10s" after a double tap on either side, adding up while the taps keep coming.
+    @State private var skipFlash: SkipFlash?
+    @State private var flashTask: Task<Void, Never>?
+    /// A vertical drag down the left edge sets the screen's brightness.
+    @State private var dragMode: DragMode?
+    @State private var brightnessShown: CGFloat?
+    @State private var brightnessTask: Task<Void, Never>?
+    private struct SkipFlash { var forward: Bool; var seconds: Int }
+    private enum DragMode { case brightness(base: CGFloat), ignored }
+    #endif
     @State private var upNextDismissed = false
     /// Dismissed over the credits: Up Next waits for the end of the file, as when there are no credit times.
     @State private var watchingCredits = false
@@ -31,6 +49,9 @@ struct WatchView: View {
     /// The skip button or Up Next, which take focus as they come up so a press of select acts on them.
     @FocusState private var promptFocused: Bool
     #endif
+    /// Apple TV: a track menu (subtitles, audio…) is open over the controls, which stay up
+    /// until it closes: hiding them would close it too.
+    @State private var menuOpen = false
 
     private var engine: PlayerEngine { services.engine }
 
@@ -60,25 +81,38 @@ struct WatchView: View {
 
             #if !os(tvOS)
             // The video's UIView swallows touches, so taps land on this layer instead.
-            Color.clear
-                .contentShape(Rectangle())
-                .ignoresSafeArea()
-                .gesture(
-                    TapGesture(count: 2).onEnded { engine.toggleVideoGravity() }
-                        .exclusively(before: TapGesture().onEnded { toggleChrome() })
-                )
-                // The one thing left on screen when the controls hide: say what it does.
-                .accessibilityElement()
-                .accessibilityLabel(chromeVisible ? Text("Hide controls", bundle: .module) : Text("Show controls", bundle: .module))
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { toggleChrome() }
-                // Pinch out to fill the screen, in to see the whole picture (as in Apple's player).
-                .simultaneousGesture(
-                    MagnifyGesture().onEnded { value in
-                        if value.magnification > 1.1 { engine.videoGravity = .resizeAspectFill }
-                        else if value.magnification < 0.9 { engine.videoGravity = .resizeAspect }
-                    }
-                )
+            GeometryReader { geo in
+                Color.clear
+                    .contentShape(Rectangle())
+                    // Double tap: back 10s on the left third, on 10s on the right, fit / fill in the middle.
+                    .gesture(
+                        SpatialTapGesture(count: 2).onEnded { doubleTap(atX: $0.location.x, width: geo.size.width) }
+                            .exclusively(before: TapGesture().onEnded { toggleChrome() })
+                    )
+                    // The one thing left on screen when the controls hide: say what it does.
+                    .accessibilityElement()
+                    .accessibilityLabel(chromeVisible ? Text("Hide controls", bundle: .module) : Text("Show controls", bundle: .module))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { toggleChrome() }
+                    // Pinch out to fill the screen, in to see the whole picture (as in Apple's player).
+                    .simultaneousGesture(
+                        MagnifyGesture().onEnded { value in
+                            if value.magnification > 1.1 { engine.videoGravity = .resizeAspectFill }
+                            else if value.magnification < 0.9 { engine.videoGravity = .resizeAspect }
+                        }
+                    )
+                    #if os(iOS)
+                    // Drag up or down the left edge for brightness. (Volume is left to the
+                    // hardware buttons: a drag here would fight the system's own volume HUD.)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 14)
+                            .onChanged { brightnessDrag($0, height: geo.size.height, width: geo.size.width) }
+                            .onEnded { _ in endBrightnessDrag() }
+                    )
+                    #endif
+            }
+            .ignoresSafeArea()
+            gestureFeedback
             #else
             // Remote presses go to the focused view; with the controls hidden this
             // full-screen surface holds focus so select / play-pause / swipes still land.
@@ -112,7 +146,15 @@ struct WatchView: View {
                              onSources: request.downloadID == nil ? { showSources = true } : nil,
                              onInteraction: { scheduleHide(after: 8) },
                              // Held up while scrubbing: hiding would drop the scrub.
-                             onScrubbing: { scrubbing in if scrubbing { hideTask?.cancel() } else { scheduleHide(after: 8) } })
+                             onScrubbing: { scrubbing in if scrubbing { hideTask?.cancel() } else { scheduleHide(after: 8) } },
+                             onMenu: { open in
+                                 guard open != menuOpen else { return }
+                                 menuOpen = open
+                                 if open { hideTask?.cancel() } else { scheduleHide(after: 8) }
+                             },
+                             focusTracks: focusTracks,
+                             onEpisodes: isEpisode ? { showEpisodes = true } : nil,
+                             onNext: engine.nextEpisode?.available == true ? { playNext() } : nil)
                     .transition(.opacity)
             }
 
@@ -153,6 +195,12 @@ struct WatchView: View {
         .sheet(isPresented: $showDetails) {
             StreamDetailsPanel(session: engine.session).presentationDetents([.medium])
         }
+        .pickerSheet(isPresented: $showEpisodes) {
+            EpisodesPanel(engine: engine, client: services.client, onPick: { play(episode: $0) }, onClose: { showEpisodes = false })
+        }
+        .onChange(of: showEpisodes) { _, open in
+            if open { hideTask?.cancel() } else { scheduleHide(after: 8) }
+        }
         #if os(iOS)
         .onAppear { PlayerOrientation.enterPlayer() }
         #endif
@@ -171,7 +219,7 @@ struct WatchView: View {
         }
         .onChange(of: engine.status) { _, status in
             if status == .ended {
-                if engine.nextEpisode?.available == true, !upNextDismissed { playNext() } else { close() }
+                if engine.nextEpisode?.available == true, !upNextDismissed, Self.autoplayNext { playNext() } else { close() }
             }
             if status == .paused { showChrome(autoHide: false) } else if status == .playing { scheduleHide() }
         }
@@ -325,6 +373,22 @@ struct WatchView: View {
         await engine.load(target: request.target, meta: request.meta, candidateId: request.candidateId, startMs: request.startMs)
     }
 
+    /// "Play next episode automatically" (Settings); on unless turned off.
+    static var autoplayNext: Bool { UserDefaults.standard.object(forKey: "strata.autoplayNext") as? Bool ?? true }
+
+    /// A show's episode, as opposed to a movie.
+    private var isEpisode: Bool { (engine.target ?? request.target).mediaType == .episode && services.client != nil }
+
+    /// Plays an episode picked from the list, from the start.
+    private func play(episode: EpisodeItem) {
+        showEpisodes = false
+        upNextDismissed = false
+        watchingCredits = false
+        let target = engine.target ?? request.target
+        let meta = PlaybackMeta(title: request.meta.title, subtitle: String(localized: "S\(episode.season) · E\(episode.episode) · \(episode.name)", bundle: .module), artworkURL: episode.stillUrl ?? request.meta.artworkURL, logoURL: request.meta.logoURL)
+        Task { await engine.load(target: episode.target(show: target.title), meta: meta, candidateId: nil, startMs: 0) }
+    }
+
     private func playNext() {
         upNextDismissed = false
         watchingCredits = false
@@ -347,7 +411,7 @@ struct WatchView: View {
 
     #if os(tvOS)
     /// Like the TV app's player: with the controls hidden, left and right skip back and
-    /// on 10 seconds (and show where that landed), down opens the info panel, up shows
+    /// on 10 seconds (and show where that landed), down brings up the controls on Audio, up shows
     /// the controls. With them up, moving around them keeps them up a while longer.
     private func move(_ direction: MoveCommandDirection) {
         if chromeVisible { scheduleHide(after: 8); return }
@@ -357,10 +421,101 @@ struct WatchView: View {
         case .left, .right:
             if engine.duration > 0 { Task { await engine.skip(direction == .left ? -10 : 10) } }
             showChrome()
-        case .down: showDetails = true
+        case .down: focusTracks = true; showChrome()
         default: showChrome()
         }
     }
+    #endif
+
+    #if !os(tvOS)
+    private func doubleTap(atX x: CGFloat, width: CGFloat) {
+        guard width > 0 else { return }
+        if x < width / 3 || x > width * 2 / 3 {
+            let forward = x > width / 2
+            guard engine.duration > 0 else { return }
+            Task { await engine.skip(forward ? 10 : -10) }
+            // Taps in a row on one side add up, as in the big players.
+            let total = (skipFlash?.forward == forward ? skipFlash?.seconds ?? 0 : 0) + 10
+            skipFlash = SkipFlash(forward: forward, seconds: total)
+            flashTask?.cancel()
+            flashTask = Task {
+                try? await Task.sleep(for: .milliseconds(900))
+                if !Task.isCancelled { withAnimation(.easeOut(duration: 0.2)) { skipFlash = nil } }
+            }
+        } else {
+            engine.toggleVideoGravity()
+        }
+    }
+
+    /// The "+10s" / brightness readouts, over the picture and under the controls.
+    @ViewBuilder private var gestureFeedback: some View {
+        ZStack {
+            if let flash = skipFlash {
+                HStack {
+                    if flash.forward { Spacer() }
+                    VStack(spacing: Metrics.space1) {
+                        Image(systemName: flash.forward ? "goforward" : "gobackward").font(.title)
+                        Text(verbatim: "\(flash.forward ? "+" : "−")\(flash.seconds)s").font(.stHeadline).monospacedDigit()
+                    }
+                    .foregroundStyle(Theme.onArtwork)
+                    .padding(Metrics.space5)
+                    .background(.black.opacity(0.4), in: Circle())
+                    .padding(.horizontal, Metrics.space10)
+                    if !flash.forward { Spacer() }
+                }
+                .transition(.opacity)
+            }
+            if let level = brightnessShown {
+                HStack {
+                    VStack(spacing: Metrics.space2) {
+                        Image(systemName: "sun.max.fill")
+                        Capsule().fill(.white.opacity(0.3)).frame(width: 4, height: 100)
+                            .overlay(alignment: .bottom) { Capsule().fill(.white).frame(width: 4, height: 100 * level) }
+                    }
+                    .foregroundStyle(Theme.onArtwork)
+                    .padding(.vertical, Metrics.space3).padding(.horizontal, Metrics.space2)
+                    .background(.black.opacity(0.4), in: Capsule())
+                    .padding(.leading, Metrics.space6)
+                    Spacer()
+                }
+                .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    #if os(iOS)
+    private var screen: UIScreen? {
+        (UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene)?.screen
+    }
+
+    private func brightnessDrag(_ value: DragGesture.Value, height: CGFloat, width: CGFloat) {
+        if dragMode == nil {
+            let vertical = abs(value.translation.height) > abs(value.translation.width)
+            if vertical, value.startLocation.x < width * 0.15, let screen {
+                dragMode = .brightness(base: screen.brightness)
+            } else {
+                dragMode = .ignored
+            }
+        }
+        guard case .brightness(let base) = dragMode, let screen, height > 0 else { return }
+        brightnessTask?.cancel()
+        // The whole height of the screen is most of the range, so a short drag nudges it.
+        let level = min(1, max(0, base - value.translation.height / (height * 0.7)))
+        screen.brightness = level
+        brightnessShown = level
+    }
+
+    private func endBrightnessDrag() {
+        dragMode = nil
+        brightnessTask?.cancel()
+        brightnessTask = Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            if !Task.isCancelled { withAnimation(.easeOut(duration: 0.2)) { brightnessShown = nil } }
+        }
+    }
+    #endif
     #endif
 
     private func toggleChrome() {
@@ -370,6 +525,7 @@ struct WatchView: View {
     /// The controls' fade. Asked for (a tap, a press), it answers quickly both ways; when
     /// they time out on their own it's slower, so the picture doesn't jump while you watch.
     private func setChrome(_ visible: Bool, timedOut: Bool = false) {
+        if !visible { focusTracks = false }
         guard visible != chromeVisible else { return }
         withAnimation(.easeOut(duration: timedOut ? 0.4 : visible ? 0.2 : 0.18)) { chromeVisible = visible }
     }
@@ -379,12 +535,21 @@ struct WatchView: View {
         if autoHide { scheduleHide() } else { hideTask?.cancel() }
     }
 
+    /// A track menu is open, and still has focus (not the skip button or Up Next).
+    private var holdsMenu: Bool {
+        #if os(tvOS)
+        menuOpen && !promptFocused
+        #else
+        menuOpen
+        #endif
+    }
+
     private func scheduleHide(after seconds: Double = 3.5) {
         hideTask?.cancel()
         guard !voiceOver, !switchControl else { return }
         hideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, engine.status == .playing, !showDetails else { return }
+            guard !Task.isCancelled, engine.status == .playing, !showDetails, !showEpisodes, !holdsMenu else { return }
             setChrome(false, timedOut: true)
         }
     }
@@ -411,6 +576,8 @@ private struct PlaybackPrompts: View {
     /// Where in the credits the card came up: the countdown runs from there, in media time,
     /// so pausing holds it.
     @State private var shownAt: TimeInterval?
+    /// "Skipped Intro", for a moment after an automatic skip.
+    @State private var toast: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// In from the side they leave by; a fade alone with Reduce Motion.
     private var promptTransition: AnyTransition { reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity) }
@@ -438,7 +605,7 @@ private struct PlaybackPrompts: View {
     private var countdown: Int { max(0, Int((autoPlayAt - engine.position).rounded(.up))) }
 
     /// Up Next's own countdown ran out before the end of the file (the end starts it anyway).
-    private var autoPlayDue: Bool { showsUpNext && outroStart != nil && autoPlayAt < engine.duration - 0.5 && engine.position >= autoPlayAt }
+    private var autoPlayDue: Bool { WatchView.autoplayNext && showsUpNext && outroStart != nil && autoPlayAt < engine.duration - 0.5 && engine.position >= autoPlayAt }
 
     private var skip: SkipPlan.Skip? {
         guard !showsUpNext, engine.status == .playing || engine.status == .paused else { return nil }
@@ -449,7 +616,7 @@ private struct PlaybackPrompts: View {
         ZStack {
             if let next = engine.nextEpisode, showsUpNext {
                 corner {
-                    let card = UpNextCard(next: next, countdown: countdown, duringCredits: outroStart != nil, onPlay: onPlay) {
+                    let card = UpNextCard(next: next, countdown: countdown, duringCredits: outroStart != nil, autoplay: WatchView.autoplayNext, onPlay: onPlay) {
                         if outroStart != nil { watchingCredits = true } else { dismissed = true }
                     }
                     #if os(tvOS)
@@ -484,6 +651,30 @@ private struct PlaybackPrompts: View {
             }
         }
         .onChange(of: autoPlayDue) { _, due in if due { onPlay() } }
+        // "Skip intro automatically": a second after an intro or recap starts (the button shows
+        // for that moment), jump past it. Never the credits.
+        .task(id: skip?.from) {
+            guard let skip, skip.kind == .intro || skip.kind == .recap,
+                  UserDefaults.standard.bool(forKey: "strata.autoSkipIntro") else { return }
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, engine.status == .playing, let now = self.skip, now.from == skip.from else { return }
+            await engine.seek(to: skip.to)
+            toast = skip.kind == .intro ? String(localized: "Skipped Intro", bundle: .module) : String(localized: "Skipped Recap", bundle: .module)
+            try? await Task.sleep(for: .seconds(2))
+            toast = nil
+        }
+        .overlay(alignment: .topTrailing) {
+            if let toast {
+                Text(toast)
+                    .font(.stCallout.weight(.semibold))
+                    .foregroundStyle(Theme.onArtwork)
+                    .padding(.horizontal, Metrics.space4).padding(.vertical, Metrics.space2)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(Metrics.gutter)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: toast)
     }
 
     private func corner(@ViewBuilder _ content: () -> some View) -> some View {

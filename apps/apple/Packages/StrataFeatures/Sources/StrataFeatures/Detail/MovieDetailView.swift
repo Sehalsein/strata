@@ -63,39 +63,45 @@ struct MovieDetailView: View {
                           ratings: movie.ratings.badges,
                           overview: movie.overview, featured: Metrics.isTV,
                           credits: [HeroCredit(String(localized: "Starring", bundle: .module), movie.cast.prefix(3).map(\.name)), HeroCredit(String(localized: "Director", bundle: .module), movie.directors)].filter { !$0.names.isEmpty }) {
-                // Plays when it's in the library or the server lists a source for it.
-                if let choice = playChoice(movie) {
-                    // A resume carries its progress in the button.
-                    let resume = movie.progress.flatMap { $0.isResumable ? $0 : nil }
-                    PlayButton(choice.label, size: Metrics.heroControlSize,
-                               progress: resume?.fraction, progressLabel: resume.flatMap { Formatting.remaining(ms: $0.remainingMs) }) {
-                        services.play(choice, title: movie.title, artworkURL: movie.backdropUrl ?? movie.posterUrl, logoURL: movie.logoUrl)
+                HeroActions {
+                    // Plays when it's in the library or the server lists a source for it.
+                    if let choice = playChoice(movie) {
+                        // A resume carries its progress in the button.
+                        let resume = movie.progress.flatMap { $0.isResumable ? $0 : nil }
+                        PlayButton(choice.label, maxWidth: Metrics.isPadOrTV ? nil : .infinity, size: Metrics.heroControlSize,
+                                   progress: resume?.fraction, progressLabel: resume.flatMap { Formatting.remaining(ms: $0.remainingMs) }) {
+                            services.play(choice, title: movie.title, artworkURL: movie.backdropUrl ?? movie.posterUrl, logoURL: movie.logoUrl)
+                        }
+                            .glassEffectID("play", in: namespace)
+                            #if os(tvOS)
+                            .focused($heroFocus, equals: .play)
+                            #endif
                     }
-                        .glassEffectID("play", in: namespace)
-                        #if os(tvOS)
-                        .focused($heroFocus, equals: .play)
-                        #endif
+                } rest: {
+                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
+                        Task { await toggleWatchlist(movie) }
+                    }
+                    .sensoryFeedback(.selection, trigger: listTaps)
+                    #if os(tvOS)
+                    .focused($heroFocus, equals: .list)
+                    #endif
+                    RateButton(ref: movie.ref, rating: movie.myRating)
+                    if let remind = movie.remind { RemindButton(ref: movie.ref, reminder: remind) }
+                    // Only when the server has sources to show.
+                    if let sources = playOptions?.sources, !sources.isEmpty {
+                        GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) { showSources = true }
+                    }
+                    #if os(iOS)
+                    if playChoice(movie) != nil {
+                        DownloadButton(target: movie.target, title: movie.title, subtitle: movie.yearText,
+                                       artworkURL: movie.backdropUrl ?? movie.posterUrl, known: playOptions?.sources ?? [])
+                    }
+                    #endif
+                    if let trailer = movie.trailer?.youtubeURL { TrailerButton(url: trailer) }
+                    #if os(iOS)
+                    ShareTitleButton(ref: movie.ref, title: movie.title)
+                    #endif
                 }
-                GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
-                    Task { await toggleWatchlist(movie) }
-                }
-                .sensoryFeedback(.selection, trigger: listTaps)
-                #if os(tvOS)
-                .focused($heroFocus, equals: .list)
-                #endif
-                RateButton(ref: movie.ref, rating: movie.myRating)
-                if let remind = movie.remind { RemindButton(ref: movie.ref, reminder: remind) }
-                // Only when the server has sources to show.
-                if let sources = playOptions?.sources, !sources.isEmpty {
-                    GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) { showSources = true }
-                }
-                #if os(iOS)
-                if playChoice(movie) != nil {
-                    DownloadButton(target: movie.target, title: movie.title, subtitle: movie.yearText,
-                                   artworkURL: movie.backdropUrl ?? movie.posterUrl, known: playOptions?.sources ?? [])
-                }
-                #endif
-                if let trailer = movie.trailer?.youtubeURL { TrailerButton(url: trailer) }
             }
             #if os(tvOS)
             // Part of the hero, so it scrolls away with it instead of floating over the page.
@@ -261,9 +267,21 @@ struct DetailSkeleton: View {
 /// Not on tvOS, which has no browser to hand YouTube links to.
 struct TrailerButton: View {
     let url: URL
+    @Environment(\.captionedActions) private var captioned
 
     var body: some View {
         #if !os(tvOS)
+        if captioned {
+            Link(destination: url) { ActionCaption(String(localized: "Trailer", bundle: .module), systemImage: "play.rectangle") }
+                .buttonStyle(CaptionButtonStyle())
+        } else {
+            plain
+        }
+        #endif
+    }
+
+    #if !os(tvOS)
+    private var plain: some View {
         Link(destination: url) {
             if Metrics.isPad {
                 Label(String(localized: "Trailer", bundle: .module), systemImage: "play.rectangle").font(.stHeadline).frame(minHeight: 30)
@@ -274,9 +292,67 @@ struct TrailerButton: View {
         .buttonStyle(.strataGlass)
         .controlSize(.large)
         .accessibilityLabel(Text("Trailer", bundle: .module))
+    }
+    #endif
+}
+
+/// The hero's actions. On iPhone: Play across the width with an icon-over-caption row
+/// under it (My List, Rate, Trailer, Download, Share), like HBO Max and Netflix. On iPad
+/// and the TV: Play and the labelled or icon buttons in one row.
+struct HeroActions<Play: View, Rest: View>: View {
+    let play: Play
+    let rest: Rest
+
+    init(@ViewBuilder play: () -> Play, @ViewBuilder rest: () -> Rest) {
+        self.play = play()
+        self.rest = rest()
+    }
+
+    var body: some View {
+        #if os(iOS)
+        if Metrics.isPad {
+            play
+            rest
+        } else {
+            VStack(spacing: Metrics.space3) {
+                play
+                HStack(alignment: .top, spacing: 0) { rest }
+                    .environment(\.captionedActions, true)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        #else
+        play
+        rest
         #endif
     }
 }
+
+#if os(iOS)
+/// Shares a link to the title (`strata://title/<ref>`, which opens its page in Strata).
+struct ShareTitleButton: View {
+    let ref: TitleRef
+    let title: String
+    @Environment(\.captionedActions) private var captioned
+
+    var body: some View {
+        if let url = URL(string: "strata://title/\(ref)") {
+            if captioned {
+                ShareLink(item: url, subject: Text(title), message: Text(title)) {
+                    ActionCaption(String(localized: "Share", bundle: .module), systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(CaptionButtonStyle())
+            } else {
+                ShareLink(item: url, subject: Text(title), message: Text(title)) {
+                    Label(String(localized: "Share", bundle: .module), systemImage: "square.and.arrow.up").font(.stHeadline).frame(minHeight: 30)
+                }
+                .buttonStyle(.strataGlass)
+                .controlSize(.large)
+            }
+        }
+    }
+}
+#endif
 
 /// "Trailers & Extras": YouTube trailers, teasers, clips and featurettes.
 struct VideosRail: View {

@@ -22,12 +22,16 @@ public struct Scrubber: View {
     let isPlaying: Bool?
     /// Select on the bar when not scrubbing (tvOS): play or pause.
     let onSelect: (() -> Void)?
+    /// A picture of the title near a time, for above the playhead while scrubbing; `nil` when there are none.
+    let preview: ((TimeInterval) async -> CGImage?)?
 
     @State private var scrubValue: TimeInterval?
     /// The time just committed, shown until playback reports it: the seek runs after the
     /// drag ends, and until it lands the position (and its ticks) still says where it was,
     /// which would snap the bar back and then forward again.
     @State private var committed: TimeInterval?
+    /// The latest preview frame; kept while the next one loads, cleared when scrubbing ends.
+    @State private var previewImage: CGImage?
     #if !os(tvOS)
     /// Where the playhead was when the current drag started.
     @State private var dragBase: TimeInterval?
@@ -44,12 +48,14 @@ public struct Scrubber: View {
 
     public init(position: TimeInterval, duration: TimeInterval, chapters: [Chapter] = [],
                 isPlaying: Bool? = nil, onSelect: (() -> Void)? = nil,
+                preview: ((TimeInterval) async -> CGImage?)? = nil,
                 onScrubbing: @escaping (Bool) -> Void = { _ in }, onScrub: @escaping (TimeInterval) -> Void) {
         self.position = position
         self.duration = duration
         self.chapters = chapters
         self.isPlaying = isPlaying
         self.onSelect = onSelect
+        self.preview = preview
         self.onScrubbing = onScrubbing
         self.onScrub = onScrub
     }
@@ -95,19 +101,18 @@ public struct Scrubber: View {
                     #endif
                 }
                 .frame(height: trackHeight)
-                #if os(tvOS)
                 // Above the bar, centred on the playhead and kept on screen. An overlay, so it
                 // can't size the bar: in the stack it stretched the track to its own height.
                 .overlay(alignment: .bottomLeading) {
-                    if let scrubValue {
+                    if let scrubValue, previewImage != nil || Self.alwaysShowsReadout {
                         preview(scrubValue)
                             .fixedSize()
                             .alignmentGuide(.leading) { $0.width / 2 }
-                            .offset(x: min(max(Self.previewHalfWidth, w * fraction), w - Self.previewHalfWidth),
+                            .offset(x: min(max(Self.previewHalfWidth, w * fraction), max(Self.previewHalfWidth, w - Self.previewHalfWidth)),
                                     y: -(trackHeight + Metrics.space3))
+                            .allowsHitTesting(false)
                     }
                 }
-                #endif
                 .frame(maxHeight: .infinity)
                 // Only the start and end of a drag animate (the bar's thickness); the
                 // playhead itself follows the finger without lag.
@@ -155,7 +160,18 @@ public struct Scrubber: View {
             .onChange(of: focused) { _, isFocused in if !isFocused { scrubValue = nil; swipeBase = nil } }
             #endif
 
-            .onChange(of: scrubValue != nil) { _, scrubbing in onScrubbing(scrubbing) }
+            .onChange(of: scrubValue != nil) { _, scrubbing in
+                onScrubbing(scrubbing)
+                if !scrubbing { previewImage = nil }
+            }
+            // The frame for the 5-second stretch the playhead is in, asked for once it rests a
+            // moment; a newer time cancels this task, and with it the read.
+            .task(id: scrubValue.map { Int($0 / 5) }) {
+                guard let preview, let target = scrubValue else { return }
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled else { return }
+                if let image = await preview(target), !Task.isCancelled, scrubValue != nil { previewImage = image }
+            }
             // Playback has reached the committed time (a seek can land on a keyframe a few
             // seconds off): follow it again.
             .onChange(of: position) { _, now in
@@ -238,22 +254,53 @@ public struct Scrubber: View {
     }
 
     #if os(tvOS)
+    /// The TV always has its time bubble; elsewhere the bar shows one only with a frame.
+    private static let alwaysShowsReadout = true
+    private static let frameWidth: CGFloat = 320
+    #else
+    private static let alwaysShowsReadout = false
+    private static let frameWidth: CGFloat = 168
+    #endif
+
     private func preview(_ seconds: TimeInterval) -> some View {
-        VStack(spacing: 2) {
-            if let title = chapters.last(where: { $0.start <= seconds })?.title {
-                Text(title).font(.stFootnote).lineLimit(1).frame(maxWidth: 2 * Self.previewHalfWidth - 2 * Metrics.space3)
+        VStack(spacing: Metrics.space2) {
+            if let previewImage {
+                Image(decorative: previewImage, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: Self.frameWidth)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
             }
-            Text(Self.format(seconds)).font(.stTimecode).lineLimit(1)
+            VStack(spacing: 2) {
+                if let title = chapters.last(where: { $0.start <= seconds })?.title {
+                    Text(title).font(.stFootnote).lineLimit(1).frame(maxWidth: Self.previewHalfWidth * 2 - 2 * Metrics.space3)
+                }
+                Text(Self.format(seconds)).font(.stTimecode).lineLimit(1)
+            }
+            .foregroundStyle(Theme.onArtwork)
+            .padding(.horizontal, Metrics.space3)
+            .padding(.vertical, Metrics.space2)
+            .modifier(PreviewBackground(onFrame: previewImage != nil))
         }
-        .foregroundStyle(Theme.onArtwork)
-        .padding(.horizontal, Metrics.space3)
-        .padding(.vertical, Metrics.space2)
-        .glassEffect(.regular, in: .capsule)
     }
 
     /// About half the preview's width, to keep it from running off either end.
-    private static let previewHalfWidth: CGFloat = 110
-    #endif
+    private static var previewHalfWidth: CGFloat { previewImageHalf }
+    private static var previewImageHalf: CGFloat { max(110, frameWidth / 2) }
+
+    /// Glass behind the readout; with a frame above it the time sits plain, under the picture.
+    private struct PreviewBackground: ViewModifier {
+        let onFrame: Bool
+        func body(content: Content) -> some View {
+            #if os(tvOS)
+            content.glassEffect(.regular, in: .capsule)
+            #else
+            content.shadow(color: .black.opacity(0.5), radius: 3)
+            #endif
+        }
+    }
 
     /// "1:02:03", or "4:05" under an hour, in the locale's digits and separators.
     public static func format(_ t: TimeInterval) -> String {

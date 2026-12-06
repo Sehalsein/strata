@@ -186,6 +186,7 @@ struct WatchStatsView: View {
                 }
                 .frame(height: Metrics.isTV ? 280 : 180)
                 .accessibilityLabel(Text("Hours watched by month", bundle: .module))
+                .readableOnTV()
             } header: {
                 Text("Last 12 Months", bundle: .module)
             }
@@ -210,7 +211,7 @@ struct WatchStatsView: View {
             if !s.topGenres.isEmpty {
                 Section {
                     ForEach(s.topGenres) { genre in
-                        LabeledContent(genre.name, value: Self.hours(genre.minutes))
+                        LabeledContent(genre.name, value: Self.hours(genre.minutes)).readableOnTV()
                     }
                 } header: {
                     Text("Favourite Genres", bundle: .module)
@@ -229,10 +230,10 @@ struct WatchStatsView: View {
     }
 
     @ViewBuilder private func totals(_ t: WatchStats.Totals) -> some View {
-        LabeledContent(String(localized: "Time Watched", bundle: .module), value: Self.hours(t.minutes))
-        LabeledContent(String(localized: "Movies Finished", bundle: .module), value: t.movies.formatted())
-        LabeledContent(String(localized: "Episodes Finished", bundle: .module), value: t.episodes.formatted())
-        LabeledContent(String(localized: "Shows", bundle: .module), value: t.shows.formatted())
+        LabeledContent(String(localized: "Time Watched", bundle: .module), value: Self.hours(t.minutes)).readableOnTV()
+        LabeledContent(String(localized: "Movies Finished", bundle: .module), value: t.movies.formatted()).readableOnTV()
+        LabeledContent(String(localized: "Episodes Finished", bundle: .module), value: t.episodes.formatted()).readableOnTV()
+        LabeledContent(String(localized: "Shows", bundle: .module), value: t.shows.formatted()).readableOnTV()
     }
 
     static func hours(_ minutes: Int) -> String {
@@ -245,5 +246,17 @@ struct WatchStatsView: View {
         let parts = month.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 2, let date = Calendar(identifier: .gregorian).date(from: DateComponents(year: parts[0], month: parts[1], day: 1)) else { return month }
         return date.formatted(.dateTime.month(.abbreviated))
+    }
+}
+
+private extension View {
+    /// A plain row has nothing for the Apple TV remote to land on, so a page of them can't scroll.
+    /// Making each one focusable lets focus step down the list and bring the rest into view.
+    @ViewBuilder func readableOnTV() -> some View {
+        #if os(tvOS)
+        focusable()
+        #else
+        self
+        #endif
     }
 }

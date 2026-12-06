@@ -14,10 +14,20 @@ public struct PlayerChrome: View {
     let onSources: (() -> Void)?
     let onInteraction: () -> Void
     let onScrubbing: (Bool) -> Void
+    /// Apple TV: a track menu (subtitles, audio, speed, picture) opened (true) or closed. The
+    /// caller keeps the controls up while one is open: hiding them would take the menu too.
+    let onMenu: (Bool) -> Void
+    /// Apple TV: the controls come up with focus on the Audio button (swipe down on the remote).
+    let focusTracks: Bool
+    /// Opens the season's episode list (episodes only).
+    let onEpisodes: (() -> Void)?
+    /// Plays the next episode, when there is one to play now.
+    let onNext: (() -> Void)?
 
     /// `onInteraction` fires on any touch inside the controls, so the caller can keep
     /// them visible while someone is using them (e.g. a track menu is open).
-    public init(engine: PlayerEngine, onClose: @escaping () -> Void, onDetails: @escaping () -> Void, onPiP: (() -> Void)? = nil, onSources: (() -> Void)? = nil, onInteraction: @escaping () -> Void = {}, onScrubbing: @escaping (Bool) -> Void = { _ in }) {
+    public init(engine: PlayerEngine, onClose: @escaping () -> Void, onDetails: @escaping () -> Void, onPiP: (() -> Void)? = nil, onSources: (() -> Void)? = nil, onInteraction: @escaping () -> Void = {}, onScrubbing: @escaping (Bool) -> Void = { _ in }, onMenu: @escaping (Bool) -> Void = { _ in },
+                focusTracks: Bool = false, onEpisodes: (() -> Void)? = nil, onNext: (() -> Void)? = nil) {
         self.engine = engine
         self.onClose = onClose
         self.onDetails = onDetails
@@ -25,11 +35,18 @@ public struct PlayerChrome: View {
         self.onSources = onSources
         self.onInteraction = onInteraction
         self.onScrubbing = onScrubbing
+        self.onMenu = onMenu
+        self.focusTracks = focusTracks
+        self.onEpisodes = onEpisodes
+        self.onNext = onNext
     }
 
     private var isPlaying: Bool { engine.status == .playing }
     #if os(tvOS)
     @Namespace private var focusScope
+    /// Where focus is among the controls; nil while it's elsewhere, as in an open menu.
+    @FocusState private var focus: TVFocus?
+    private enum TVFocus: Hashable { case scrubber, menu(Int), info, sources, episodes, next }
     #endif
 
     public var body: some View {
@@ -70,27 +87,49 @@ public struct PlayerChrome: View {
                     Spacer(minLength: 0)
                     GlassEffectContainer(spacing: Metrics.space2) {
                         HStack(spacing: Metrics.space4) {
-                            SubtitleMenu(engine: engine)
-                            AudioMenu(engine: engine)
-                            SpeedMenu(engine: engine)
-                            AspectMenu(engine: engine)
+                            AudioMenu(engine: engine).focused($focus, equals: .menu(0))
+                                .prefersDefaultFocus(focusTracks, in: focusScope)
+                            SubtitleMenu(engine: engine).focused($focus, equals: .menu(1))
+                            SpeedMenu(engine: engine).focused($focus, equals: .menu(2))
+                            AspectMenu(engine: engine).focused($focus, equals: .menu(3))
                         }
                     }
                 }
                 PlaybackProgress(engine: engine, isPlaying: isPlaying, onSelect: { engine.togglePlay() }, onScrubbing: onScrubbing)
-                    .prefersDefaultFocus(true, in: focusScope)
+                    .prefersDefaultFocus(!focusTracks, in: focusScope)
+                    .focused($focus, equals: .scrubber)
                 HStack(spacing: Metrics.space4) {
                     Button(action: onDetails) {
                         Text("Info", bundle: .module).font(.system(size: 26, weight: .semibold)).padding(.horizontal, Metrics.space1)
                     }
                     .buttonStyle(.strataGlass)
                     .controlSize(.small)
+                    .focused($focus, equals: .info)
                     if let onSources {
                         Button(action: onSources) {
                             Text("Change Source", bundle: .module).font(.system(size: 26, weight: .semibold)).padding(.horizontal, Metrics.space1)
                         }
                         .buttonStyle(.strataGlass)
                         .controlSize(.small)
+                        .focused($focus, equals: .sources)
+                    }
+                    if let onEpisodes {
+                        Button(action: onEpisodes) {
+                            Label { Text("Episodes", bundle: .module) } icon: { Image(systemName: "rectangle.stack.badge.play") }
+                                .font(.system(size: 26, weight: .semibold)).padding(.horizontal, Metrics.space1)
+                        }
+                        .buttonStyle(.strataGlass)
+                        .controlSize(.small)
+                        .focused($focus, equals: .episodes)
+                    }
+                    if let onNext {
+                        Button(action: onNext) {
+                            Label { Text("Next Episode", bundle: .module) } icon: { Image(systemName: "forward.end") }
+                                .font(.system(size: 26, weight: .semibold)).padding(.horizontal, Metrics.space1)
+                        }
+                        .buttonStyle(.strataGlass)
+                        .controlSize(.small)
+                        .focused($focus, equals: .next)
                     }
                 }
                 .padding(.top, Metrics.space1)
@@ -102,6 +141,19 @@ public struct PlayerChrome: View {
         }
         .foregroundStyle(Theme.onArtwork)
         .focusScope(focusScope)
+        .onChange(of: focus) { old, new in
+            // A menu's options aren't among the controls: focus going from its button to
+            // nowhere here is the menu opening, and coming back is it closing.
+            if case .menu = old, new == nil {
+                onMenu(true)
+            } else if old == nil, new != nil {
+                onMenu(false)
+            } else if old != nil, new != nil {
+                // Moving around the controls is using them: they stay up a while longer.
+                onInteraction()
+            }
+        }
+        .onDisappear { onMenu(false) }
     }
     #endif
 
@@ -197,7 +249,17 @@ public struct PlayerChrome: View {
             ChapterLabel(engine: engine)
             PlaybackProgress(engine: engine, onScrubbing: onScrubbing)
             HStack(spacing: Metrics.space2) {
-                Spacer()
+                GlassEffectContainer(spacing: Metrics.space2) {
+                    HStack(spacing: Metrics.space2) {
+                        if let onEpisodes {
+                            PlayerTextButton(String(localized: "Episodes", bundle: .module), systemImage: "rectangle.stack.badge.play", action: onEpisodes)
+                        }
+                        if let onNext {
+                            PlayerTextButton(String(localized: "Next Episode", bundle: .module), systemImage: "forward.end", action: onNext)
+                        }
+                    }
+                }
+                Spacer(minLength: Metrics.space2)
                 GlassEffectContainer(spacing: Metrics.space2) {
                     HStack(spacing: Metrics.space2) {
                         AudioMenu(engine: engine)
@@ -218,11 +280,24 @@ private struct PlaybackProgress: View {
     var isPlaying: Bool? = nil
     var onSelect: (() -> Void)? = nil
     let onScrubbing: (Bool) -> Void
+    /// Makes the scrub previews on the device, from a second reader of the playing link.
+    @State private var previews = ScrubPreviewProvider()
 
     var body: some View {
         Scrubber(position: engine.position, duration: engine.duration, chapters: engine.chapters,
-                 isPlaying: isPlaying, onSelect: onSelect, onScrubbing: onScrubbing) { target in
+                 isPlaying: isPlaying, onSelect: onSelect, preview: preview, onScrubbing: onScrubbing) { target in
             Task { await engine.seek(to: target) }
+        }
+    }
+}
+
+extension PlaybackProgress {
+    /// The frame near a time from the playing link; none when there's no session or the
+    /// link isn't one AVFoundation reads.
+    fileprivate var preview: (TimeInterval) async -> CGImage? {
+        { [engine, previews] time in
+            guard let session = await engine.session else { return nil }
+            return await previews.image(at: time, url: session.url, startOffset: session.startOffset, duration: session.duration)
         }
     }
 }

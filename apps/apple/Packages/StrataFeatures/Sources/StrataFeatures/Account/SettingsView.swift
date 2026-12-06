@@ -241,7 +241,7 @@ struct SettingsView: View {
                 }
             }
 
-            // Cellular quality and downloads (iPhone and iPad).
+            // Autoplay, skip intro and languages (every platform); cellular quality and downloads (iPhone and iPad).
             PlaybackSettingsSection()
 
             Section {

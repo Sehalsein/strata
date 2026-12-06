@@ -19,6 +19,8 @@ public struct SubtitleOverlay: View {
 
     /// The caption style from Settings (Accessibility > Subtitles & Captioning).
     @State private var style = CaptionStyle.current
+    /// The size chosen in the Audio & Subtitles panel.
+    @AppStorage(CaptionStyle.sizeScaleKey) private var sizeScale = 1.0
 
     public var body: some View {
         ZStack {
@@ -88,6 +90,7 @@ public struct SubtitleOverlay: View {
         .animation(.easeOut(duration: 0.15), value: engine.activeCueText)
         .allowsHitTesting(false)
         .onReceive(NotificationCenter.default.publisher(for: CaptionStyle.changed)) { _ in style = .current }
+        .onChange(of: sizeScale) { _, _ in style = .current }
     }
 }
 
@@ -100,6 +103,13 @@ struct CaptionStyle {
     var foreground: Color
     var background: Color
     var edge: Edge
+
+    /// UserDefaults key for the size the viewer picked in the player (1 = default).
+    static let sizeScaleKey = "strata.subtitleSizeScale"
+    static var userScale: CGFloat {
+        let v = UserDefaults.standard.double(forKey: sizeScaleKey)
+        return v > 0 ? CGFloat(v) : 1
+    }
 
     static let changed = Notification.Name(kMACaptionAppearanceSettingsChangedNotification as String)
 
@@ -118,12 +128,13 @@ struct CaptionStyle {
         var behavior = MACaptionAppearanceBehavior.useContentIfAvailable
 
         let scale = MACaptionAppearanceGetRelativeCharacterSize(domain, &behavior)
-        let size = baseSize * (scale > 0 ? scale : 1)
+        let mine = userScale
+        let size = baseSize * (scale > 0 ? scale : 1) * mine
         var font: Font
         #if os(tvOS)
         font = .system(size: size, weight: .semibold)
         #else
-        font = scale > 0 && scale != 1 ? .system(size: size, weight: .semibold) : .title3.weight(.semibold)
+        font = (scale > 0 && scale != 1) || mine != 1 ? .system(size: size, weight: .semibold) : .title3.weight(.semibold)
         #endif
         behavior = .useContentIfAvailable
         let descriptor = MACaptionAppearanceCopyFontDescriptorForStyle(domain, &behavior, .default).takeRetainedValue()
@@ -218,29 +229,36 @@ public struct UpNextCard: View {
     let countdown: Int
     /// Over the credits, staying means watching them; at the very end, it's just not now.
     let duringCredits: Bool
+    /// False when "play next episode automatically" is off: no countdown, it waits for Play Now.
+    let autoplay: Bool
     let onPlay: () -> Void
     let onDismiss: () -> Void
     /// Tied to Play Now (see `focusingPlay`).
     private var playFocus: FocusState<Bool>.Binding?
 
-    public init(next: NextEpisode, countdown: Int, duringCredits: Bool = false, onPlay: @escaping () -> Void, onDismiss: @escaping () -> Void) {
+    public init(next: NextEpisode, countdown: Int, duringCredits: Bool = false, autoplay: Bool = true, onPlay: @escaping () -> Void, onDismiss: @escaping () -> Void) {
         self.next = next
         self.countdown = countdown
         self.duringCredits = duringCredits
+        self.autoplay = autoplay
         self.onPlay = onPlay
         self.onDismiss = onDismiss
     }
 
     public var body: some View {
-        HStack(alignment: .center, spacing: Metrics.space4) {
+        HStack(alignment: .center, spacing: Metrics.isTV ? Metrics.space8 : Metrics.space5) {
             ArtworkImage(url: next.stillUrl, aspectRatio: 16 / 9, seed: next.code, cornerRadius: Metrics.radiusSM)
-                .frame(width: 160)
-            VStack(alignment: .leading, spacing: Metrics.space1) {
-                Text("Up Next in \(countdown)s", bundle: .module).eyebrowStyle(Theme.accentText)
+                .frame(width: Metrics.isTV ? 280 : 150)
+            VStack(alignment: .leading, spacing: Metrics.space2) {
+                if autoplay {
+                    Text("Up Next in \(countdown)s", bundle: .module).eyebrowStyle(Theme.accentText)
+                } else {
+                    Text("Up Next", bundle: .module).eyebrowStyle(Theme.accentText)
+                }
                 Text(next.name).font(.stHeadline).foregroundStyle(Theme.onArtwork).lineLimit(2)
                 Text(next.code).font(.stFootnote).foregroundStyle(Theme.onArtwork.opacity(0.7))
-                GlassEffectContainer(spacing: Metrics.space2) {
-                    HStack(spacing: Metrics.space2) {
+                GlassEffectContainer(spacing: Metrics.space5) {
+                    HStack(spacing: Metrics.isTV ? Metrics.space6 : Metrics.space4) {
                         PlayButton(String(localized: "Play Now", bundle: .module), systemImage: "forward.fill", action: onPlay)
                             .focusedIf(playFocus)
                         // One word, kept on one line: the card is narrow beside Play Now.
@@ -249,17 +267,13 @@ public struct UpNextCard: View {
                             .fixedSize()
                     }
                 }
-                .padding(.top, Metrics.space2)
+                .padding(.top, Metrics.space3)
             }
         }
-        .padding(Metrics.space4)
-        // A plain dark material, not glass: the buttons on it are glass already.
-        .background {
-            RoundedRectangle(cornerRadius: Metrics.radiusLG, style: .continuous)
-                .fill(.regularMaterial)
-                .environment(\.colorScheme, .dark)
-        }
-        .frame(maxWidth: 520)
+        .padding(Metrics.isTV ? Metrics.space10 : Metrics.space6)
+        // Same liquid glass as the player's other cards.
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Metrics.radiusLG, style: .continuous))
+        .frame(maxWidth: Metrics.isTV ? 860 : 540)
     }
 }
 

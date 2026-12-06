@@ -191,7 +191,19 @@ public struct GlassButton: View {
         self.action = action
     }
 
+    @Environment(\.captionedActions) private var captioned
+
     public var body: some View {
+        if captioned, let systemImage {
+            // Icon over a caption, in a row under Play (iPhone detail pages).
+            Button(action: action) { ActionCaption(title, systemImage: systemImage) }
+                .buttonStyle(CaptionButtonStyle())
+        } else {
+            standard
+        }
+    }
+
+    private var standard: some View {
         Button(action: action) {
             Group {
                 if let systemImage, iconOnly {
@@ -213,6 +225,50 @@ public struct GlassButton: View {
         // Glass labels take the tint: ink, so the label reads on clear glass.
         // The system still inverts it for the tvOS focus state.
         .tint(Theme.ink)
+    }
+}
+
+public extension EnvironmentValues {
+    /// Set on a detail page's action row on iPhone: its buttons draw as an icon over a caption.
+    @Entry var captionedActions: Bool = false
+}
+
+/// An icon over a short caption, one of an evenly spaced row (My List, Rate, Download, Share).
+public struct ActionCaption<Icon: View>: View {
+    let title: String
+    let icon: Icon
+
+    public init(_ title: String, @ViewBuilder icon: () -> Icon) {
+        self.title = title
+        self.icon = icon()
+    }
+
+    public var body: some View {
+        VStack(spacing: 4) {
+            icon
+                .font(.system(size: 22))
+                .frame(height: 28)
+                .contentTransition(.symbolEffect(.replace))
+            Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(Theme.ink)
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .contentShape(Rectangle())
+    }
+}
+
+public extension ActionCaption where Icon == Image {
+    init(_ title: String, systemImage: String) {
+        self.init(title) { Image(systemName: systemImage) }
+    }
+}
+
+/// The press feedback for a captioned action: it dims, with no glass behind it.
+public struct CaptionButtonStyle: ButtonStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.55 : 1)
     }
 }
 

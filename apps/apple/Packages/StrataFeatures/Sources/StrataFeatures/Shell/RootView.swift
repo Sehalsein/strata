@@ -253,6 +253,11 @@ struct MainShell: View {
         .onChange(of: showsSidebar) { _, shown in
             if !shown, [.myList, .calendar, .downloads, .profile].contains(tab) { tab = .home }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !services.isOnline {
+                OfflineBanner(showDownloads: offlineDownloadsShortcut)
+            }
+        }
         // Not on tvOS: there the tint also colors focused labels, which sit on white.
         .tint(Theme.ink)
         .sheet(isPresented: $showSettings) { SettingsView() }
@@ -278,6 +283,15 @@ struct MainShell: View {
 }
 
 extension MainShell {
+    #if os(iOS)
+    /// A way to the profile's downloads from the offline banner; none when it has none (or on a phone).
+    var offlineDownloadsShortcut: (() -> Void)? {
+        guard !DownloadStore.shared.items(for: services.store.activeID).isEmpty else { return nil }
+        if showsSidebar { return { tab = .downloads } }
+        return nil
+    }
+    #endif
+
     /// Resumes what Siri asked for, now that someone is signed in.
     func resumePending() {
         guard services.coordinator.pendingResume else { return }
@@ -364,7 +378,7 @@ struct ProfileToolbarItems: ToolbarContent {
     var body: some ToolbarContent {
         if showsButton {
             ToolbarSpacer(.fixed, placement: .primaryAction)
-            ToolbarItem(placement: .primaryAction) { ProfileToolbarButton() }
+            ToolbarItem(placement: .primaryAction) { ProfileSwitcherMenu() }
         }
     }
 
@@ -410,3 +424,28 @@ extension View {
         }
     }
 }
+
+#if os(iOS)
+/// "You're offline", at the top of the app, with a way to the profile's downloads.
+private struct OfflineBanner: View {
+    let showDownloads: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: Metrics.space3) {
+            Image(systemName: "wifi.slash")
+            Text("You're offline", bundle: .module).font(.subheadline.weight(.semibold))
+            Spacer(minLength: Metrics.space2)
+            if let showDownloads {
+                Button(action: showDownloads) { Text("Downloads", bundle: .module).font(.subheadline.weight(.semibold)) }
+                    .buttonStyle(.strataGlass)
+            }
+        }
+        .foregroundStyle(Theme.ink)
+        .padding(.horizontal, Metrics.space4)
+        .padding(.vertical, Metrics.space2)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .accessibilityElement(children: .contain)
+    }
+}
+#endif

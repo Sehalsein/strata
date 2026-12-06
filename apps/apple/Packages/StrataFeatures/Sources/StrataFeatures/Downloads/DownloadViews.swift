@@ -59,18 +59,28 @@ struct DownloadButton: View {
     @State private var choosing = false
     @State private var starting = false
     @State private var notice: String?
+    @Environment(\.captionedActions) private var captioned
 
     private var item: DownloadItem? { DownloadStore.shared.item(signInID: services.store.activeID, target: target) }
 
     var body: some View {
         Group {
             if let item {
-                Menu {
-                    DownloadActions(item: item)
-                } label: {
-                    DownloadStateLabel(item: item)
+                if captioned {
+                    Menu {
+                        DownloadActions(item: item)
+                    } label: {
+                        ActionCaption(DownloadStateLabel.title(item)) { DownloadStateLabel(item: item) }
+                    }
+                    .buttonStyle(CaptionButtonStyle())
+                } else {
+                    Menu {
+                        DownloadActions(item: item)
+                    } label: {
+                        DownloadStateLabel(item: item)
+                    }
+                    .buttonStyle(.strataGlass)
                 }
-                .buttonStyle(.strataGlass)
             } else {
                 GlassButton(starting ? "Starting…" : String(localized: "Download", bundle: .module), systemImage: "arrow.down.circle", iconOnly: !Metrics.isPadOrTV) { choosing = true }
                     .disabled(starting)
@@ -98,6 +108,16 @@ struct DownloadButton: View {
 /// A download's state as a small icon: a ring while downloading, a check when done.
 struct DownloadStateLabel: View {
     let item: DownloadItem
+
+    /// The state in words, for a caption under the icon.
+    static func title(_ item: DownloadItem) -> String {
+        switch item.state {
+        case .done: String(localized: "Downloaded", bundle: .module)
+        case .downloading: "\(Int(item.progress * 100))%"
+        case .paused: String(localized: "Paused", bundle: .module)
+        case .failed: String(localized: "Failed", bundle: .module)
+        }
+    }
 
     var body: some View {
         switch item.state {

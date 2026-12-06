@@ -9,6 +9,12 @@ import UIKit
 #endif
 
 /// What the player shows for the current title (Now Playing, chrome, Live Activity).
+/// Subtitles as the person left them: a track, or off.
+enum SubtitleChoice: Equatable {
+    case off
+    case track(SubtitleTrack)
+}
+
 public struct PlaybackMeta: Sendable, Hashable {
     public var title: String
     /// e.g. the show name + "S1 · E2", or the year for a movie.
@@ -128,6 +134,16 @@ public final class PlayerEngine {
     /// Text to draw right now (overlapping cues joined by a newline), nil when nothing shows.
     /// Stored, and changed only when the cues showing change, so the overlay redraws then.
     public private(set) var activeCueText: String?
+    /// Seconds the subtitles are shifted later (positive) or earlier (negative), to line them up
+    /// with the dialogue. Applied where the cue showing now is looked up.
+    public var subtitleDelay: TimeInterval = 0 {
+        didSet {
+            guard subtitleDelay != oldValue else { return }
+            activeCueIndices = nil
+            updateActiveCues()
+            updateEngineCues()
+        }
+    }
     /// Picture subtitles to draw right now.
     public private(set) var activeCueImages: [SubtitlePicture] = []
     /// Which server cues are showing (indices into `subtitleCues`), to tell when that changes.
@@ -223,6 +239,9 @@ public final class PlayerEngine {
     private var loadTask: Task<Void, Never>?
     private var restartTask: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
+    /// The subtitles the person picked in this player (a track, or off); nil until they pick.
+    /// Up Next takes it to the next episode, in place of the server's choice.
+    @ObservationIgnored private var subtitleChoice: SubtitleChoice?
     /// Bumped on every new load/unload; stale async work checks it before touching state.
     private var generation = 0
     /// Bumped by every load and restart: only the newest may install its session.
@@ -307,7 +326,13 @@ public final class PlayerEngine {
     /// `candidateId` picks a source the server listed (else the server's choice). Returns once
     /// playback has started, failed, or the load was superseded (`unload()` / another `load`).
     public func load(target: PlaybackTarget, meta: PlaybackMeta, candidateId: String? = nil, startMs: Int? = nil) async {
+        await load(target: target, meta: meta, candidateId: candidateId, startMs: startMs, subtitles: nil)
+    }
+
+    /// `subtitles`: the person's pick to keep (the episode before's), else the server chooses.
+    private func load(target: PlaybackTarget, meta: PlaybackMeta, candidateId: String?, startMs: Int?, subtitles: SubtitleChoice?) async {
         loadToken += 1
+        subtitleChoice = subtitles
         guard let client else { status = .failed(String(localized: "Not connected to a server.", bundle: .module)); return }
         await teardown(reportFinal: true)
         generation += 1
@@ -358,6 +383,7 @@ public final class PlayerEngine {
     /// Plays a downloaded file (`res` from `DownloadItem.playResponse`) without the server.
     public func load(offline res: PlayResponse, target: PlaybackTarget, meta: PlaybackMeta) async {
         loadToken += 1
+        subtitleChoice = nil
         await teardown(reportFinal: true)
         generation += 1
         let gen = generation
@@ -485,7 +511,8 @@ public final class PlayerEngine {
     public func playNext(meta: PlaybackMeta? = nil) async {
         guard let next = nextEpisode, let nextTarget else { return }
         let m = meta ?? PlaybackMeta(title: next.name, subtitle: next.code, artworkURL: next.stillUrl ?? self.meta?.artworkURL, logoURL: self.meta?.logoURL)
-        await load(target: nextTarget, meta: m, startMs: 0)
+        // The subtitles picked for this episode stay on (or off) for the next.
+        await load(target: nextTarget, meta: m, candidateId: nil, startMs: 0, subtitles: subtitleChoice)
     }
 
     /// Calls `/api/play`, asking again while the server gets the source ready (`.preparing`).
@@ -639,9 +666,18 @@ public final class PlayerEngine {
         status = autoplay ? .playing : .paused
 
         if newTitle {
-            // The server decides which track starts on; the player just turns it on.
-            if let id = res.selectedSubtitleId, let track = subtitleTracks.first(where: { $0.id == id }) {
-                Task { await selectSubtitle(track) }
+            switch subtitleChoice {
+            case .off:
+                // Turned off in the episode before: stays off.
+                break
+            case .track(let wanted):
+                // The same language and kind as the episode before, else the server's choice.
+                if let track = Self.matchingSubtitle(wanted, in: subtitleTracks) ?? serverSubtitle(res) {
+                    Task { await showSubtitle(track) }
+                }
+            case nil:
+                // The server decides which track starts on; the player just turns it on.
+                if let track = serverSubtitle(res) { Task { await showSubtitle(track) } }
             }
         } else if let keptSubtitle, subtitleTracks.contains(where: { $0.id == keptSubtitle.id }) {
             // Server cues are media time and the file is the same: keep them. A track the
@@ -885,6 +921,11 @@ public final class PlayerEngine {
     /// pictures) are read by the engine as it plays; the server's text tracks are fetched as
     /// WebVTT (the server may take a moment to extract embedded ones).
     public func selectSubtitle(_ track: SubtitleTrack?) async {
+        subtitleChoice = track.map(SubtitleChoice.track) ?? .off
+        await showSubtitle(track)
+    }
+
+    private func showSubtitle(_ track: SubtitleTrack?) async {
         subtitleTask?.cancel()
         subtitleError = nil
         guard let track else {
@@ -939,6 +980,26 @@ public final class PlayerEngine {
         await task.value
     }
 
+    private func serverSubtitle(_ res: PlayResponse) -> SubtitleTrack? {
+        res.selectedSubtitleId.flatMap { id in subtitleTracks.first { $0.id == id } }
+    }
+
+    /// The track in another episode's `tracks` most like `wanted`: the same language, and
+    /// forced only if it was. Among those, the same name, then the same kind (from the file,
+    /// or added; text or pictures). Nil when that language isn't there.
+    nonisolated static func matchingSubtitle(_ wanted: SubtitleTrack, in tracks: [SubtitleTrack]) -> SubtitleTrack? {
+        let language = LanguageName.normalized(wanted.language)
+        let candidates = tracks.filter { $0.isShowable && $0.forced == wanted.forced && LanguageName.normalized($0.language) == language }
+        // No language to go by: only a track of the same name.
+        guard language != nil else { return candidates.first { $0.displayTitle == wanted.displayTitle } }
+        func score(_ t: SubtitleTrack) -> Int {
+            (t.displayTitle == wanted.displayTitle ? 8 : 0) + (t.title == wanted.title ? 4 : 0)
+                + (t.external == wanted.external ? 2 : 0) + (t.isPicture == wanted.isPicture ? 1 : 0)
+        }
+        // Ties keep the server's order.
+        return candidates.max { score($0) < score($1) }
+    }
+
     // MARK: - What shows now
 
     private func clearActiveCues() {
@@ -953,7 +1014,7 @@ public final class PlayerEngine {
         let cues = subtitleCues
         var showing: [Int] = []
         if !cues.isEmpty {
-            let t = position
+            let t = position - subtitleDelay
             // The last cue starting at or before `t`, then back as far as a cue can last.
             var lo = 0, hi = cues.count
             while lo < hi {
@@ -979,7 +1040,7 @@ public final class PlayerEngine {
     /// file's own time, so they're matched against the engine's source time.
     private func updateEngineCues() {
         guard cueSource == .engine else { return }
-        let t = aether.clock.sourceTime
+        let t = aether.clock.sourceTime - subtitleDelay
         let showing = aether.subtitleCues.filter { $0.startTime <= t && t <= $0.endTime }
         let text = showing.compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
         let newText: String? = text.isEmpty ? nil : text
