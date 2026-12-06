@@ -24,6 +24,9 @@ struct WhoIsWatchingView: View {
     @State private var pinFor: SavedSignIn?
     /// tvOS focus starts on the active profile (or the first), not on "Add Profile".
     @FocusState private var focused: String?
+    /// Edit mode: each profile shows a minus badge to remove it from this device.
+    @State private var isEditing = false
+    @State private var removing: SavedSignIn?
 
     private var store: ServerStore { services.store }
     /// Server names only matter when the profiles span more than one.
@@ -42,12 +45,14 @@ struct WhoIsWatchingView: View {
             AvatarRow {
                 ForEach(store.signIns) { signIn in
                     Button {
-                        pick(signIn)
+                        if isEditing { removing = signIn } else { pick(signIn) }
                     } label: {
                         AvatarTile(name: signIn.name, seed: signIn.id, imageURL: store.imageURL(for: signIn),
                                    detail: showsServers ? store.server(for: signIn)?.name : nil,
-                                   isKids: signIn.isKids, isCurrent: marksCurrent && signIn.id == store.activeID)
+                                   isKids: signIn.isKids, isCurrent: marksCurrent && signIn.id == store.activeID,
+                                   hasPin: signIn.hasPin == true, isEditing: isEditing)
                     }
+                    .accessibilityHint(isEditing ? Text("Removes this profile from this device", bundle: .module) : Text(""))
                     .profileTileStyle()
                     .focused($focused, equals: signIn.id)
                     #if !os(tvOS)
@@ -68,22 +73,53 @@ struct WhoIsWatchingView: View {
                     }
                     .profileTileStyle()
                     .focused($focused, equals: member.id)
-                    .disabled(joining != nil)
+                    .disabled(joining != nil || isEditing)
                 }
-                Button {
-                    addAccount = true
-                } label: {
-                    AvatarTile(name: "Add Profile", seed: "", systemImage: "plus")
+                if !isEditing {
+                    Button {
+                        addAccount = true
+                    } label: {
+                        AvatarTile(name: "Add Profile", seed: "", systemImage: "plus")
+                    }
+                    .profileTileStyle()
+                    .focused($focused, equals: "add")
                 }
-                .profileTileStyle()
-                .focused($focused, equals: "add")
             }
-            if let onSettings {
-                Button(action: onSettings) {
-                    Label(String(localized: "Settings", bundle: .module), systemImage: "gearshape")
+            HStack(spacing: Metrics.space6) {
+                if !store.signIns.isEmpty {
+                    Button { withAnimation(.snappy) { isEditing.toggle() } } label: {
+                        Label(isEditing ? String(localized: "Done", bundle: .module) : String(localized: "Edit", bundle: .module),
+                              systemImage: isEditing ? "checkmark" : "pencil")
+                    }
+                    .focused($focused, equals: "edit")
+                    #if !os(tvOS)
+                    .buttonStyle(.plain)
+                    .font(.stCallout)
+                    .foregroundStyle(Theme.accentText)
+                    #endif
                 }
-                .focused($focused, equals: "settings")
+                if let onSettings, !isEditing {
+                    Button(action: onSettings) {
+                        Label(String(localized: "Settings", bundle: .module), systemImage: "gearshape")
+                    }
+                    .focused($focused, equals: "settings")
+                }
             }
+        }
+        .onChange(of: store.signIns.isEmpty) { _, empty in if empty { isEditing = false } }
+        .confirmationDialog(
+            removing.map { String(localized: "Remove \($0.name) from this device?", bundle: .module) } ?? "",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible
+        ) {
+            Button(String(localized: "Remove from This Device", bundle: .module), role: .destructive) {
+                if let signIn = removing {
+                    store.remove(signIn.id)
+                    services.refreshClient()
+                }
+                removing = nil
+            }
+        } message: {
+            Text("The profile and its library stay on the server. You can sign in again later.", bundle: .module)
         }
         #if os(tvOS)
         .padding(.bottom, Metrics.space12)
@@ -382,6 +418,10 @@ private struct AvatarTile: View {
     var isCurrent = false
     var isBusy = false
     var systemImage: String?
+    /// The profile asks for a PIN.
+    var hasPin = false
+    /// Edit mode: a minus badge on the picture.
+    var isEditing = false
 
     #if os(tvOS)
     private let size: CGFloat = 240
@@ -403,6 +443,28 @@ private struct AvatarTile: View {
                 }
                 if isBusy { ProgressView() }
             }
+            .overlay(alignment: .topLeading) {
+                if isEditing {
+                    Image(systemName: "minus.circle.fill")
+                        .font(.system(size: size * 0.28))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Theme.danger)
+                        .offset(x: -size * 0.04, y: -size * 0.04)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if hasPin && !isEditing {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: size * 0.16, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .padding(size * 0.07)
+                        .background(Theme.surface2, in: Circle())
+                        .overlay(Circle().stroke(Theme.bg, lineWidth: 2))
+                        .accessibilityHidden(true)
+                }
+            }
+            .modifier(Wiggle(active: isEditing))
             .overlay {
                 if isCurrent { Circle().stroke(Theme.accentText, lineWidth: 3).frame(width: size + 8, height: size + 8) }
             }
@@ -419,9 +481,27 @@ private struct AvatarTile: View {
                 Text("Kids", bundle: .module).eyebrowStyle(Theme.accentText)
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(hasPin ? Text("\(name), PIN protected", bundle: .module) : Text(name))
         .lineLimit(1)
         .fixedSize()
         .animation(.snappy(duration: 0.2), value: focused)
+    }
+}
+
+/// A slight tilt on the avatar while profiles are being edited.
+private struct Wiggle: ViewModifier {
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var tilt = false
+
+    func body(content: Content) -> some View {
+        content
+            .rotationEffect(.degrees(active && !reduceMotion ? (tilt ? 1.5 : -1.5) : 0))
+            .onChange(of: active) { _, on in
+                if on { withAnimation(.easeInOut(duration: 0.14).repeatForever(autoreverses: true)) { tilt = true } }
+                else { withAnimation(.default) { tilt = false } }
+            }
     }
 }
 

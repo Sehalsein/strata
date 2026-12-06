@@ -292,6 +292,49 @@ struct BrowseListView: View {
     }
 }
 
+/// What the Search tab's scope bar narrows results to.
+enum SearchScope: String, CaseIterable, Identifiable {
+    case all, movies, shows
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: String(localized: "All", bundle: .module)
+        case .movies: String(localized: "Movies", bundle: .module)
+        case .shows: String(localized: "Shows", bundle: .module)
+        }
+    }
+    func includes(_ card: TitleCard) -> Bool {
+        switch self {
+        case .all: true
+        case .movies: card.type == .movie
+        case .shows: card.type == .show
+        }
+    }
+}
+
+/// The last searches on this device, newest first, kept per profile.
+struct RecentSearches {
+    static let limit = 8
+    let profileID: String
+
+    private var key: String { "strata.recentSearches.\(profileID)" }
+    var items: [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
+
+    func add(_ query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 else { return }
+        var list = items.filter { $0.caseInsensitiveCompare(q) != .orderedSame }
+        list.insert(q, at: 0)
+        UserDefaults.standard.set(Array(list.prefix(Self.limit)), forKey: key)
+    }
+
+    func remove(_ query: String) {
+        UserDefaults.standard.set(items.filter { $0 != query }, forKey: key)
+    }
+
+    func clear() { UserDefaults.standard.removeObject(forKey: key) }
+}
+
 /// The Search tab. The field always shows under the title, like the TV app's: on iPhone
 /// the automatic placement showed no field at all, and on iPad, in the toolbar, it was a
 /// second search button beside the tab bar's Search tab.
@@ -299,6 +342,7 @@ struct SearchTab: View {
     @Environment(AppServices.self) private var services
     @Environment(\.selectedTab) private var selectedTab
     @State private var query = ""
+    @State private var scope = SearchScope.all
 
     var body: some View {
         tab
@@ -319,11 +363,16 @@ struct SearchTab: View {
 
     @ViewBuilder private var tab: some View {
         #if os(iOS)
-        StackHost(tab: .search) { SearchView(query: $query).searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Movies and shows", bundle: .module)) }
+        StackHost(tab: .search) {
+            SearchView(query: $query, scope: scope)
+                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Movies and shows", bundle: .module))
+                .searchScopes($scope) { scopeTags }
+        }
         #else
         StackHost(tab: .search) {
-            SearchView(query: $query)
+            SearchView(query: $query, scope: scope)
                 .searchable(text: $query, prompt: String(localized: "Movies and shows", bundle: .module))
+                .searchScopes($scope) { scopeTags }
                 #if os(tvOS)
                 // Below the sidebar's "‹ Search" button, which otherwise sits on the typed text.
                 .padding(.top, 72)
@@ -331,30 +380,38 @@ struct SearchTab: View {
         }
         #endif
     }
+
+    @ViewBuilder private var scopeTags: some View {
+        ForEach(SearchScope.allCases) { Text($0.title).tag($0) }
+    }
 }
 
 struct SearchView: View {
     @Environment(AppServices.self) private var services
     @Binding var query: String
+    var scope = SearchScope.all
     @State private var results: Loadable<[TitleCard]>?
+    @State private var recents: [String] = []
+    @State private var trending: [TitleCard] = []
 
     /// The page keeps to the safe area on the TV, which already insets it.
     private static var gridInset: CGFloat { Metrics.isTV ? 0 : Metrics.gutter }
+    private var recentStore: RecentSearches { RecentSearches(profileID: services.store.activeID ?? "") }
 
     var body: some View {
         ScrollView {
             switch results {
             case nil:
-                MessageView(systemImage: "magnifyingglass", title: String(localized: "Search movies and shows", bundle: .module),
-                            message: String(localized: "Find any movie or show to watch or add to My List.", bundle: .module))
-                    .frame(minHeight: 400)
+                idle
             case .loading?:
                 SkeletonGrid(inset: Self.gridInset).padding(.vertical, Metrics.space4)
             case .failed(let message)?:
                 MessageView(systemImage: "exclamationmark.triangle", title: String(localized: "Search failed", bundle: .module), message: message)
-            case .loaded(let cards)?:
+            case .loaded(let all)?:
+                let cards = all.filter(scope.includes)
                 if cards.isEmpty {
-                    MessageView(systemImage: "magnifyingglass", title: String(localized: "No results for “\(query)”", bundle: .module)).frame(minHeight: 400)
+                    MessageView(systemImage: "magnifyingglass", title: String(localized: "No results for “\(query)”", bundle: .module),
+                                message: all.isEmpty ? nil : String(localized: "Try the All scope.", bundle: .module)).frame(minHeight: 400)
                 } else {
                     PosterGrid(inset: Self.gridInset) {
                         ForEach(cards) { card in
@@ -369,6 +426,8 @@ struct SearchView: View {
         // Not full bleed on the TV: the system's search field and keyboard keep to the
         // safe area, and its own title stands in for a pinned "Search" over the keyboard.
         .pageTitle(String(localized: "Search", bundle: .module))
+        .onAppear { recents = recentStore.items }
+        .task { await loadTrending() }
         .task(id: query) {
             let q = query.trimmingCharacters(in: .whitespaces)
             guard q.count >= 2 else { results = nil; return }
@@ -377,8 +436,88 @@ struct SearchView: View {
             // The last results stay up while typing; the spinner is only for the first search.
             if results?.value == nil { results = .loading }
             let result = await services.load { try await $0.search(q) }
-            if !Task.isCancelled { results = result }
+            if !Task.isCancelled {
+                results = result
+                if case .loaded(let cards) = result, !cards.isEmpty {
+                    recentStore.add(q)
+                    recents = recentStore.items
+                }
+            }
         }
+    }
+
+    /// Nothing typed: the recent searches, or else what's trending.
+    @ViewBuilder private var idle: some View {
+        if !recents.isEmpty {
+            VStack(alignment: .leading, spacing: Metrics.space2) {
+                HStack {
+                    Text("Recent Searches", bundle: .module).font(.stHeadline).foregroundStyle(Theme.ink)
+                    Spacer()
+                    Button(String(localized: "Clear", bundle: .module)) {
+                        recentStore.clear()
+                        recents = []
+                    }
+                    .font(.stCallout)
+                    #if !os(tvOS)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accentText)
+                    #endif
+                }
+                ForEach(recents, id: \.self) { recent in
+                    HStack(spacing: Metrics.space2) {
+                        Button { query = recent } label: {
+                            Label(recent, systemImage: "clock.arrow.circlepath")
+                                .font(.stBody).foregroundStyle(Theme.ink)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        #if !os(tvOS)
+                        .buttonStyle(.plain)
+                        #endif
+                        Button {
+                            recentStore.remove(recent)
+                            recents = recentStore.items
+                        } label: {
+                            Image(systemName: "xmark").font(.stCallout).foregroundStyle(Theme.ink3).padding(Metrics.space2)
+                        }
+                        #if !os(tvOS)
+                        .buttonStyle(.plain)
+                        #endif
+                        .accessibilityLabel(Text("Remove \(recent)", bundle: .module))
+                    }
+                }
+            }
+            .padding(.horizontal, Self.gridInset)
+            .padding(.vertical, Metrics.space4)
+            #if os(tvOS)
+            .focusSection()
+            #endif
+        }
+        if !trending.isEmpty {
+            Rail(String(localized: "Trending", bundle: .module)) {
+                ForEach(trending) { card in
+                    NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle()
+                }
+            }
+            .padding(.vertical, Metrics.space4)
+        } else if recents.isEmpty {
+            MessageView(systemImage: "magnifyingglass", title: String(localized: "Search movies and shows", bundle: .module),
+                        message: String(localized: "Find any movie or show to watch or add to My List.", bundle: .module))
+                .frame(minHeight: 400)
+        }
+    }
+
+    private func loadTrending() async {
+        async let movies = services.load { try await $0.browse(.movie, list: .trending) }
+        async let shows = services.load { try await $0.browse(.show, list: .trending) }
+        let (m, s) = await (movies.value ?? [], shows.value ?? [])
+        // Interleaved, so neither type crowds the other out.
+        var merged: [TitleCard] = []
+        for i in 0..<max(m.count, s.count) {
+            if i < m.count { merged.append(m[i]) }
+            if i < s.count { merged.append(s[i]) }
+        }
+        trending = Array(merged.prefix(Metrics.railLimit))
     }
 }
 
@@ -418,10 +557,24 @@ struct MyListView: View {
             case .loaded(let cards) where cards.isEmpty:
                 MessageView(systemImage: "bookmark", title: String(localized: "Your list is empty", bundle: .module), message: String(localized: "Add movies and shows with My List on their page.", bundle: .module))
                     .frame(minHeight: 400)
+                // No way to switch tabs from here (the selection is read-only to this view),
+                // so Browse pushes the trending list instead.
+                NavigationLink(value: Route.browse(.movie, .trending)) {
+                    Label(String(localized: "Browse", bundle: .module), systemImage: "film.stack")
+                }
+                .buttonStyle(.borderedProminent)
+                .padding(.bottom, Metrics.space8)
             case .loaded(let cards):
                 PosterGrid {
                     ForEach(cards) { card in
                         NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle()
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    Task { await remove(card) }
+                                } label: {
+                                    Label(String(localized: "Remove from My List", bundle: .module), systemImage: "bookmark.slash")
+                                }
+                            }
                     }
                 }
                 .padding(.vertical, Metrics.space4)
@@ -442,5 +595,16 @@ struct MyListView: View {
         .refreshable { items = await services.load { try await $0.watchlist() } }
         #endif
         .task { items = await services.load { try await $0.watchlist() } }
+    }
+
+    /// Takes the title off the list right away and puts it back if the server says no.
+    private func remove(_ card: TitleCard) async {
+        guard case .loaded(let cards) = items else { return }
+        withAnimation { items = .loaded(cards.filter { $0.id != card.id }) }
+        do {
+            try await services.titles.setOnList(card.ref, false)
+        } catch {
+            withAnimation { items = .loaded(cards) }
+        }
     }
 }

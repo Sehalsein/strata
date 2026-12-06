@@ -10,6 +10,8 @@ struct HomeView: View {
     @State private var catalog: Loadable<[Shelf]> = .loading
     /// Continue Watching, Up Next and My List: asked for on every visit, never kept.
     @State private var mine: [Shelf] = []
+    /// Set when the profile's rails couldn't be refreshed; the last good ones stay up.
+    @State private var mineFailed = false
     @State private var upcoming: [CalendarEpisode] = []
 
     /// The hero, then the account's rails, then the catalog's.
@@ -38,6 +40,9 @@ struct HomeView: View {
                         #if os(tvOS)
                         Color.clear.frame(height: 120) // clear the sidebar button when there's no hero
                         #endif
+                    }
+                    if mineFailed {
+                        RailsRefreshFailedRow { Task { await loadMine() } }
                     }
                     if list.isEmpty {
                         MessageView(systemImage: "film.stack", title: String(localized: "Nothing here yet", bundle: .module),
@@ -122,10 +127,39 @@ struct HomeView: View {
     }
 
     private func loadMine() async {
-        guard let list = await services.load({ try await $0.homeProfile() }).value else { return }
-        mine = list
-        // The Apple TV's Top Shelf shows the same Continue Watching and Up Next.
-        services.updateTopShelf(list)
+        let result = await services.load({ try await $0.homeProfile() })
+        switch result {
+        case .loaded(let list):
+            mineFailed = false
+            mine = list
+            // The Apple TV's Top Shelf shows the same Continue Watching and Up Next.
+            services.updateTopShelf(list)
+        case .failed:
+            mineFailed = true
+        case .loading:
+            break
+        }
+    }
+}
+
+/// A small, non-blocking note over the rails when the profile's rails couldn't refresh.
+private struct RailsRefreshFailedRow: View {
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: Metrics.space3) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.warning)
+            Text("Couldn't refresh your rails", bundle: .module)
+                .font(.subheadline).foregroundStyle(Theme.ink2)
+            Spacer(minLength: Metrics.space2)
+            Button(action: retry) { Text("Try Again", bundle: .module) }
+                .buttonStyle(.strataGlass)
+        }
+        .padding(.horizontal, Metrics.space4)
+        .padding(.vertical, Metrics.space3)
+        .background(Theme.surface1, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, Metrics.gutter)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -152,32 +186,52 @@ struct ShelfRail: View {
     let shelf: Shelf
 
     var body: some View {
+        #if os(tvOS)
+        VStack(alignment: .leading, spacing: 0) {
+            rail
+            if shelf.kind == .continue && !shelf.items.isEmpty {
+                Text("Press and hold for options", bundle: .module)
+                    .font(.stFootnote).foregroundStyle(Theme.ink3)
+                    .padding(.horizontal, Metrics.gutter)
+                    .padding(.top, -Metrics.space4)
+            }
+        }
+        #else
+        rail
+        #endif
+    }
+
+    private var rail: some View {
         Rail(shelf.title, link: seeAll) {
             // A server that sends `seeAll` has cut the rail to the household's length already.
             ForEach(shelf.kind == .continue || shelf.seeAll != nil ? shelf.items : Array(shelf.items.prefix(Metrics.railLimit))) { card in
                 if shelf.kind == .continue {
                     ContinueCard(id: card.id,
-                                 overline: card.episode?.code ?? card.yearText,
+                                 overline: card.episode != nil ? card.title : card.yearText,
                                  title: card.episode?.name ?? card.title,
-                                 subtitle: card.episode != nil ? card.title : card.remainingText,
+                                 subtitle: continueSubtitle(card),
                                  imageURL: card.episode?.stillUrl ?? card.backdropUrl,
                                  artworkTitle: card.title,
                                  progress: card.progressFraction,
                                  width: Metrics.landscapeWidth) {
                         if let request = card.watchRequest() { services.play(request) }
                     }
-                    .contextMenu {
-                        // A Button, not a NavigationLink: menu items sit outside the stack.
-                        Button { pushRoute(card.route) } label: { Label(card.type == .show ? "Go to Show" : "Go to Movie", systemImage: "info.circle") }
-                        Button { if let r = card.watchRequest(restart: true) { services.play(r) } } label: { Label(String(localized: "Play from Beginning", bundle: .module), systemImage: "arrow.counterclockwise") }
-                        if let target = card.watchRequest()?.target {
-                            Button { setWatched(target, true) } label: { Label(String(localized: "Mark as Watched", bundle: .module), systemImage: "checkmark.circle") }
+                    #if os(iOS)
+                    // Visible on touch, not only behind a long press.
+                    .overlay(alignment: .topTrailing) {
+                        Menu { actions(for: card) } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Theme.onArtwork)
+                                .frame(width: 30, height: 30)
+                                .background(.black.opacity(0.45), in: .circle)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
-                        // Off the rail until it's watched again; progress is kept.
-                        Button(role: .destructive) { hide(card) } label: {
-                            Label(String(localized: "Remove from Continue Watching", bundle: .module), systemImage: "minus.circle")
-                        }
+                        .accessibilityLabel(Text("More Options", bundle: .module))
                     }
+                    #endif
+                    .contextMenu { actions(for: card) }
                 } else {
                     NavigationLink(value: card.route) {
                         PosterCardLabel(card: card)
@@ -196,6 +250,25 @@ struct ShelfRail: View {
         if let more = shelf.more { return .animeList(more, shelf.title) }
         if let path = shelf.seeAll { return .rowList(path, shelf.title) }
         return shelf.items.count > Metrics.railLimit ? .shelf(shelf) : nil
+    }
+
+    /// "S1 E2 · 26m left" for an episode; the time left for a movie.
+    private func continueSubtitle(_ card: TitleCard) -> String? {
+        guard let episode = card.episode else { return card.remainingText }
+        return [episode.code, card.remainingText].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    @ViewBuilder private func actions(for card: TitleCard) -> some View {
+        // A Button, not a NavigationLink: menu items sit outside the stack.
+        Button { pushRoute(card.route) } label: { Label(card.type == .show ? "Go to Show" : "Go to Movie", systemImage: "info.circle") }
+        Button { if let r = card.watchRequest(restart: true) { services.play(r) } } label: { Label(String(localized: "Play from Beginning", bundle: .module), systemImage: "arrow.counterclockwise") }
+        if let target = card.watchRequest()?.target {
+            Button { setWatched(target, true) } label: { Label(String(localized: "Mark as Watched", bundle: .module), systemImage: "checkmark.circle") }
+        }
+        // Off the rail until it's watched again; progress is kept.
+        Button(role: .destructive) { hide(card) } label: {
+            Label(String(localized: "Remove from Continue Watching", bundle: .module), systemImage: "minus.circle")
+        }
     }
 
     private func hide(_ card: TitleCard) {
@@ -301,8 +374,7 @@ private struct ComingUpCard: View {
 
 /// The Home hero: a carousel of featured titles (recently added, trending movies,
 /// shows and anime) that moves on by itself. iPhone and iPad swipe between them, and
-/// tapping the art opens the title; on tvOS, the "›" button after the hero's buttons
-/// moves to the next one.
+/// tapping the art opens the title; on tvOS it moves on by itself.
 struct HeroCarousel: View {
     @Environment(AppServices.self) private var services
     @Environment(\.pushRoute) private var pushRoute
@@ -336,7 +408,7 @@ struct HeroCarousel: View {
     #endif
     #if os(tvOS)
     @FocusState private var focus: HeroButton?
-    enum HeroButton: Hashable { case play, add, info, next }
+    enum HeroButton: Hashable { case play, add, info }
     /// The button you chose, which focus goes back to as titles change (Play, when the
     /// next title has one, even if the last one didn't).
     @State private var chosen: HeroButton?
@@ -545,10 +617,9 @@ struct HeroCarousel: View {
     }
 
     private func hero(_ card: TitleCard) -> some View {
-        // Just the name on iPhone: the carousel is for picking, the title page has the
-        // details. Apple TV and iPad have room for a line of facts and the synopsis.
+        // iPhone gets one line of facts; Apple TV and iPad also have room for the synopsis.
         HeroBillboard(id: card.id, backdropURL: card.backdropUrl, fallbackURL: card.posterUrl, eyebrow: card.eyebrow, title: card.title, logoURL: card.logoUrl,
-                      meta: roomy ? meta(card) : [], badges: roomy ? card.badge.map { [$0] } ?? [] : [],
+                      meta: meta(card), badges: roomy ? card.badge.map { [$0] } ?? [] : [],
                       overview: roomy ? card.overview : nil, paged: true, featured: true) {
             // Play when the server can play it now; otherwise the wide button opens it.
             if let choice = playChoice(card) {
@@ -600,20 +671,6 @@ struct HeroCarousel: View {
             .tint(Theme.ink)
             .accessibilityLabel(Text("More Info", bundle: .module))
             .focused($focus, equals: .info)
-            // The next featured title; focus stays here, so it can be pressed again.
-            if cards.count > 1 {
-                Button { step(1) } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.stHeadline)
-                        .frame(width: 30, height: 30)
-                }
-                .buttonStyle(.strataGlass)
-                .buttonBorderShape(.circle)
-                .controlSize(heroControlSize)
-                .tint(Theme.ink)
-                .accessibilityLabel(Text("Next", bundle: .module))
-                .focused($focus, equals: .next)
-            }
             #endif
         }
     }

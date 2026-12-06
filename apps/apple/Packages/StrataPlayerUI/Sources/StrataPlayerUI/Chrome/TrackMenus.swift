@@ -28,6 +28,29 @@ public struct PlayerIconButton: View {
     }
 }
 
+/// A glass button with an icon and a word, for the controls that need saying.
+public struct PlayerTextButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    public init(_ title: String, systemImage: String, action: @escaping () -> Void) {
+        self.title = title
+        self.systemImage = systemImage
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.stCallout.weight(.semibold))
+                .padding(.horizontal, Metrics.space1)
+                .frame(minHeight: 30)
+        }
+        .buttonStyle(.strataGlass)
+    }
+}
+
 struct PlayerIcon: View {
     let systemImage: String
     let size: PlayerIconButton.Size
@@ -82,6 +105,17 @@ public struct AudioMenu: View {
 /// from the file on the device).
 public struct SubtitleMenu: View {
     @Bindable var engine: PlayerEngine
+    @AppStorage(CaptionStyle.sizeScaleKey) private var sizeScale = 1.0
+
+    private var delayText: String {
+        let d = engine.subtitleDelay
+        if d == 0 { return String(localized: "None", bundle: .module) }
+        return (d > 0 ? "+" : "−") + abs(d).formatted(.number.precision(.fractionLength(0...2))) + " s"
+    }
+
+    private func nudge(_ by: TimeInterval) {
+        engine.subtitleDelay = min(5, max(-5, engine.subtitleDelay + by))
+    }
     public init(engine: PlayerEngine) { self.engine = engine }
 
     public var body: some View {
@@ -100,7 +134,25 @@ public struct SubtitleMenu: View {
             }
             .pickerStyle(.inline)
             if engine.subtitleTracks.contains(where: { !$0.isShowable }) {
-                Text("Some subtitle tracks are images and can't be shown yet.", bundle: .module)
+                Text("Some picture subtitle tracks only show when the file plays directly on this device.", bundle: .module)
+            }
+            Picker(String(localized: "Subtitle Size", bundle: .module), selection: $sizeScale) {
+                Text("Small", bundle: .module).tag(0.8)
+                Text("Default", bundle: .module).tag(1.0)
+                Text("Large", bundle: .module).tag(1.25)
+                Text("Extra Large", bundle: .module).tag(1.5)
+            }
+            .pickerStyle(.menu)
+            Menu {
+                Button { nudge(-0.25) } label: { Label(String(localized: "Earlier (−0.25 s)", bundle: .module), systemImage: "minus") }
+                    .disabled(engine.subtitleDelay <= -5)
+                Button { nudge(0.25) } label: { Label(String(localized: "Later (+0.25 s)", bundle: .module), systemImage: "plus") }
+                    .disabled(engine.subtitleDelay >= 5)
+                if engine.subtitleDelay != 0 {
+                    Button(String(localized: "Reset", bundle: .module)) { engine.subtitleDelay = 0 }
+                }
+            } label: {
+                Text("Subtitle Delay: \(delayText)", bundle: .module)
             }
         } label: {
             PlayerIcon(systemImage: engine.captionsEnabled ? "captions.bubble.fill" : "captions.bubble", size: .regular)

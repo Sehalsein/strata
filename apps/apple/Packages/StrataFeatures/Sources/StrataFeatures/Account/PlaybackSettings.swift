@@ -5,23 +5,52 @@ import StrataDesign
 /// Settings for playing on this device, as Form sections to place in Settings: the
 /// quality on cellular data, and downloads with the space they take (iPhone and iPad).
 struct PlaybackSettingsSection: View {
+    @AppStorage(PlaybackPreferences.autoplayNextKey) private var autoplayNext = true
+    @AppStorage(PlaybackPreferences.autoSkipIntroKey) private var autoSkipIntro = false
+    @AppStorage(PlaybackPreferences.preferredAudioLanguageKey) private var audioLanguage = ""
+    @AppStorage(PlaybackPreferences.preferredSubtitleLanguageKey) private var subtitleLanguage = ""
     #if os(iOS)
     @State private var cellular = CellularQuality.current
     @State private var confirmDeleteAll = false
+    @Environment(\.openURL) private var openURL
     #endif
 
     var body: some View {
-        #if os(iOS)
         Section {
+            Toggle(String(localized: "Autoplay Next Episode", bundle: .module), isOn: $autoplayNext)
+            Toggle(String(localized: "Skip Intro Automatically", bundle: .module), isOn: $autoSkipIntro)
+            Picker(String(localized: "Audio Language", bundle: .module), selection: $audioLanguage) {
+                Text("Server Default", bundle: .module).tag("")
+                ForEach(PlaybackPreferences.languages, id: \.self) { Text(PlaybackPreferences.name(of: $0)).tag($0) }
+            }
+            Picker(String(localized: "Subtitle Language", bundle: .module), selection: $subtitleLanguage) {
+                Text("Off", bundle: .module).tag("")
+                ForEach(PlaybackPreferences.languages, id: \.self) { Text(PlaybackPreferences.name(of: $0)).tag($0) }
+            }
+            #if os(iOS)
             Picker(String(localized: "Cellular Quality", bundle: .module), selection: $cellular) {
                 ForEach(CellularQuality.allCases) { Text($0.label).tag($0) }
             }
             .onChange(of: cellular) { _, value in CellularQuality.current = value }
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            } label: {
+                LabeledContent(String(localized: "Subtitle Appearance", bundle: .module)) {
+                    Image(systemName: "arrow.up.forward.app").foregroundStyle(Theme.ink3)
+                }
+            }
+            .tint(Theme.ink)
+            #endif
         } header: {
             Text("Playback", bundle: .module)
         } footer: {
-            Text("When Strata chooses the source on cellular data, it picks one no sharper than this. 4K can use 20 GB or more an hour. A source you choose yourself always plays as it is.", bundle: .module)
+            #if os(iOS)
+            Text("Languages are used when a title has them. Subtitle Appearance (size and style) is under Accessibility in the Settings app. When Strata chooses the source on cellular data, it picks one no sharper than the Cellular Quality. A source you choose yourself always plays as it is.", bundle: .module)
+            #else
+            Text("Languages are used when a title has them. Subtitle size and style are under Accessibility in Settings on this Apple TV.", bundle: .module)
+            #endif
         }
+        #if os(iOS)
         downloads
         #endif
     }

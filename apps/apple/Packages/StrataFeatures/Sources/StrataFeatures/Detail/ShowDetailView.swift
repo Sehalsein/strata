@@ -23,6 +23,12 @@ struct ShowDetailView: View {
     @State private var notice: String?
     /// The episode whose source is being looked up (a few seconds when it isn't in the library).
     @State private var resolving: String?
+    /// Watch progress of the episodes loaded so far (by episode id), so the Play button can show
+    /// how far into the Up Next episode you are even after you browse another season.
+    @State private var episodeProgress: [String: WatchProgress] = [:]
+    #if os(iOS)
+    @State private var queueingSeason = false
+    #endif
     #if os(tvOS)
     @FocusState private var heroFocus: HeroFocus?
     enum HeroFocus: Hashable { case play, list }
@@ -77,27 +83,38 @@ struct ShowDetailView: View {
                           ratings: show.ratings.badges,
                           overview: show.overview, featured: Metrics.isTV,
                           credits: [HeroCredit(String(localized: "Starring", bundle: .module), show.cast.prefix(3).map(\.name))].filter { !$0.names.isEmpty }) {
-                // Plays when it's in the library or the server lists a source for it.
-                if let choice = (playOptions ?? TitleActions.libraryPlay(show)).choice {
-                    PlayButton(choice.label, size: Metrics.heroControlSize) { services.play(choice, title: show.title, artworkURL: show.backdropUrl, logoURL: show.logoUrl) }
+                HeroActions {
+                    // Plays when it's in the library or the server lists a source for it.
+                    if let choice = (playOptions ?? TitleActions.libraryPlay(show)).choice {
+                        // Resuming the Up Next episode: its progress rides in the button, like a movie's.
+                        let resume = resumeProgress(show)
+                        PlayButton(choice.label, maxWidth: Metrics.isPadOrTV ? nil : .infinity, size: Metrics.heroControlSize,
+                                   progress: resume?.fraction, progressLabel: resume.flatMap { Formatting.remaining(ms: $0.remainingMs) }) {
+                            services.play(choice, title: show.title, artworkURL: show.backdropUrl, logoURL: show.logoUrl)
+                        }
+                        #if os(tvOS)
+                        .focused($heroFocus, equals: .play)
+                        #endif
+                    }
+                } rest: {
+                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
+                        Task { await toggleWatchlist(show) }
+                    }
+                    .sensoryFeedback(.selection, trigger: listTaps)
                     #if os(tvOS)
-                    .focused($heroFocus, equals: .play)
+                    .focused($heroFocus, equals: .list)
+                    #endif
+                    RateButton(ref: show.ref, rating: show.myRating)
+                    if let remind = show.remind { RemindButton(ref: show.ref, reminder: remind) }
+                    // Only when the server has sources to show.
+                    if let sources = playOptions?.sources, !sources.isEmpty {
+                        GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) { showUpNextSources = true }
+                    }
+                    if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
+                    #if os(iOS)
+                    ShareTitleButton(ref: show.ref, title: show.title)
                     #endif
                 }
-                GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
-                    Task { await toggleWatchlist(show) }
-                }
-                .sensoryFeedback(.selection, trigger: listTaps)
-                #if os(tvOS)
-                .focused($heroFocus, equals: .list)
-                #endif
-                RateButton(ref: show.ref, rating: show.myRating)
-                if let remind = show.remind { RemindButton(ref: show.ref, reminder: remind) }
-                // Only when the server has sources to show.
-                if let sources = playOptions?.sources, !sources.isEmpty {
-                    GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) { showUpNextSources = true }
-                }
-                if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
             }
             #if os(tvOS)
             // Part of the hero, so it scrolls away with it instead of floating over the page.
@@ -180,6 +197,19 @@ struct ShowDetailView: View {
                 if let summary = show.orderedSeasons.first(where: { $0.season == currentSeason(show) }), summary.availableEpisodes > 0 {
                     Text("\(summary.availableEpisodes) of \(summary.episodeCount) in library", bundle: .module).font(.stFootnote).foregroundStyle(Theme.ink3)
                 }
+                #if os(iOS)
+                if season.value?.episodes.contains(where: { $0.isAvailable && !$0.isUpcoming }) == true {
+                    Menu {
+                        Button { Task { await downloadSeason(show) } } label: {
+                            Label(String(localized: "Download Season", bundle: .module), systemImage: "arrow.down.circle")
+                        }
+                        .disabled(queueingSeason)
+                    } label: {
+                        Image(systemName: "ellipsis.circle").font(.stHeadline).foregroundStyle(Theme.ink2).frame(width: 36, height: 36).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(Text("Season options", bundle: .module))
+                }
+                #endif
             }
             .padding(.horizontal, Metrics.gutter)
 
@@ -188,82 +218,273 @@ struct ShowDetailView: View {
                 SkeletonEpisodeRows()
             case .failed(let message):
                 Text(message).font(.stCallout).foregroundStyle(Theme.danger).padding(.horizontal, Metrics.gutter)
-            case .loaded(let detail):
-                LazyVStack(spacing: Self.episodeGap) {
-                    ForEach(detail.episodes) { episode in
-                        Button {
-                            Task { await playEpisode(show, episode) }
-                        } label: {
-                            EpisodeRow(id: "\(show.ref)-\(episode.id)",
-                                       number: episode.episode,
-                                       title: episode.name,
-                                       overview: episode.overview,
-                                       foot: foot(episode),
-                                       imdbRating: episode.imdbRating,
-                                       stillURL: episode.stillUrl,
-                                       progress: episode.progressFraction,
-                                       isCurrent: show.upNext.map { $0.season == episode.season && $0.episode == episode.episode } ?? false) {
-                                #if os(iOS)
-                                if let item = DownloadStore.shared.item(signInID: services.store.activeID, target: episode.target(show: show.ref)) {
-                                    DownloadStateLabel(item: item).font(.stHeadline).foregroundStyle(Theme.ink3)
-                                }
-                                #endif
-                                // Playable is the default, so only exceptions get an icon.
-                                if resolving == episode.id {
-                                    ProgressView().accessibilityLabel(Text("Finding a source", bundle: .module))
-                                } else if let state = rowState(episode) {
-                                    Image(systemName: state.systemImage)
-                                        .font(.stHeadline)
-                                        .foregroundStyle(Theme.ink3)
-                                        .accessibilityLabel(state.title)
-                                }
-                            }
-                        }
-                        #if os(tvOS)
-                        // A native TV card per episode, which lifts on focus.
-                        .buttonStyle(.card)
-                        #else
-                        .buttonStyle(FocusLiftStyle())
-                        #endif
-                        // Upcoming rows stay enabled: on the TV a disabled row can't take focus,
-                        // so the season's later episodes and their menu would be out of reach.
-                        .contextMenu {
-                            Button { Task { await setWatched(show, episode, !episode.isWatched) } } label: {
-                                Label(episode.isWatched ? String(localized: "Mark as Unwatched", bundle: .module) : String(localized: "Mark as Watched", bundle: .module), systemImage: episode.isWatched ? "eye.slash" : "eye")
-                            }
-                            if episode.isAvailable {
-                                Button { play(show, season: episode.season, episode: episode.episode, name: episode.name, still: episode.stillUrl, startMs: 0) } label: {
-                                    Label(String(localized: "Play from Beginning", bundle: .module), systemImage: "arrow.counterclockwise")
-                                }
-                            }
-                            if !episode.isUpcoming {
-                                Button { sourcesFor = episode } label: { Label(String(localized: "Choose Source", bundle: .module), systemImage: "rectangle.stack") }
-                            }
-                            #if os(iOS)
-                            if !episode.isUpcoming {
-                                if let item = DownloadStore.shared.item(signInID: services.store.activeID, target: episode.target(show: show.ref)) {
-                                    DownloadActions(item: item)
-                                } else {
-                                    Button { downloadFor = episode } label: { Label(String(localized: "Download Episode", bundle: .module), systemImage: "arrow.down.circle") }
-                                }
-                            }
-                            #endif
-                        }
-                        #if !os(tvOS)
-                        if episode.id != detail.episodes.last?.id { Divider().overlay(Theme.hairline).padding(.leading, Metrics.space4) }
-                        #endif
-                    }
-                }
-                #if !os(tvOS)
-                .background(Theme.surface1, in: RoundedRectangle(cornerRadius: Metrics.radiusMD, style: .continuous))
-                #endif
-                .padding(.horizontal, Metrics.gutter)
+            case .loaded(let seasonDetail):
+                episodeList(show, seasonDetail)
             }
         }
     }
 
+    @ViewBuilder private func episodeList(_ show: ShowDetail, _ seasonDetail: SeasonDetail) -> some View {
+        #if os(tvOS)
+        // A horizontal rail of 16:9 cards, so a long season isn't a long page to scroll.
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: Metrics.cardGap) {
+                ForEach(seasonDetail.episodes) { episode in tvEpisodeCard(show, episode) }
+            }
+            .padding(.horizontal, Metrics.gutter)
+            .padding(.vertical, Metrics.space8) // room for the focus lift
+        }
+        .scrollClipDisabled()
+        .focusSection()
+        #else
+        if Metrics.isPad {
+            // A horizontal shelf of 16:9 cards, like the TV app's, so a long season isn't a long page.
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: Metrics.space4) {
+                    ForEach(seasonDetail.episodes) { episode in padEpisodeCard(show, episode) }
+                }
+                .padding(.horizontal, Metrics.gutter)
+            }
+            .scrollClipDisabled()
+        } else {
+            LazyVStack(spacing: 0) {
+                ForEach(seasonDetail.episodes) { episode in
+                    episodeRow(show, episode)
+                    if episode.id != seasonDetail.episodes.last?.id { Divider().overlay(Theme.hairline).padding(.leading, Metrics.space4) }
+                }
+            }
+            .background(Theme.surface1, in: RoundedRectangle(cornerRadius: Metrics.radiusMD, style: .continuous))
+            .padding(.horizontal, Metrics.gutter)
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    /// An iPad episode card: the still with progress, its download and "..." buttons on the picture, number and title below.
+    private func padEpisodeCard(_ show: ShowDetail, _ episode: EpisodeItem) -> some View {
+        VStack(alignment: .leading, spacing: Metrics.space2) {
+            Button {
+                Task { await playEpisode(show, episode) }
+            } label: {
+                ArtworkImage(url: episode.stillUrl, aspectRatio: 16 / 9, seed: "\(show.ref)-\(episode.id)", cornerRadius: Metrics.radiusMD)
+                    .overlay(alignment: .bottom) {
+                        if let progress = episode.progressFraction { ProgressBar(progress, track: .white.opacity(0.25)).padding(10) }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if resolving == episode.id {
+                            ProgressView().padding(8).background(.black.opacity(0.55), in: Circle()).padding(8)
+                        } else if episode.isWatched {
+                            Image(systemName: "checkmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 26, height: 26)
+                                .background(.black.opacity(0.55), in: Circle())
+                                .padding(8)
+                                .accessibilityLabel(Text("Watched", bundle: .module))
+                        }
+                    }
+            }
+            .buttonStyle(FocusLiftStyle())
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 2) {
+                    episodeDownloadButton(show, episode)
+                    Menu {
+                        episodeMenu(show, episode)
+                    } label: {
+                        Image(systemName: "ellipsis").font(.stHeadline).foregroundStyle(.white).frame(width: 40, height: 40).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(Text("More", bundle: .module))
+                }
+                .environment(\.colorScheme, .dark)
+                .background(.black.opacity(0.5), in: Capsule())
+                .padding(6)
+            }
+            .contextMenu { episodeMenu(show, episode) }
+            VStack(alignment: .leading, spacing: 3) {
+                if isUpNext(show, episode) { Text("Up Next", bundle: .module).eyebrowStyle(Theme.accentText) }
+                Text(verbatim: "\(episode.episode). \(episode.name)").font(.stCallout.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(2)
+                Text(foot(episode)).font(.stFootnote).foregroundStyle(Theme.ink3).lineLimit(1)
+                if !episode.overview.isEmpty {
+                    Text(episode.overview).font(.stFootnote).foregroundStyle(Theme.ink2).lineLimit(3)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .frame(width: 340)
+    }
+    #endif
+
+    #if !os(tvOS)
+    /// An episode: tap to play, a download button and a "..." menu beside it (the long-press menu's actions, in view).
+    @ViewBuilder private func episodeRow(_ show: ShowDetail, _ episode: EpisodeItem) -> some View {
+        #if os(iOS)
+        SwipeToMark(isWatched: episode.isWatched, enabled: !episode.isUpcoming) {
+            Task { await setWatched(show, episode, !episode.isWatched) }
+        } content: {
+            episodeRowContent(show, episode)
+        }
+        #else
+        episodeRowContent(show, episode)
+        #endif
+    }
+
+    @ViewBuilder private func episodeRowContent(_ show: ShowDetail, _ episode: EpisodeItem) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                Task { await playEpisode(show, episode) }
+            } label: {
+                EpisodeRow(id: "\(show.ref)-\(episode.id)",
+                           number: episode.episode,
+                           title: episode.name,
+                           overview: episode.overview,
+                           foot: foot(episode),
+                           imdbRating: episode.imdbRating,
+                           stillURL: episode.stillUrl,
+                           progress: episode.progressFraction,
+                           isCurrent: isUpNext(show, episode)) {
+                    // Playable is the default, so only exceptions get an icon.
+                    if resolving == episode.id {
+                        ProgressView().accessibilityLabel(Text("Finding a source", bundle: .module))
+                    } else if let state = rowState(episode), showsStateGlyph(state) {
+                        Image(systemName: state.systemImage)
+                            .font(.stHeadline)
+                            .foregroundStyle(Theme.ink3)
+                            .frame(width: 40, height: 40)
+                            .accessibilityLabel(state.title)
+                    }
+                }
+            }
+            .buttonStyle(FocusLiftStyle())
+            // Upcoming rows stay enabled so their menu is in reach.
+            .contextMenu { episodeMenu(show, episode) }
+            #if os(iOS)
+            VStack(spacing: 0) {
+                // Same column, same x, for every icon: watched check, download, "...".
+                Group {
+                    if episode.isWatched {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.stHeadline)
+                            .foregroundStyle(Theme.ink3)
+                            .accessibilityLabel(Text("Watched", bundle: .module))
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 40, height: 40)
+                episodeDownloadButton(show, episode)
+                Menu {
+                    episodeMenu(show, episode)
+                } label: {
+                    Image(systemName: "ellipsis").font(.stHeadline).foregroundStyle(Theme.ink2).frame(width: 40, height: 40).contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text("More", bundle: .module))
+            }
+            .padding(.trailing, Metrics.space2)
+            #endif
+        }
+    }
+    #endif
+
+    private func isUpNext(_ show: ShowDetail, _ episode: EpisodeItem) -> Bool {
+        show.upNext.map { $0.season == episode.season && $0.episode == episode.episode } ?? false
+    }
+
+    /// What the long-press menu and the "..." menu offer.
+    @ViewBuilder private func episodeMenu(_ show: ShowDetail, _ episode: EpisodeItem) -> some View {
+        Button { Task { await setWatched(show, episode, !episode.isWatched) } } label: {
+            Label(episode.isWatched ? String(localized: "Mark as Unwatched", bundle: .module) : String(localized: "Mark as Watched", bundle: .module), systemImage: episode.isWatched ? "eye.slash" : "eye")
+        }
+        if episode.isAvailable {
+            Button { play(show, season: episode.season, episode: episode.episode, name: episode.name, still: episode.stillUrl, startMs: 0) } label: {
+                Label(String(localized: "Play from Beginning", bundle: .module), systemImage: "arrow.counterclockwise")
+            }
+        }
+        if !episode.isUpcoming {
+            Button { sourcesFor = episode } label: { Label(String(localized: "Choose Source", bundle: .module), systemImage: "rectangle.stack") }
+        }
+        #if os(iOS)
+        if !episode.isUpcoming {
+            if let item = DownloadStore.shared.item(signInID: services.store.activeID, target: episode.target(show: show.ref)) {
+                DownloadActions(item: item)
+            } else {
+                Button { downloadFor = episode } label: { Label(String(localized: "Download Episode", bundle: .module), systemImage: "arrow.down.circle") }
+            }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    /// Download, its progress, or a check once it's on the device; a menu when there's something to do with it.
+    @ViewBuilder private func episodeDownloadButton(_ show: ShowDetail, _ episode: EpisodeItem) -> some View {
+        if episode.isUpcoming {
+            Color.clear.frame(width: 40, height: 40)
+        } else if let item = DownloadStore.shared.item(signInID: services.store.activeID, target: episode.target(show: show.ref)) {
+            Menu {
+                DownloadActions(item: item)
+            } label: {
+                DownloadStateLabel(item: item).font(.stHeadline).foregroundStyle(Theme.ink2).frame(width: 40, height: 40).contentShape(Rectangle())
+            }
+        } else {
+            Button { downloadFor = episode } label: {
+                Image(systemName: "arrow.down.circle").font(.stHeadline).foregroundStyle(Theme.ink2).frame(width: 40, height: 40).contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text("Download Episode", bundle: .module))
+        }
+    }
+    #endif
+
+    #if os(tvOS)
+    private func tvEpisodeCard(_ show: ShowDetail, _ episode: EpisodeItem) -> some View {
+        Button {
+            Task { await playEpisode(show, episode) }
+        } label: {
+            VStack(alignment: .leading, spacing: Metrics.space3) {
+                ArtworkImage(url: episode.stillUrl, aspectRatio: 16 / 9, seed: "\(show.ref)-\(episode.id)", cornerRadius: Metrics.radiusSM)
+                    .hoverEffectDisabled()
+                    .overlay(alignment: .bottom) {
+                        if let progress = episode.progressFraction { ProgressBar(progress, track: .white.opacity(0.25)).padding(10) }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if resolving == episode.id {
+                            ProgressView().padding(10)
+                        } else if let state = rowState(episode) {
+                            Image(systemName: state.systemImage)
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .background(.black.opacity(0.55), in: Circle())
+                                .padding(10)
+                                .accessibilityLabel(state.title)
+                        }
+                    }
+                VStack(alignment: .leading, spacing: 6) {
+                    if isUpNext(show, episode) { Text("Up Next", bundle: .module).eyebrowStyle(Theme.accentText) }
+                    Text(verbatim: "\(episode.episode). \(episode.name)").font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(2)
+                    Text(foot(episode)).font(.system(size: 22)).foregroundStyle(Theme.ink3).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
+            }
+            .frame(width: 400)
+            .padding(Metrics.space4)
+        }
+        // A native TV card per episode, which lifts on focus.
+        .buttonStyle(.card)
+        // Upcoming episodes stay enabled: a disabled card can't take focus, so the rest of the season would be out of reach.
+        .contextMenu { episodeMenu(show, episode) }
+    }
+    #endif
+
     /// Separate cards on the TV; one panel with dividers elsewhere.
     private static var episodeGap: CGFloat { Metrics.isTV ? Metrics.space5 : 0 }
+
+    /// On iOS the buttons sit in their own column, so the watched check moves there too.
+    private func showsStateGlyph(_ state: Availability) -> Bool {
+        #if os(iOS)
+        return false
+        #else
+        return true
+        #endif
+    }
 
     private func rowState(_ e: EpisodeItem) -> Availability? {
         if e.isWatched { return .watched }
@@ -279,6 +500,38 @@ struct ShowDetailView: View {
         if e.isUpcoming { parts.append(String(localized: "Coming soon", bundle: .module)) }
         return parts.joined(separator: " · ")
     }
+
+    /// How far into the Up Next episode you are, when it's a resume and its season has loaded.
+    private func resumeProgress(_ show: ShowDetail) -> WatchProgress? {
+        guard let next = show.upNext, next.isResume else { return nil }
+        return episodeProgress["s\(next.season)e\(next.episode)"].flatMap { $0.isResumable ? $0 : nil }
+    }
+
+    #if os(iOS)
+    /// Queues the season's episodes that are in the library and not yet downloaded, each with
+    /// the server's default source (and the device's network settings); stops at the first problem.
+    private func downloadSeason(_ show: ShowDetail) async {
+        guard !queueingSeason, let episodes = season.value?.episodes else { return }
+        queueingSeason = true
+        defer { queueingSeason = false }
+        let todo = episodes.filter {
+            $0.isAvailable && !$0.isUpcoming
+                && DownloadStore.shared.item(signInID: services.store.activeID, target: $0.target(show: show.ref)) == nil
+        }
+        guard !todo.isEmpty else {
+            notice = String(localized: "This season's episodes are already downloaded or downloading.", bundle: .module)
+            return
+        }
+        var queued = 0
+        for episode in todo {
+            let problem = await services.download(episode.target(show: show.ref), candidateId: nil, title: show.title,
+                                                  subtitle: "\(episode.code) · \(episode.name)", artworkURL: episode.stillUrl ?? show.backdropUrl)
+            if let problem { notice = problem; return }
+            queued += 1
+        }
+        notice = String(localized: "Downloading \(queued) episodes. Follow them in Downloads.", bundle: .module)
+    }
+    #endif
 
     private func code(_ s: Int, _ e: Int) -> String { String(localized: "S\(s) · E\(e)", bundle: .module) }
     private func seasonCount(_ show: ShowDetail) -> String? {
@@ -330,7 +583,12 @@ struct ShowDetailView: View {
     private func loadSeason(quietly: Bool = false, force: Bool = false) async {
         guard let n = selectedSeason else { return }
         if !quietly { season = .loading }
-        await services.loadCached(force: force, { try await $0.season(show: ref, n, $1) }) { season = $0 }
+        await services.loadCached(force: force, { try await $0.season(show: ref, n, $1) }) { result in
+            season = result
+            for episode in result.value?.episodes ?? [] {
+                if let progress = episode.progress { episodeProgress[episode.id] = progress } else { episodeProgress[episode.id] = nil }
+            }
+        }
     }
 
     /// The page reloads (with Up Next) on the change that follows.
@@ -345,3 +603,58 @@ struct ShowDetailView: View {
         do { try await services.titles.setOnList(show.ref, on) } catch { inWatchlist = !on }
     }
 }
+
+
+#if os(iOS)
+/// Swipe a row left to mark it watched (or unwatched), like Mail's swipe actions: the row
+/// follows the finger, an eye shows behind it, and past the threshold it commits on release.
+private struct SwipeToMark<Content: View>: View {
+    let isWatched: Bool
+    let enabled: Bool
+    let action: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var offset: CGFloat = 0
+    @State private var armed = false
+    private let threshold: CGFloat = 90
+
+    var body: some View {
+        content()
+            .offset(x: offset)
+            .background(alignment: .trailing) {
+                if offset < -4 {
+                    ZStack(alignment: .trailing) {
+                        RoundedRectangle(cornerRadius: Metrics.radiusMD, style: .continuous)
+                            .fill(armed ? Theme.ink : Theme.surface2)
+                        Label(isWatched ? String(localized: "Unwatched", bundle: .module) : String(localized: "Watched", bundle: .module),
+                              systemImage: isWatched ? "eye.slash" : "eye")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(armed ? Theme.bg : Theme.ink)
+                            .padding(.trailing, Metrics.space5)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24)
+                    .onChanged { value in
+                        guard enabled, abs(value.translation.width) > abs(value.translation.height) * 1.5 else { return }
+                        offset = min(0, max(value.translation.width, -160))
+                        let nowArmed = offset <= -threshold
+                        if nowArmed != armed {
+                            armed = nowArmed
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                    }
+                    .onEnded { _ in
+                        let commit = armed
+                        withAnimation(.snappy(duration: 0.25)) { offset = 0; armed = false }
+                        if commit { action() }
+                    }
+            )
+            .accessibilityAction(named: Text(isWatched ? "Mark as Unwatched" : "Mark as Watched", bundle: .module)) {
+                if enabled { action() }
+            }
+    }
+}
+#endif
