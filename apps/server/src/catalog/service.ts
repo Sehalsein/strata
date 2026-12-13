@@ -1342,9 +1342,34 @@ export class CatalogService {
     return findCandidates(this.library, this.settings(), target);
   }
 
+  /**
+   * What's part-watched, newest first, minus episodes already passed: a partial S1E4 is
+   * stale once a later episode of the show was finished after it (Next Up has the show then).
+   */
+  private async livePartials(userId: string): Promise<ProgressRow[]> {
+    const [partial, completed] = await Promise.all([this.progress.inProgress(userId, 100), this.progress.recentlyCompletedEpisodes(userId, 500)]);
+    const furthest = new Map(completed.map((r) => [formatRef(targetRef(r)), r]));
+    return partial.filter((r) => {
+      if (r.mediaType !== "episode") return true;
+      const done = furthest.get(formatRef(targetRef(r)));
+      const later = done && (done.season > r.season || (done.season === r.season && done.episode > r.episode));
+      return !(later && done.updatedAt > r.updatedAt);
+    });
+  }
+
   private async continueWatching(userId: string): Promise<ContinueCard[]> {
     const hidden = await this.progress.hiddenFilter(userId);
-    const rows = (await this.progress.inProgress(userId)).filter((r) => !hidden(r));
+    // One card a title: a show with several episodes part-watched shows the latest one.
+    const seen = new Set<string>();
+    const rows = (await this.livePartials(userId))
+      .filter((r) => !hidden(r))
+      .filter((r) => {
+        const ref = formatRef(targetRef(r));
+        if (seen.has(ref)) return false;
+        seen.add(ref);
+        return true;
+      })
+      .slice(0, 20);
     const cards = await Promise.all(rows.map((row) => this.continueCard(row).catch(() => null)));
     return cards.filter((c): c is ContinueCard => c !== null);
   }
@@ -1418,7 +1443,7 @@ export class CatalogService {
   }
 
   private async nextUp(userId: string): Promise<ContinueCard[]> {
-    const inProgressShows = new Set((await this.progress.inProgress(userId, 100)).filter((r) => r.mediaType === "episode").map((r) => formatRef(targetRef(r))));
+    const inProgressShows = new Set((await this.livePartials(userId)).filter((r) => r.mediaType === "episode").map((r) => formatRef(targetRef(r))));
     const hidden = await this.progress.hiddenFilter(userId);
     const latest = (await this.progress.recentlyCompletedEpisodes(userId)).filter((r) => !inProgressShows.has(formatRef(targetRef(r))) && !hidden(r));
     const cards = await Promise.all(
