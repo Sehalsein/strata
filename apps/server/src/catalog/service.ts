@@ -1453,9 +1453,51 @@ export class CatalogService {
     return findCandidates(this.library, this.settings(), target);
   }
 
+  /**
+   * What's part-watched, newest first, minus episodes already passed: a partial S1E4 is
+   * stale once a later episode of the show was finished after it (Next Up has the show then).
+   */
+  private async livePartials(userId: string): Promise<ProgressRow[]> {
+    await this.anime?.ids.ready().catch(() => {});
+    const [partial, completed] = await Promise.all([this.progress.inProgress(userId, 100), this.progress.recentlyCompletedEpisodes(userId, 500)]);
+    // One finished row per entry: an AniList show's seasons each have their own.
+    const finished = new Map<string, ProgressRow[]>();
+    for (const r of completed) finished.set(this.showKey(r), [...(finished.get(this.showKey(r)) ?? []), r]);
+    return partial.filter((r) => {
+      if (r.mediaType !== "episode") return true;
+      const at = this.showPosition(r);
+      return !(finished.get(this.showKey(r)) ?? []).some((done) => {
+        const d = this.showPosition(done);
+        const later = d.season > at.season || (d.season === at.season && d.episode > at.episode);
+        return later && done.updatedAt > r.updatedAt;
+      });
+    });
+  }
+
+  /** The show a row belongs to: an AniList season's row is its show's (see `AnimeIds.showOf`). */
+  private showKey(r: ProgressRow): string {
+    return formatRef(r.source === "anilist" && this.anime ? { source: "anilist", type: "show", id: this.anime.ids.showOf(r.titleId).id } : targetRef(r));
+  }
+
+  /** Where a row is in its show, numbered as the show is (an AniList season's entry keeps its own as season 1). */
+  private showPosition(r: ProgressRow): { season: number; episode: number } {
+    const season = r.source === "anilist" && this.anime ? this.anime.ids.showOf(r.titleId).season : r.season;
+    return { season: season ?? 0, episode: r.episode ?? 0 };
+  }
+
   private async continueWatching(userId: string): Promise<ContinueCard[]> {
     const hidden = await this.progress.hiddenFilter(userId);
-    const rows = (await this.progress.inProgress(userId)).filter((r) => !hidden(r));
+    // One card a title: a show with several episodes part-watched shows the latest one.
+    const seen = new Set<string>();
+    const rows = (await this.livePartials(userId))
+      .filter((r) => !hidden(r))
+      .filter((r) => {
+        const key = this.showKey(r);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, 20);
     const cards = await Promise.all(rows.map((row) => this.continueCard(row).catch(() => null)));
     // Two seasons of an AniList show in progress are one show: its latest row (rows come newest first).
     return onceEach(cards.filter((c): c is ContinueCard => c !== null));
@@ -1535,11 +1577,9 @@ export class CatalogService {
   }
 
   private async nextUp(userId: string): Promise<ContinueCard[]> {
-    await this.anime?.ids.ready().catch(() => {});
-    const showKey = (r: ProgressRow) => formatRef(r.source === "anilist" && this.anime ? { source: "anilist", type: "show", id: this.anime.ids.showOf(r.titleId).id } : targetRef(r));
-    const inProgressShows = new Set((await this.progress.inProgress(userId, 100)).filter((r) => r.mediaType === "episode").map(showKey));
+    const inProgressShows = new Set((await this.livePartials(userId)).filter((r) => r.mediaType === "episode").map((r) => this.showKey(r)));
     const hidden = await this.progress.hiddenFilter(userId);
-    const latest = (await this.progress.recentlyCompletedEpisodes(userId)).filter((r) => !inProgressShows.has(showKey(r)) && !hidden(r));
+    const latest = (await this.progress.recentlyCompletedEpisodes(userId)).filter((r) => !inProgressShows.has(this.showKey(r)) && !hidden(r));
     const cards = await Promise.all(
       latest.map(async (row) => {
         try {

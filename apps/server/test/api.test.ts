@@ -838,6 +838,29 @@ describe("playback", () => {
     expect(next.items[0]).toMatchObject({ type: "show", tmdbId: 9001, episode: { season: 1, episode: 2 } });
   });
 
+  test("finishing a later episode retires an older part-watched one: Next Up, not a stale Continue Watching card", async () => {
+    const post = (episode: number, positionMs: number) =>
+      server.request("/api/progress", { method: "POST", token, json: { mediaType: "episode", tmdbId: 9001, season: 1, episode, positionMs, durationMs: 30_000 } });
+    await post(1, 29_000);
+    await post(2, 20_000);
+    await post(3, 29_000);
+    const { shelves } = await json(await server.request("/api/home", { token }));
+    expect(shelves.find((s: any) => s.id === "continue")?.items.some((c: any) => c.tmdbId === 9001) ?? false).toBe(false);
+  });
+
+  test("a show with several episodes part-watched is one Continue Watching card, at the latest", async () => {
+    const watch = (episode: number) =>
+      server.request("/api/progress", { method: "POST", token, json: { mediaType: "episode", tmdbId: 9001, season: 1, episode, positionMs: 120_000, durationMs: 1_800_000 } });
+    await watch(1);
+    await Bun.sleep(5);
+    await watch(2);
+    // As the apps ask: by ref, so cards aren't folded together on the way out.
+    const { shelves } = await json(await server.request("/api/home/profile", { token, headers: { "X-Strata-Refs": "1" } }));
+    const shows = shelves.find((s: any) => s.id === "continue").items.filter((c: any) => c.ref === "tmdb:show:9001");
+    expect(shows).toHaveLength(1);
+    expect(shows[0].episode).toMatchObject({ season: 1, episode: 2 });
+  });
+
   test("guessing one account's password from many addresses locks that account for a while", async () => {
     const invited = await json(await server.request("/api/auth/organization/invite-member", { method: "POST", token, json: { email: "lock@example.com", role: "member" } }));
     await server.request("/api/auth/sign-up/email", { method: "POST", json: { email: "lock@example.com", password: "locks-password", name: "lock", username: "lock", invitationId: invited.id } });
