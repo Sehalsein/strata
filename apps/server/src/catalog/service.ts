@@ -677,7 +677,8 @@ export class CatalogService {
    * named as TMDB names the show, with that season's artwork, and once only, where it
    * first comes. `tmdbId` is there when Fribb's list maps the entry to TMDB.
    */
-  private async anilistCards(items: AnilistHomeItem[], limit: number, badge?: (i: AnilistHomeItem, laterSeason: boolean) => string | undefined): Promise<TitleCard[]> {
+  /** `perItem`: a card for every item, in order, rather than one per show. */
+  private async anilistCards(items: AnilistHomeItem[], limit: number, badge?: (i: AnilistHomeItem, laterSeason: boolean) => string | undefined, opts: { perItem?: boolean } = {}): Promise<TitleCard[]> {
     const ids = this.anime!.ids;
     const seen = new Set<string>();
     const picked = items
@@ -686,7 +687,7 @@ export class CatalogService {
         const show = type === "show" ? ids.showOf(item.id) : { id: item.id, season: 1 };
         return { item, type, show, ref: formatRef({ source: "anilist", type, id: show.id }) };
       })
-      .filter((p) => !seen.has(p.ref) && !!seen.add(p.ref))
+      .filter((p) => opts.perItem || (!seen.has(p.ref) && !!seen.add(p.ref)))
       .slice(0, limit);
     // A show's files are under each season's entry.
     const stored = picked.flatMap((p): TitleRef[] => (p.type === "show" ? ids.seasons(p.show.id) : [p.item.id]).map((id) => ({ source: "anilist", type: p.type, id })));
@@ -778,6 +779,8 @@ export class CatalogService {
     const media = await this.anilistMedia(ref);
     if (!media) return null;
     const ids = this.anime!.ids;
+    // Films too: their TMDB id, backdrop and logo come from the id list.
+    await ids.ready().catch(() => {});
     const entry = ids.anilist(media.id);
     const seasonIds = ref.type === "show" ? ids.seasons(media.id) : [media.id];
     const tmdbId = ref.type === "movie" ? entry?.tmdbMovie : entry?.tmdbTv;
@@ -885,10 +888,14 @@ export class CatalogService {
       lastId === first.id ? first : anilist.title(lastId).catch(() => null),
       seasonIds.length > 2 && ids.anilist(first.id)?.tmdbTv ? this.tmdb.show(ids.anilist(first.id)!.tmdbTv!).catch(() => null) : null,
     ]);
+    // A season is often announced while the one before it is still airing: that one's
+    // count so far comes from AniList too, not from its place in the show.
+    const prevId = seasonIds.length > 2 && latest?.status === "NOT_YET_RELEASED" ? seasonIds[seasonIds.length - 2]! : null;
+    const previous = prevId ? await anilist.title(prevId).catch(() => null) : null;
     return Promise.all(
       seasonIds.map(async (id, i) => {
         const ref: TitleRef = { source: "anilist", type: "show", id };
-        const media = i === 0 ? first : id === lastId ? latest : null;
+        const media = i === 0 ? first : id === lastId ? latest : id === prevId ? previous : null;
         const [files, watched, count] = await Promise.all([
           this.library.filesFor(ref),
           this.progress.forShow(userId, ref),
@@ -900,7 +907,7 @@ export class CatalogService {
           season: i + 1,
           media,
           episodeCount: count,
-          /** Out so far: a season between the first and latest is out in full. */
+          /** Out so far: a season between the first and latest (bar one still airing) is out in full. */
           aired: media ? airedEpisodes(media) : count,
           airDate: media ? isoDate(media.startDate) : (tmdbSeason?.air_date ?? null),
           posterUrl: media ? (media.coverImage?.extraLarge ?? media.coverImage?.large ?? null) : imageUrl(tmdbSeason?.poster_path, "w342"),
@@ -1579,7 +1586,25 @@ export class CatalogService {
   private async nextUp(userId: string): Promise<ContinueCard[]> {
     const inProgressShows = new Set((await this.livePartials(userId)).filter((r) => r.mediaType === "episode").map((r) => this.showKey(r)));
     const hidden = await this.progress.hiddenFilter(userId);
-    const latest = (await this.progress.recentlyCompletedEpisodes(userId)).filter((r) => !inProgressShows.has(this.showKey(r)) && !hidden(r));
+    // One row per AniList entry comes back: a show's seasons are one show, from its furthest
+    // episode (not the one rewatched last); when it was last watched orders the shows.
+    const byShow = new Map<string, { row: ProgressRow; lastAt: number }>();
+    for (const r of await this.progress.recentlyCompletedEpisodes(userId, 100)) {
+      const key = this.showKey(r);
+      const had = byShow.get(key);
+      if (!had) {
+        byShow.set(key, { row: r, lastAt: r.updatedAt });
+        continue;
+      }
+      const [a, b] = [this.showPosition(r), this.showPosition(had.row)];
+      if (a.season > b.season || (a.season === b.season && a.episode > b.episode)) had.row = r;
+      had.lastAt = Math.max(had.lastAt, r.updatedAt);
+    }
+    const latest = [...byShow.entries()]
+      .filter(([key, { row }]) => !inProgressShows.has(key) && !hidden(row))
+      .sort((a, b) => b[1].lastAt - a[1].lastAt)
+      .slice(0, 30)
+      .map(([, { row }]) => row);
     const cards = await Promise.all(
       latest.map(async (row) => {
         try {
@@ -1655,14 +1680,11 @@ export class CatalogService {
   private async anilistRefCards(refs: TitleRef[]): Promise<Map<string, TitleCard>> {
     if (!this.anime || !refs.length) return new Map();
     await this.anime.ids.ready().catch(() => {});
-    const found = await Promise.all(
-      refs.map(async (r) => {
-        const media = await this.anilistMedia(r).catch(() => null);
-        const [card] = media ? await this.anilistCards([media], 1) : [];
-        return card ? ([[formatRef(r), card]] as const) : [];
-      }),
-    );
-    return new Map(found.flat());
+    const media = await Promise.all(refs.map((r) => this.anilistMedia(r).catch(() => null)));
+    const found = refs.flatMap((r, i) => (media[i] ? [{ ref: r, media: media[i]! }] : []));
+    // One batch (availability is one query), a card per ref: each keeps its own entry's artwork.
+    const cards = await this.anilistCards(found.map((f) => f.media), found.length, undefined, { perItem: true });
+    return new Map(found.map((f, i) => [formatRef(f.ref), cards[i]!] as const));
   }
 
   private async episodeAfter(show: TmdbShow, season: number, episode: number): Promise<EpisodeRef | null> {

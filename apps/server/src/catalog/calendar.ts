@@ -155,7 +155,10 @@ export class CalendarService {
       candidates.map(async (e) => {
         const ref = parseRef(e.ref);
         if (!ref) return;
-        const check = timed("ready-check", () => this.readyElsewhere({ ref, season: e.play?.season, episode: e.play?.episode })).catch(() => false);
+        // Discovery searches an AniList season by its own entry, as the library keeps it.
+        const at = this.anime && ref.source === "anilist" && e.play ? entryTarget(this.anime.ids, { source: ref.source, mediaType: "episode", titleId: ref.id, ...e.play }) : null;
+        const target = at ? { ref: { ...ref, id: at.titleId }, season: at.season, episode: at.episode } : { ref, season: e.play?.season, episode: e.play?.episode };
+        const check = timed("ready-check", () => this.readyElsewhere(target)).catch(() => false);
         // A release search can take seconds: the calendar doesn't wait for a slow one. It
         // carries on in the background, so the next look has its answer from the cache.
         runtime.background(check);

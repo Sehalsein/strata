@@ -297,6 +297,30 @@ describe("AniList titles in the person's rows", () => {
   });
 });
 
+describe("AniList shows in Up Next and on cold servers", () => {
+  const row = (titleId: number, episode: number, updatedAt: number) => ({ userId: "u", source: "anilist", mediaType: "episode", titleId, season: 1, episode, positionMs: 0, durationMs: 1_440_000, completed: true, updatedAt });
+
+  test("Up Next follows a show's furthest episode, not the one rewatched last", async () => {
+    // S2E2 finished, then S1E27 rewatched: one row per season comes back, the rewatch first.
+    const p = {
+      inProgress: async () => [],
+      recentlyCompletedEpisodes: async () => [row(154587, 27, 5), row(182255, 2, 3)],
+      watchlist: async () => [],
+      hiddenFilter: async () => () => false,
+      get: async () => undefined,
+    } as never;
+    const shelves = await new CatalogService(tmdb, library, p, settings, { ids: ids(), anilist: { title: async (id: number) => MEDIA[id] ?? null } as unknown as Anilist, kitsu }).homeProfile("u");
+    expect(shelves.find((s) => s.id === "nextUp")!.items).toMatchObject([{ ref: "anilist:show:154587", episode: { season: 2, episode: 3 } }]);
+  });
+
+  test("a film's TMDB id and backdrop are there on a cold server (the id list loads first)", async () => {
+    const cold = new AnimeIds(fileAnimeIdStore("/nonexistent"));
+    cold.ready = async () => cold.index(RAW);
+    const page = await new CatalogService(tmdb, library, progress, settings, { ids: cold, anilist: { title: async (id: number) => MEDIA[id] ?? null } as unknown as Anilist, kitsu }).anilistTitle("u", ref("anilist:movie:21519"));
+    expect(page).toMatchObject({ tmdbId: 372058 });
+  });
+});
+
 describe("content limits for AniList titles", () => {
   const filter = (maxAge: number | null) => {
     const content = new ContentFilter({} as never, "org", tmdb, settings, { ids: ids(), kitsu });

@@ -57,6 +57,8 @@ describe("a show's seasons", () => {
     const ep = (titleId: number, season: number) => ({ source: "anilist", mediaType: "episode", titleId, season, episode: 5 });
     expect(entryTarget(map, ep(16498, 4))).toEqual({ source: "anilist", mediaType: "episode", titleId: 104578, season: 1, episode: 5 });
     expect(entryTarget(map, ep(16498, 1))).toEqual(ep(16498, 1));
+    // A later season's ref with the show's numbering (Up Next hands those back): the same entry.
+    expect(entryTarget(map, ep(20958, 4))).toEqual({ source: "anilist", mediaType: "episode", titleId: 104578, season: 1, episode: 5 });
     // An entry's own season 1 (older apps), a season it doesn't have, and TMDB's: as they are.
     expect(entryTarget(map, ep(104578, 1))).toEqual(ep(104578, 1));
     expect(entryTarget(map, ep(16498, 9))).toEqual(ep(16498, 9));

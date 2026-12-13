@@ -339,6 +339,8 @@ export function tmdbEpisodeOf(entry: AnimeEntry, n: number, tmdbSeasons: { seaso
  */
 export function entryTarget<T extends { source: string; mediaType: string; titleId: number; season?: number | null; episode?: number | null }>(ids: AnimeIds, target: T): T {
   if (target.source !== "anilist" || target.mediaType !== "episode" || !target.season || target.season === 1) return target;
-  const entry = ids.seasonEntry(target.titleId, target.season);
+  // Numbered as the show is, whichever season's ref came with it (a saved later-season ref
+  // gets show-wide numbers back, e.g. from Up Next).
+  const entry = ids.seasonEntry(ids.showOf(target.titleId).id, target.season);
   return entry ? { ...target, titleId: entry, season: 1 } : target;
 }

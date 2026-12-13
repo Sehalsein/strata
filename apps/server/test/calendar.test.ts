@@ -191,6 +191,30 @@ describe("calendar entries (ItsOut-style)", () => {
     expect((await make().entries("u1", NOW)).entries.some((e) => e.date > "2026-12-01")).toBe(false);
   });
 
+  test("an anime later season's readiness is asked about its own AniList entry", async () => {
+    const ids = new AnimeIds(fileAnimeIdStore("/nonexistent"));
+    ids.index([
+      { type: "TV", anilist_id: 154587, themoviedb_id: { tv: 209867 }, season: { tmdb: 1 } },
+      { type: "TV", anilist_id: 182255, themoviedb_id: { tv: 209867 }, season: { tmdb: 1 }, episode_offset: { tmdb: 28 } },
+    ]);
+    ids.ready = async () => {};
+    const anilist = {
+      airing: async () => [{ mediaId: 182255, episode: 3, airingAt: at("2026-10-28T15:00:00Z") }],
+      title: async (id: number) => ({ id, title: { romaji: "Frieren" }, isAdult: false, coverImage: { large: null }, bannerImage: null }),
+    } as unknown as Anilist;
+    const library = { filesFor: () => [], availability: async () => new Map() } as never;
+    const progress = { reminders: async () => [], history: async () => [], watchlist: () => [{ source: "anilist", type: "show", titleId: 154587 }] } as never;
+    const asked: string[] = [];
+    const calendar = new CalendarService(tmdb, library, progress, { ids, anilist }, async () => true, () => "GB", async ({ ref, season, episode }) => {
+      asked.push(`${ref.id}:${season}:${episode}`);
+      return ref.id === 182255 && season === 1 && episode === 3;
+    });
+    const { entries } = await calendar.entries("u1", NOW);
+    // The apps see the show's S2E3; discovery is asked about the S2 entry's own E3.
+    expect(entries.find((e) => e.ref === "anilist:show:154587")).toMatchObject({ play: { season: 2, episode: 3 }, ready: true });
+    expect(asked).toEqual(["182255:1:3"]);
+  });
+
   test("a slow ready check doesn't hold the calendar up: it answers without it", async () => {
     const started = performance.now();
     const { entries } = await make({ readyElsewhere: ["1:2:2"], slowMs: 3000 }).entries("u1", NOW);

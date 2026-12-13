@@ -412,8 +412,11 @@ export const catalogRoutes = new Hono<Env>()
   // `myRating`; For you leans on it.
   .put("/ratings", async (c) => {
     const input = await body(c, z.object({ ref: z.string(), rating: z.enum(["down", "up", "love"]).nullable() }));
-    // An AniList show is rated as the show, whichever season's ref names it.
-    await viewer(c).rate(await showRef(c, toTitle(input)), input.rating);
+    // An AniList show is rated as the show, whichever season's ref names it. Ratings its
+    // seasons had from before go, so clearing the show's doesn't bring one of theirs back.
+    const show = await showRef(c, toTitle(input));
+    await viewer(c).rate(show, input.rating);
+    for (const r of await storedRefs(c, show)) if (r.id !== show.id) await viewer(c).rate(r, null);
     return c.json({ ok: true, rating: input.rating });
   })
 
