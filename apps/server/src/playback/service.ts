@@ -212,7 +212,8 @@ export class PlaybackService {
     private readonly torbox: () => TorboxClient | null,
     private readonly discovery: Discovery,
     /** The episode after one, as the apps number it; `stored` where the library keeps it apart (an AniList show's later season). */
-    private readonly findNextEpisode: (show: TitleRef, season: number, episode: number) => Promise<(EpisodeRef & { stored?: { titleId: number; season: number; episode: number } }) | null>,
+    /** The user's, so a next season above their content limit isn't offered (or pre-warmed). */
+    private readonly findNextEpisode: (userId: string, show: TitleRef, season: number, episode: number) => Promise<(EpisodeRef & { stored?: { titleId: number; season: number; episode: number } }) | null>,
     /** Told when a TorBox torrent is played, so housekeeping keeps it. */
     private readonly onPlayedTorrent: (torrentId: number) => void = () => {},
     /** Subtitles from the household's subtitle add-ons, as tracks (never throws, never slow for long). */
@@ -227,7 +228,7 @@ export class PlaybackService {
 
   async play(user: { userId: string }, req: PlayRequest): Promise<PlayResponse> {
     // Started now so the (possibly uncached) season lookup overlaps the probe and link.
-    const nextLookup = req.mediaType === "episode" ? this.findNextEpisode(targetRef(req), req.season!, req.episode!).catch(() => null) : Promise.resolve(null);
+    const nextLookup = req.mediaType === "episode" ? this.findNextEpisode(user.userId, targetRef(req), req.season!, req.episode!).catch(() => null) : Promise.resolve(null);
     // Asked alongside getting the file ready, so add-ons that answer in time cost no wait.
     const onlineLookup = this.onlineSubtitles(targetOf(req)).catch((err) => {
       log.warn("Subtitle add-ons failed", err);

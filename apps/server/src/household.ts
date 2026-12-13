@@ -150,7 +150,12 @@ export class Household {
       () => this.addons(), this.addonHealth, (data) => shared.box.seal(data, `link:${organizationId}`));
     this.onlineSubtitles = new AddonSubtitleFinder(() => this.addons(), (t) => this.discovery.stremioIds(t), () => this.subtitleLanguages(), shared.fetch, this.addonHealth);
     const skipSegments = new SkipSegments(shared.cache, shared.anime.ids, async (id) => (await tmdb.show(id)).seasons.map((s) => ({ season: s.season_number, episodes: s.episode_count })), shared.fetch);
-    this.playback = new PlaybackService(this.library, shared.sessions, shared.progress, settings, shared.ffmpeg, torbox, this.discovery, (show, s, e) => this.catalog.nextEpisode(show, s, e), (id) => this.housekeeping.recordPlayed(id),
+    this.playback = new PlaybackService(this.library, shared.sessions, shared.progress, settings, shared.ffmpeg, torbox, this.discovery, async (userId, show, s, e) => {
+      const next = await this.catalog.nextEpisode(show, s, e);
+      // A later season of an AniList show is an entry of its own, rated on its own.
+      if (next?.stored && next.stored.titleId !== show.id && !(await this.content.allowed(userId, { ...show, id: next.stored.titleId }))) return null;
+      return next;
+    }, (id) => this.housekeeping.recordPlayed(id),
       (target) => this.subtitlesFor(target), (ref) => this.followAddonLink(ref), (target, durationMs) => skipSegments.find(target, durationMs));
   }
 

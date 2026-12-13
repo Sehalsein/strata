@@ -103,6 +103,25 @@ test("AniList shows on the list come from AniList's schedule, numbered as AniLis
   expect(asked).toEqual([[182255, 888]]);
 });
 
+test("An AniList show's later season above the profile's limit stays off the calendar", async () => {
+  const ids = new AnimeIds(fileAnimeIdStore("/nonexistent"));
+  ids.index([
+    { type: "TV", anilist_id: 100, themoviedb_id: { tv: 500 }, season: { tmdb: 1 } },
+    { type: "TV", anilist_id: 200, themoviedb_id: { tv: 500 }, season: { tmdb: 2 } },
+  ]);
+  ids.ready = async () => {};
+  const asked: number[][] = [];
+  const anilist = {
+    airing: async (mediaIds: number[]) => (asked.push(mediaIds), []),
+    title: async (id: number) => ({ id, title: { romaji: "Show" }, isAdult: false, coverImage: { large: null }, bannerImage: null }),
+  } as unknown as Anilist;
+  const progress = { history: async () => [], reminders: async () => [], watchlist: () => [{ source: "anilist", type: "show", titleId: 100 }] } as never;
+  // Season 1 (100) fits the limit; season 2 (200) is rated above it.
+  const calendar = new CalendarService(tmdb, { filesFor: () => [] } as never, progress, { ids, anilist }, async (_, show) => show.id !== 200);
+  await calendar.episodes("u1", NOW);
+  expect(asked).toEqual([[100]]);
+});
+
 describe("calendar entries (ItsOut-style)", () => {
   const film = {
     id: 50,

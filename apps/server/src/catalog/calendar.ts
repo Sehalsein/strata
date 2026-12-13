@@ -236,6 +236,8 @@ export class CalendarService {
           // A show's next episode is its latest season's.
           await this.anime.ids.ready().catch(() => {});
           const latestId = r.type === "show" ? this.anime.ids.seasons(r.titleId).at(-1)! : r.titleId;
+          // The latest season is an entry of its own, rated on its own.
+          if (latestId !== r.titleId && !(await this.allowed(userId, { ...ref, id: latestId }).catch(() => false))) return null;
           const m = await this.anime.anilist.title(latestId).catch(() => null);
           if (m && !m.isAdult) {
             const tmdbId = this.anime.ids.anilist(r.titleId)?.tmdbTv;
@@ -291,7 +293,7 @@ export class CalendarService {
     const [fromAnilist, fromTmdb, anilistShows] = await Promise.all([
       this.animeEpisodes(anime, animeEntries, from, to).catch(() => [] as CalendarEpisode[]),
       Promise.all(other.map((s) => this.tmdbEpisodes(s, isoDate(from), isoDate(to)).catch(() => [] as CalendarEpisode[]))).then((l) => l.flat()),
-      this.anilistShowEpisodes(anilistIds, from, to).catch(() => [] as CalendarEpisode[]),
+      this.anilistShowEpisodes(userId, anilistIds, from, to).catch(() => [] as CalendarEpisode[]),
     ]);
     const key = (e: CalendarEpisode) => e.airsAt ?? `${e.airDate}T23:59:59Z`;
     const all = [...fromAnilist, ...fromTmdb, ...anilistShows];
@@ -332,11 +334,18 @@ export class CalendarService {
   }
 
   /** Episodes of AniList shows on the list, from AniList's schedule: numbered as AniList numbers them. */
-  private async anilistShowEpisodes(anilistIds: number[], from: number, to: number): Promise<CalendarEpisode[]> {
+  private async anilistShowEpisodes(userId: string, anilistIds: number[], from: number, to: number): Promise<CalendarEpisode[]> {
     if (!anilistIds.length || !this.anime) return [];
     const { anilist, ids } = this.anime;
-    // Each show (by its first season, however it's listed) and every one of its seasons.
-    const seasonIds = [...new Set(anilistIds.flatMap((id) => ids.seasons(ids.showOf(id).id)))];
+    // Each show (by its first season, however it's listed) and every one of its seasons the
+    // profile may see: content limits are per AniList entry, and a later season can be rated higher.
+    const allIds = [...new Set(anilistIds.flatMap((id) => ids.seasons(ids.showOf(id).id)))];
+    // The listed ids were checked already; only the seasons they bring in are asked about.
+    const checked = new Set(anilistIds);
+    const seasonIds = (
+      await Promise.all(allIds.map(async (id) => (checked.has(id) || (await this.allowed(userId, { source: "anilist", type: "show", id }).catch(() => false)) ? id : null)))
+    ).filter((id): id is number => id !== null);
+    if (!seasonIds.length) return [];
     const airing = await anilist.airing(seasonIds, from, to);
     const media = new Map((await Promise.all([...new Set(airing.map((a) => a.mediaId))].map((id) => anilist.title(id).catch(() => null)))).filter((m) => !!m).map((m) => [m!.id, m!]));
     return airing.flatMap((a) => {
