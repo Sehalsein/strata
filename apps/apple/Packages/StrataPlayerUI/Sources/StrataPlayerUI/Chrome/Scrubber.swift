@@ -10,7 +10,9 @@ import UIKit
 /// player's bar: no knob, no bubble, the drag moves the playhead relative to where it
 /// was (a touch doesn't jump), and the bar only thickens a little; on tvOS
 /// it's focusable and scrubs with the remote (a swipe on the touch surface moves in
-/// proportion, left/right clicks by 10 seconds, select commits).
+/// proportion, left/right clicks by 10 seconds, select commits). A quick second click
+/// right sets the playhead moving on by itself at 2×; each click right after that goes
+/// up to 3× and 4×, and the next one stops it (as does left, a swipe or select).
 public struct Scrubber: View {
     let position: TimeInterval
     let duration: TimeInterval
@@ -44,6 +46,19 @@ public struct Scrubber: View {
     @State private var swipeEnded = Date.distantPast
     /// A swipe the bar's width across moves this share of the title.
     private static let swipeShare: Double = 0.25
+    /// The last click right that moved the playhead 10 seconds, for telling a double click.
+    @State private var lastRightClick = Date.distantPast
+    /// The auto-scrub's speed: 0 when off, else 2, 3 or 4.
+    @State private var autoSpeed = 0
+    /// Two clicks right this close together start the auto-scrub.
+    private static let doubleClick: TimeInterval = 0.4
+    private static let fastestAutoSpeed = 4
+    /// Seconds of the title the auto-scrub moves on each second, per step of its speed
+    /// (2× moves 20 seconds a second).
+    private static let autoScrubStep: TimeInterval = 10
+    /// When the player last skipped on with its controls hidden: that click brings up the
+    /// bar, so a second one straight after it, which lands here, starts the auto-scrub too.
+    @MainActor public static var skippedForward = Date.distantPast
     #endif
 
     public init(position: TimeInterval, duration: TimeInterval, chapters: [Chapter] = [],
@@ -148,16 +163,46 @@ public struct Scrubber: View {
                 let step: TimeInterval = 10
                 let base = scrubValue ?? position
                 switch direction {
-                case .left: scrubValue = max(0, base - step)
-                case .right: scrubValue = min(duration, base + step)
+                case .left:
+                    // Left stops the auto-scrub where it got to; otherwise back 10 seconds.
+                    if autoSpeed > 0 { autoSpeed = 0 } else { scrubValue = max(0, base - step) }
+                case .right:
+                    if autoSpeed > 0 {
+                        // 2×, 3×, 4×, then stopped, the preview held there for select.
+                        autoSpeed = autoSpeed < Self.fastestAutoSpeed ? autoSpeed + 1 : 0
+                    } else if Date.now.timeIntervalSince(max(lastRightClick, Self.skippedForward)) < Self.doubleClick {
+                        lastRightClick = .distantPast
+                        Self.skippedForward = .distantPast
+                        scrubValue = base
+                        autoSpeed = 2
+                    } else {
+                        lastRightClick = .now
+                        scrubValue = min(duration, base + step)
+                    }
                 default: break
                 }
             }
             .onTapGesture {
+                autoSpeed = 0
                 if let scrubValue { commit(scrubValue) } else { onSelect?() }
                 scrubValue = nil
             }
-            .onChange(of: focused) { _, isFocused in if !isFocused { scrubValue = nil; swipeBase = nil } }
+            .onChange(of: focused) { _, isFocused in if !isFocused { autoSpeed = 0; scrubValue = nil; swipeBase = nil } }
+            // Moves the preview on while the auto-scrub runs, by the time that's passed.
+            .task(id: autoSpeed) {
+                guard autoSpeed > 0 else { return }
+                var last = Date.now
+                while !Task.isCancelled, autoSpeed > 0 {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard !Task.isCancelled, let from = scrubValue else { break }
+                    let now = Date.now
+                    let next = from + Double(autoSpeed) * Self.autoScrubStep * now.timeIntervalSince(last)
+                    last = now
+                    scrubValue = min(duration, next)
+                    // The end: stop there, for select to take it or left to come back.
+                    if next >= duration { autoSpeed = 0 }
+                }
+            }
             #endif
 
             .onChange(of: scrubValue != nil) { _, scrubbing in
@@ -166,7 +211,7 @@ public struct Scrubber: View {
             }
             // The frame for the 5-second stretch the playhead is in, asked for once it rests a
             // moment; a newer time cancels this task, and with it the read.
-            .task(id: scrubValue.map { Int($0 / 5) }) {
+            .task(id: scrubValue.map { Int($0 / previewStretch) }) {
                 guard let preview, let target = scrubValue else { return }
                 try? await Task.sleep(for: .milliseconds(60))
                 guard !Task.isCancelled else { return }
@@ -213,6 +258,16 @@ public struct Scrubber: View {
         }
     }
 
+    /// The stretch of the title one preview frame stands for: wider while the auto-scrub
+    /// runs, so each frame has time to come in before the playhead has moved past it.
+    private var previewStretch: TimeInterval {
+        #if os(tvOS)
+        autoSpeed > 0 ? Double(autoSpeed) * Self.autoScrubStep : 5
+        #else
+        5
+        #endif
+    }
+
     /// Seeks there, holding the bar on that time until playback gets there too.
     private func commit(_ value: TimeInterval) {
         committed = value
@@ -227,6 +282,12 @@ public struct Scrubber: View {
             if swipeBase != nil { swipeEnded = .now }
             swipeBase = nil
             return
+        }
+        // The auto-scrub stops for a real swipe, not the few points a click on the touch
+        // surface can move (the clicks that speed it up).
+        if autoSpeed > 0 {
+            guard abs(travel) > 40 else { return }
+            autoSpeed = 0
         }
         let base = swipeBase ?? scrubValue ?? position
         swipeBase = base
@@ -277,7 +338,17 @@ public struct Scrubber: View {
                 if let title = chapters.last(where: { $0.start <= seconds })?.title {
                     Text(title).font(.stFootnote).lineLimit(1).frame(maxWidth: Self.previewHalfWidth * 2 - 2 * Metrics.space3)
                 }
-                Text(Self.format(seconds)).font(.stTimecode).lineLimit(1)
+                HStack(spacing: Metrics.space2) {
+                    #if os(tvOS)
+                    if autoSpeed > 0 {
+                        Label { Text(verbatim: "\(autoSpeed)×") } icon: { Image(systemName: "forward.fill") }
+                            .labelStyle(.titleAndIcon)
+                            .contentTransition(.numericText())
+                    }
+                    #endif
+                    Text(Self.format(seconds))
+                }
+                .font(.stTimecode).lineLimit(1)
             }
             .foregroundStyle(Theme.onArtwork)
             .padding(.horizontal, Metrics.space3)

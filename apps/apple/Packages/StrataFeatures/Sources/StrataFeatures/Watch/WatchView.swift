@@ -411,7 +411,8 @@ struct WatchView: View {
 
     #if os(tvOS)
     /// Like the TV app's player: with the controls hidden, left and right skip back and
-    /// on 10 seconds (and show where that landed), down brings up the controls on Audio, up shows
+    /// on 10 seconds (and show where that landed; right twice quickly starts the scrubber's
+    /// auto-scrub), down brings up the controls on Audio, up shows
     /// the controls. With them up, moving around them keeps them up a while longer.
     private func move(_ direction: MoveCommandDirection) {
         if chromeVisible { scheduleHide(after: 8); return }
@@ -420,6 +421,8 @@ struct WatchView: View {
         switch direction {
         case .left, .right:
             if engine.duration > 0 { Task { await engine.skip(direction == .left ? -10 : 10) } }
+            // A second click right on the bar this brings up starts the auto-scrub.
+            if direction == .right { Scrubber.skippedForward = .now }
             showChrome()
         case .down: focusTracks = true; showChrome()
         default: showChrome()

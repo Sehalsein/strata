@@ -374,7 +374,8 @@ private struct ComingUpCard: View {
 
 /// The Home hero: a carousel of featured titles (recently added, trending movies,
 /// shows and anime) that moves on by itself. iPhone and iPad swipe between them, and
-/// tapping the art opens the title; on tvOS it moves on by itself.
+/// tapping the art opens the title; on tvOS it moves on by itself, and the "›" button
+/// after the hero's buttons moves to the next one.
 struct HeroCarousel: View {
     @Environment(AppServices.self) private var services
     @Environment(\.pushRoute) private var pushRoute
@@ -408,7 +409,7 @@ struct HeroCarousel: View {
     #endif
     #if os(tvOS)
     @FocusState private var focus: HeroButton?
-    enum HeroButton: Hashable { case play, add, info }
+    enum HeroButton: Hashable { case play, add, info, next }
     /// The button you chose, which focus goes back to as titles change (Play, when the
     /// next title has one, even if the last one didn't).
     @State private var chosen: HeroButton?
@@ -671,6 +672,20 @@ struct HeroCarousel: View {
             .tint(Theme.ink)
             .accessibilityLabel(Text("More Info", bundle: .module))
             .focused($focus, equals: .info)
+            // The next featured title; focus stays here, so it can be pressed again.
+            if cards.count > 1 {
+                Button { step(1) } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.stHeadline)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.strataGlass)
+                .buttonBorderShape(.circle)
+                .controlSize(heroControlSize)
+                .tint(Theme.ink)
+                .accessibilityLabel(Text("Next", bundle: .module))
+                .focused($focus, equals: .next)
+            }
             #endif
         }
     }
