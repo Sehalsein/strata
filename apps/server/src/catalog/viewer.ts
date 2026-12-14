@@ -122,19 +122,34 @@ export class Viewer {
   /** A title's page by its ref: TMDB's or AniList's, in the same shape. */
   async title(ref: TitleRef) {
     if (ref.source === "anilist") {
+      // Limits are per AniList entry: the ref asked for, and the show it opens (its first season).
+      const show = await this.anilistShow(ref);
       await this.assertAllowed(ref);
+      if (show.id !== ref.id) await this.assertAllowed(show);
       const page = await this.household.catalog.anilistTitle(this.userId, ref);
       if (!page) throw notFound();
-      return { ...page, recommendations: await this.cards(page.recommendations), related: await this.cards(page.related) };
+      const extras = { recommendations: await this.cards(page.recommendations), related: await this.cards(page.related) };
+      if (page.type !== "show" || !(await this.limited())) return { ...page, ...extras };
+      // Its later seasons are entries of their own: the ones above the limit are left out.
+      const ids = await this.household.animeIds();
+      const seasons = (await Promise.all(page.seasons.map(async (s) => {
+        const entry = ids.seasonEntry(show.id, s.season);
+        return entry && (await this.household.content.allowed(this.userId, { ...show, id: entry })) ? [s] : [];
+      }))).flat();
+      const upNext = page.upNext && seasons.some((s) => s.season === page.upNext!.season) ? page.upNext : null;
+      return { ...page, ...extras, seasons, upNext };
     }
     return ref.type === "movie" ? this.movie(ref.id) : this.show(ref.id);
   }
 
-  /** A season of a show by its ref, like `title`. AniList's shows have one, season 1. */
+  /** A season of a show by its ref, like `title`. An AniList show's season N is its season-N entry. */
   async titleSeason(ref: TitleRef, season: number) {
     if (ref.type !== "show") throw new HTTPException(404, { message: "Movies have no seasons" });
     if (ref.source === "anilist") {
-      await this.assertAllowed(ref);
+      // The show, and the season's own entry: each is rated on its own.
+      const show = await this.anilistShow(ref);
+      const entry = (await this.household.animeIds()).seasonEntry(show.id, season);
+      for (const id of new Set([ref.id, show.id, ...(entry ? [entry] : [])])) await this.assertAllowed({ ...show, id });
       const page = await this.household.catalog.anilistSeason(this.userId, ref, season);
       if (!page) throw new HTTPException(404, { message: "Season not found" });
       return page;
@@ -261,6 +276,12 @@ export class Viewer {
   private limited(): Promise<boolean> {
     this.maxAge ??= this.household.content.maxAge(this.userId);
     return this.maxAge.then((age) => age !== null);
+  }
+
+  /** An AniList show by its first season, whichever season's ref was given (see `AnimeIds.seasons`). */
+  private async anilistShow(ref: TitleRef): Promise<TitleRef> {
+    if (ref.type !== "show") return ref;
+    return { ...ref, id: (await this.household.animeIds()).showOf(ref.id).id };
   }
 
   private async assertAllowed(ref: TitleRef) {

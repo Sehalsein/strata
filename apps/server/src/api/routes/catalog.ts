@@ -8,6 +8,7 @@ import { describeDevice } from "../deviceInfo";
 import { NeedsProbeError } from "../../playback/service";
 import { mediaInfoSchema } from "../../media/probe";
 import { parseRef, tmdbRef, type TitleRef, type TitleTarget } from "../../catalog/ref";
+import { entryTarget } from "../../catalog/anime/ids";
 import { legacyCards, type Shelf } from "../../catalog/service";
 import { logger } from "../../log";
 import { collapseDuplicates, withFilters } from "../../sources/sourceFilters";
@@ -55,7 +56,7 @@ const targetFields = {
 type TargetInput = { ref?: string; mediaType?: "movie" | "episode"; tmdbId?: number; season?: number; episode?: number };
 
 /** The title a body with `targetFields` names, with the rest of the body; 400 when it names none. */
-function toTarget<T extends TargetInput>(input: T): Omit<T, keyof TargetInput> & TitleTarget {
+async function toTarget<T extends TargetInput>(c: Context<Env>, input: T): Promise<Omit<T, keyof TargetInput> & TitleTarget> {
   const { ref: text, mediaType, tmdbId, season, episode, ...rest } = input;
   let title: Pick<TitleTarget, "source" | "mediaType" | "titleId">;
   if (text !== undefined) {
@@ -67,7 +68,30 @@ function toTarget<T extends TargetInput>(input: T): Omit<T, keyof TargetInput> &
     throw new HTTPException(400, { message: "ref, or mediaType and tmdbId, is required" });
   }
   if (title.mediaType === "episode" && (season === undefined || episode === undefined)) throw new HTTPException(400, { message: "season and episode are required for episodes" });
-  return { ...rest, ...title, season, episode };
+  return storedTarget(c, { ...rest, ...title, season, episode });
+}
+
+/**
+ * A target as the library and progress keep it: an AniList show's later season is its own
+ * AniList entry there (see `entryTarget`), while the apps see one show with seasons.
+ */
+async function storedTarget<T extends TitleTarget>(c: Context<Env>, target: T): Promise<T> {
+  return target.source === "anilist" ? entryTarget(await c.var.household.animeIds(), target) : target;
+}
+
+/**
+ * Every ref an AniList show is kept under: the show and each of its seasons' entries (My
+ * List, reminders and hidden rows from before seasons were one show are under those).
+ */
+async function storedRefs(c: Context<Env>, ref: TitleRef): Promise<TitleRef[]> {
+  if (ref.source !== "anilist" || ref.type !== "show") return [ref];
+  return (await c.var.household.animeIds()).seasons(ref.id).map((id) => ({ ...ref, id }));
+}
+
+/** An AniList show by its first season (the show), whichever season's ref was given. */
+async function showRef(c: Context<Env>, ref: TitleRef): Promise<TitleRef> {
+  if (ref.source !== "anilist" || ref.type !== "show") return ref;
+  return { ...ref, id: (await c.var.household.animeIds()).showOf(ref.id).id };
 }
 
 /** A title on its own (My List): `{ ref }`, or as older apps send it, `{ type, tmdbId }`. */
@@ -241,7 +265,7 @@ export const catalogRoutes = new Hono<Env>()
     const season = optionalInt(c.req.query("season"));
     const episode = optionalInt(c.req.query("episode"));
     if (title.mediaType === "episode" && (season === undefined || episode === undefined)) throw new HTTPException(400, { message: "season and episode are required for episodes" });
-    const target: TitleTarget = { ...title, season, episode };
+    const target = await storedTarget(c, { ...title, season, episode } as TitleTarget);
     let items = await viewer(c).sources(target);
     if (c.req.query("discover") === "1") {
       items.push(...(await viewer(c).discover(target, { refresh: c.req.query("refresh") === "1" })));
@@ -253,21 +277,21 @@ export const catalogRoutes = new Hono<Env>()
   })
 
   .post("/play", async (c) => {
-    const req = toTarget(await body(c, z.object({ ...targetFields, ...prepareFields, startMs: z.number().min(0).optional() })));
+    const req = await toTarget(c, await body(c, z.object({ ...targetFields, ...prepareFields, startMs: z.number().min(0).optional() })));
     return needsProbe(c, () => viewer(c).play(req));
   })
 
   // The copy this person played of a title, kept so Play goes back to it on every device
   // (null forgets it: it stopped playing).
   .post("/play/pick", async (c) => {
-    const req = toTarget(await body(c, z.object({ ...targetFields, candidateId: z.string().max(200).nullable() })));
+    const req = await toTarget(c, await body(c, z.object({ ...targetFields, candidateId: z.string().max(200).nullable() })));
     await viewer(c).setPick(req, req.candidateId);
     return c.json({ ok: true });
   })
 
   // A file to download and watch offline (iPhone and iPad): its link and how to play it.
   .post("/downloads", async (c) => {
-    const req = toTarget(await body(c, z.object({ ...targetFields, ...prepareFields })));
+    const req = await toTarget(c, await body(c, z.object({ ...targetFields, ...prepareFields })));
     return needsProbe(c, () => viewer(c).prepareDownload(req));
   })
 
@@ -327,7 +351,7 @@ export const catalogRoutes = new Hono<Env>()
       error: text(1000).optional(),
       servers: z.array(server).max(10).optional(),
     });
-    const input = toTarget(await body(c, z.object({
+    const input = await toTarget(c, await body(c, z.object({
       ...targetFields,
       outcome: z.enum(["failed", "recovered"]),
       message: text(1000),
@@ -347,21 +371,21 @@ export const catalogRoutes = new Hono<Env>()
   })
 
   .post("/progress", async (c) => {
-    const input = toTarget(await body(c, z.object({ ...targetFields, positionMs: z.number().min(0), durationMs: z.number().min(0), sessionId: z.string().optional() })));
+    const input = await toTarget(c, await body(c, z.object({ ...targetFields, positionMs: z.number().min(0), durationMs: z.number().min(0), sessionId: z.string().optional() })));
     if (input.sessionId) await viewer(c).touchPlay(input.sessionId);
     const row = await c.var.services.progress.record(userOf(c), input, input.positionMs, input.durationMs);
     return c.json({ positionMs: row.positionMs, durationMs: row.durationMs, completed: row.completed });
   })
 
   .post("/watched", async (c) => {
-    const input = toTarget(await body(c, z.object({ ...targetFields, watched: z.boolean() })));
+    const input = await toTarget(c, await body(c, z.object({ ...targetFields, watched: z.boolean() })));
     await c.var.services.progress.setWatched(userOf(c), input, input.watched);
     return c.json({ ok: true });
   })
 
   // Off Continue Watching / Next Up until it's watched again; progress is kept.
   .delete("/continue/:ref", async (c) => {
-    await c.var.services.progress.hideFromContinue(userOf(c), refParam(c.req.param("ref")));
+    for (const ref of await storedRefs(c, refParam(c.req.param("ref")))) await c.var.services.progress.hideFromContinue(userOf(c), ref);
     return c.json({ ok: true });
   })
   // The same, as older apps ask (TMDB's id).
@@ -376,10 +400,11 @@ export const catalogRoutes = new Hono<Env>()
 
   .put("/watchlist", async (c) => {
     const input = await body(c, z.object({ ref: z.string().optional(), type: z.enum(["movie", "show"]).optional(), tmdbId: z.number().int().optional(), on: z.boolean() }));
-    const ref = toTitle(input);
+    const ref = await showRef(c, toTitle(input));
     // Nothing above the profile's content limit goes on its list (taking it off is fine).
     await viewer(c).assertMayList(ref, input.on);
-    await c.var.services.progress.setWatchlist(userOf(c), ref, input.on);
+    // On: the show. Off: the show, and any season of it listed on its own before.
+    for (const r of input.on ? [ref] : await storedRefs(c, ref)) await c.var.services.progress.setWatchlist(userOf(c), r, input.on);
     return c.json({ ok: true });
   })
 
@@ -387,7 +412,11 @@ export const catalogRoutes = new Hono<Env>()
   // `myRating`; For you leans on it.
   .put("/ratings", async (c) => {
     const input = await body(c, z.object({ ref: z.string(), rating: z.enum(["down", "up", "love"]).nullable() }));
-    await viewer(c).rate(toTitle(input), input.rating);
+    // An AniList show is rated as the show, whichever season's ref names it. Ratings its
+    // seasons had from before go, so clearing the show's doesn't bring one of theirs back.
+    const show = await showRef(c, toTitle(input));
+    await viewer(c).rate(show, input.rating);
+    for (const r of await storedRefs(c, show)) if (r.id !== show.id) await viewer(c).rate(r, null);
     return c.json({ ok: true, rating: input.rating });
   })
 
@@ -409,8 +438,8 @@ export const catalogRoutes = new Hono<Env>()
   // the apps notify on the day.
   .put("/reminders", async (c) => {
     const input = await body(c, z.object({ ref: z.string(), on: z.boolean() }));
-    const ref = toTitle(input);
+    const ref = await showRef(c, toTitle(input));
     await viewer(c).assertMayList(ref, input.on);
-    await c.var.services.progress.setReminder(userOf(c), ref, input.on);
+    for (const r of input.on ? [ref] : await storedRefs(c, ref)) await c.var.services.progress.setReminder(userOf(c), r, input.on);
     return c.json({ ok: true });
   });

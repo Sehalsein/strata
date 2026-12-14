@@ -103,6 +103,25 @@ test("AniList shows on the list come from AniList's schedule, numbered as AniLis
   expect(asked).toEqual([[182255, 888]]);
 });
 
+test("An AniList show's later season above the profile's limit stays off the calendar", async () => {
+  const ids = new AnimeIds(fileAnimeIdStore("/nonexistent"));
+  ids.index([
+    { type: "TV", anilist_id: 100, themoviedb_id: { tv: 500 }, season: { tmdb: 1 } },
+    { type: "TV", anilist_id: 200, themoviedb_id: { tv: 500 }, season: { tmdb: 2 } },
+  ]);
+  ids.ready = async () => {};
+  const asked: number[][] = [];
+  const anilist = {
+    airing: async (mediaIds: number[]) => (asked.push(mediaIds), []),
+    title: async (id: number) => ({ id, title: { romaji: "Show" }, isAdult: false, coverImage: { large: null }, bannerImage: null }),
+  } as unknown as Anilist;
+  const progress = { history: async () => [], reminders: async () => [], watchlist: () => [{ source: "anilist", type: "show", titleId: 100 }] } as never;
+  // Season 1 (100) fits the limit; season 2 (200) is rated above it.
+  const calendar = new CalendarService(tmdb, { filesFor: () => [] } as never, progress, { ids, anilist }, async (_, show) => show.id !== 200);
+  await calendar.episodes("u1", NOW);
+  expect(asked).toEqual([[100]]);
+});
+
 describe("calendar entries (ItsOut-style)", () => {
   const film = {
     id: 50,
@@ -170,6 +189,30 @@ describe("calendar entries (ItsOut-style)", () => {
     expect(entries.find((e) => e.title === "Returning Show")!.alert).toEqual({ title: "Returning Show", body: "Returning Show season 2 premieres today." });
     // Not reminded: the calendar keeps to its month.
     expect((await make().entries("u1", NOW)).entries.some((e) => e.date > "2026-12-01")).toBe(false);
+  });
+
+  test("an anime later season's readiness is asked about its own AniList entry", async () => {
+    const ids = new AnimeIds(fileAnimeIdStore("/nonexistent"));
+    ids.index([
+      { type: "TV", anilist_id: 154587, themoviedb_id: { tv: 209867 }, season: { tmdb: 1 } },
+      { type: "TV", anilist_id: 182255, themoviedb_id: { tv: 209867 }, season: { tmdb: 1 }, episode_offset: { tmdb: 28 } },
+    ]);
+    ids.ready = async () => {};
+    const anilist = {
+      airing: async () => [{ mediaId: 182255, episode: 3, airingAt: at("2026-10-28T15:00:00Z") }],
+      title: async (id: number) => ({ id, title: { romaji: "Frieren" }, isAdult: false, coverImage: { large: null }, bannerImage: null }),
+    } as unknown as Anilist;
+    const library = { filesFor: () => [], availability: async () => new Map() } as never;
+    const progress = { reminders: async () => [], history: async () => [], watchlist: () => [{ source: "anilist", type: "show", titleId: 154587 }] } as never;
+    const asked: string[] = [];
+    const calendar = new CalendarService(tmdb, library, progress, { ids, anilist }, async () => true, () => "GB", async ({ ref, season, episode }) => {
+      asked.push(`${ref.id}:${season}:${episode}`);
+      return ref.id === 182255 && season === 1 && episode === 3;
+    });
+    const { entries } = await calendar.entries("u1", NOW);
+    // The apps see the show's S2E3; discovery is asked about the S2 entry's own E3.
+    expect(entries.find((e) => e.ref === "anilist:show:154587")).toMatchObject({ play: { season: 2, episode: 3 }, ready: true });
+    expect(asked).toEqual(["182255:1:3"]);
   });
 
   test("a slow ready check doesn't hold the calendar up: it answers without it", async () => {

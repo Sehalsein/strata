@@ -176,6 +176,12 @@ export function legacyCards<T extends { type: string; tmdbId?: number }>(cards: 
   });
 }
 
+/** Each title once, where it first comes (a show's seasons are one card). */
+function onceEach<T extends { ref: string }>(cards: T[]): T[] {
+  const seen = new Set<string>();
+  return cards.filter((c) => !seen.has(c.ref) && !!seen.add(c.ref));
+}
+
 /** A list's name on the Anime tab; this season's is the season itself ("Fall 2026 Anime"). */
 function animeListTitle(list: { id: string; title: string }, season: AnilistSeason): string {
   if (list.id !== "season") return list.title;
@@ -666,36 +672,64 @@ export class CatalogService {
   }
 
   /**
-   * Cards for AniList titles, from AniList's own data, in its order: every entry is its
-   * own title (a sequel or a later cour too), none left out for want of a TMDB match.
-   * `tmdbId` is there when Fribb's list maps the entry to TMDB.
+   * Cards for AniList titles, from AniList's own data, in its order, none left out for want
+   * of a TMDB match. A show's later season (a sequel or a later cour) is the show's card:
+   * named as TMDB names the show, with that season's artwork, and once only, where it
+   * first comes. `tmdbId` is there when Fribb's list maps the entry to TMDB.
    */
-  private async anilistCards(items: AnilistHomeItem[], limit: number, badge?: (i: AnilistHomeItem, laterSeason: boolean) => string | undefined): Promise<TitleCard[]> {
+  /** `perItem`: a card for every item, in order, rather than one per show. */
+  private async anilistCards(items: AnilistHomeItem[], limit: number, badge?: (i: AnilistHomeItem, laterSeason: boolean) => string | undefined, opts: { perItem?: boolean } = {}): Promise<TitleCard[]> {
     const ids = this.anime!.ids;
-    const picked = items.slice(0, limit);
-    const refs = picked.map((i): TitleRef => ({ source: "anilist", type: i.format === "MOVIE" ? "movie" : "show", id: i.id }));
-    const avail = await this.library.availability(refs);
-    return picked.map((item, n) => {
-      const ref = refs[n]!;
+    const seen = new Set<string>();
+    const picked = items
+      .map((item) => {
+        const type: TitleType = item.format === "MOVIE" ? "movie" : "show";
+        const show = type === "show" ? ids.showOf(item.id) : { id: item.id, season: 1 };
+        return { item, type, show, ref: formatRef({ source: "anilist", type, id: show.id }) };
+      })
+      .filter((p) => opts.perItem || (!seen.has(p.ref) && !!seen.add(p.ref)))
+      .slice(0, limit);
+    // A show's files are under each season's entry.
+    const stored = picked.flatMap((p): TitleRef[] => (p.type === "show" ? ids.seasons(p.show.id) : [p.item.id]).map((id) => ({ source: "anilist", type: p.type, id })));
+    const [avail, names] = await Promise.all([this.library.availability(stored), this.showNames(picked.filter((p) => p.show.season > 1).map((p) => p.item.id))]);
+    return picked.map(({ item, type, show, ref }) => {
       const entry = ids.anilist(item.id);
-      const tmdbId = ref.type === "movie" ? entry?.tmdbMovie : entry?.tmdbTv;
+      const tmdbId = type === "movie" ? entry?.tmdbMovie : entry?.tmdbTv;
       // A sequel or a later cour: TMDB counts it as part of the show.
-      const laterSeason = ref.type === "show" && !!entry && ((entry.tmdbSeason ?? 1) > 1 || entry.tmdbOffset > 0);
+      const laterSeason = type === "show" && !!entry && ((entry.tmdbSeason ?? 1) > 1 || entry.tmdbOffset > 0);
       const label = badge?.(item, laterSeason);
+      const named = names.get(item.id);
+      const providers = type === "show" ? [...new Set(ids.seasons(show.id).flatMap((id) => avail.get(formatRef({ source: "anilist", type, id })) ?? []))] : (avail.get(ref) ?? []);
       return {
-        type: ref.type,
-        ref: formatRef(ref),
+        type,
+        ref,
         ...(tmdbId ? { tmdbId } : {}),
-        title: item.title?.english?.trim() || item.title?.romaji?.trim() || "",
-        year: item.seasonYear ?? null,
+        title: named?.title || item.title?.english?.trim() || item.title?.romaji?.trim() || "",
+        year: named ? named.year : (item.seasonYear ?? null),
         overview: plainDescription(item.description),
         posterUrl: item.coverImage?.extraLarge ?? item.coverImage?.large ?? null,
         backdropUrl: item.bannerImage ?? null,
         ...(item.averageScore ? { rating: item.averageScore / 10 } : {}),
-        available: avail.get(formatRef(ref)) ?? [],
+        available: providers,
         ...(label ? { badge: label } : {}),
       };
     });
+  }
+
+  /**
+   * The show's name and first year for AniList later seasons, by entry: TMDB's (cached and
+   * not rate limited, unlike AniList), as AniList's own name is the season's ("… Season 2").
+   */
+  private async showNames(anilistIds: number[]): Promise<Map<number, { title: string; year: number | null }>> {
+    const ids = this.anime!.ids;
+    const named = await Promise.all(
+      anilistIds.map(async (id) => {
+        const tmdbTv = ids.anilist(id)?.tmdbTv;
+        const show = tmdbTv ? await this.tmdb.show(tmdbTv).catch(() => null) : null;
+        return show?.name ? ([[id, { title: show.name, year: yearOf(show.first_air_date) }]] as const) : [];
+      }),
+    );
+    return new Map(named.flat());
   }
 
   /**
@@ -739,18 +773,22 @@ export class CatalogService {
    * when AniList doesn't have it (or can't answer), it's for adults, or `ref` has the
    * wrong type.
    */
-  async anilistTitle(userId: string, ref: TitleRef) {
+  async anilistTitle(userId: string, requested: TitleRef) {
+    // A show is all its seasons, under its first: a later season's ref opens the show.
+    const ref = await this.anilistShowRef(requested);
     const media = await this.anilistMedia(ref);
     if (!media) return null;
     const ids = this.anime!.ids;
+    // Films too: their TMDB id, backdrop and logo come from the id list.
     await ids.ready().catch(() => {});
     const entry = ids.anilist(media.id);
+    const seasonIds = ref.type === "show" ? ids.seasons(media.id) : [media.id];
     const tmdbId = ref.type === "movie" ? entry?.tmdbMovie : entry?.tmdbTv;
     const [backdropUrl, certification, recommendations, related] = await Promise.all([
       this.tmdbBackdrop(ref.type, tmdbId).then((url) => url ?? media.bannerImage ?? null),
       this.anilistCertification(ref),
       this.anilistCards((media.recommendations?.nodes ?? []).map((n) => n.mediaRecommendation).filter((m) => !!m && m.type === "ANIME" && !m.isAdult) as AnilistHomeItem[], 20),
-      this.relatedCards(media),
+      this.relatedCards(media, new Set(seasonIds)),
     ]);
     const studios = media.studios?.nodes.filter((s) => s.isAnimationStudio).map((s) => s.name) ?? [];
     const trailerKey = media.trailer?.site === "youtube" && media.trailer.id ? media.trailer.id : null;
@@ -805,47 +843,126 @@ export class CatalogService {
         remind: remindOf(anilistUpcoming(media, "movie", Date.now()), mine.reminded),
       };
     }
-    const [files, watched] = await Promise.all([this.library.filesFor(ref), this.progress.forShow(userId, ref)]);
-    const aired = airedEpisodes(media);
-    const episodeCount = Math.min(MAX_ANILIST_EPISODES, media.episodes ?? aired);
-    const mine = await this.mine(userId, ref);
+    const seasons = await this.anilistSeasons(userId, media, seasonIds);
+    const latest = seasons[seasons.length - 1]!.media ?? media;
+    const mine = await this.mineOfShow(userId, seasonIds.map((id) => ({ ...ref, id })));
+    const single = seasons.length === 1;
     return {
       type: "show" as const,
       ...common,
       firstAirDate: isoDate(media.startDate),
-      lastAirDate: media.status === "FINISHED" ? isoDate(media.endDate) : null,
-      status: showStatus(media.status),
-      seasons:
-        episodeCount > 0
-          ? [
-              {
-                season: 1,
-                name: "Episodes",
-                episodeCount,
-                airDate: isoDate(media.startDate),
-                posterUrl: common.posterUrl,
-                availableEpisodes: new Set(files.filter((f) => f.season === 1).map((f) => f.episode)).size,
-              },
-            ]
-          : [],
-      available: [...new Set(files.map((f) => f.provider))],
+      // Where it stands now: its latest season's.
+      lastAirDate: latest.status === "FINISHED" ? isoDate(latest.endDate) : null,
+      // A new season announced for a show that's aired: returning, as TMDB says, not "Planned".
+      status: showStatus(latest.status === "NOT_YET_RELEASED" && seasons.length > 1 ? "RELEASING" : latest.status),
+      anime: { ...common.anime, nextEpisode: latest.nextAiringEpisode ? { episode: latest.nextAiringEpisode.episode, airsAt: latest.nextAiringEpisode.airingAt * 1000 } : null },
+      seasons: seasons
+        .filter((s) => s.episodeCount > 0)
+        .map((s) => ({
+          season: s.season,
+          name: single ? "Episodes" : `Season ${s.season}`,
+          episodeCount: s.episodeCount,
+          airDate: s.airDate,
+          posterUrl: s.posterUrl ?? common.posterUrl,
+          availableEpisodes: new Set(s.files.filter((f) => f.season === 1).map((f) => f.episode)).size,
+        })),
+      available: [...new Set(seasons.flatMap((s) => s.files.map((f) => f.provider)))],
       /** Where the Play button should go: an in-progress episode, else the next unwatched one. */
-      upNext: anilistUpNext(files, watched, aired, episodeCount),
+      upNext: anilistUpNext(seasons),
       inWatchlist: mine.listed,
       /** This person's thumbs: "down", "up", "love", or null. */
       myRating: mine.rating,
-      remind: remindOf(anilistUpcoming(media, "show", Date.now()), mine.reminded),
+      remind: remindOf(anilistUpcoming(latest, "show", Date.now()), mine.reminded),
     };
   }
 
   /**
-   * An AniList show's one season, shaped like `season`. Episodes are AniList's numbers;
-   * where Fribb's list maps the title to TMDB, names, synopses, stills and air dates come
-   * from TMDB's matching episodes. Episodes still to come are listed up to the announced
-   * count. Null for any other season, or a title `anilistTitle` wouldn't show.
+   * An AniList show's seasons for its page: each one's episode count (AniList's for the
+   * first and latest, which the page fetches anyway; TMDB's numbering in between, AniList's
+   * where TMDB can't say), its files and this person's progress, as its own entry keeps them.
    */
-  async anilistSeason(userId: string, ref: TitleRef, seasonNumber: number) {
-    if (ref.type !== "show" || seasonNumber !== 1) return null;
+  private async anilistSeasons(userId: string, first: AnilistTitle, seasonIds: number[]) {
+    const { ids, anilist } = this.anime!;
+    const lastId = seasonIds[seasonIds.length - 1]!;
+    const [latest, tmdbShow] = await Promise.all([
+      lastId === first.id ? first : anilist.title(lastId).catch(() => null),
+      seasonIds.length > 2 && ids.anilist(first.id)?.tmdbTv ? this.tmdb.show(ids.anilist(first.id)!.tmdbTv!).catch(() => null) : null,
+    ]);
+    // A season is often announced while the one before it is still airing: that one's
+    // count so far comes from AniList too, not from its place in the show.
+    const prevId = seasonIds.length > 2 && latest?.status === "NOT_YET_RELEASED" ? seasonIds[seasonIds.length - 2]! : null;
+    const previous = prevId ? await anilist.title(prevId).catch(() => null) : null;
+    return Promise.all(
+      seasonIds.map(async (id, i) => {
+        const ref: TitleRef = { source: "anilist", type: "show", id };
+        const media = i === 0 ? first : id === lastId ? latest : id === prevId ? previous : null;
+        const [files, watched, count] = await Promise.all([
+          this.library.filesFor(ref),
+          this.progress.forShow(userId, ref),
+          media ? Math.min(MAX_ANILIST_EPISODES, media.episodes ?? airedEpisodes(media)) : this.middleSeasonCount(id, tmdbShow),
+        ]);
+        const entry = ids.anilist(id);
+        const tmdbSeason = entry?.tmdbOffset === 0 ? tmdbShow?.seasons.find((s) => s.season_number === entry.tmdbSeason) : undefined;
+        return {
+          season: i + 1,
+          media,
+          episodeCount: count,
+          /** Out so far: a season between the first and latest (bar one still airing) is out in full. */
+          aired: media ? airedEpisodes(media) : count,
+          airDate: media ? isoDate(media.startDate) : (tmdbSeason?.air_date ?? null),
+          posterUrl: media ? (media.coverImage?.extraLarge ?? media.coverImage?.large ?? null) : imageUrl(tmdbSeason?.poster_path, "w342"),
+          files,
+          watched,
+        };
+      }),
+    );
+  }
+
+  /**
+   * How many episodes a season between a show's first and latest has: from TMDB's numbering
+   * (up to the next entry in its TMDB season, or the end of it), else AniList's count.
+   */
+  private async middleSeasonCount(anilistId: number, tmdbShow: TmdbShow | null): Promise<number> {
+    const ids = this.anime!.ids;
+    const entry = ids.anilist(anilistId);
+    if (entry?.tmdbTv && entry.tmdbSeason !== undefined && tmdbShow) {
+      const next = ids.show(entry.tmdbTv).find((e) => e.tmdbSeason === entry.tmdbSeason && e.tmdbOffset > entry.tmdbOffset);
+      const end = next ? next.tmdbOffset : tmdbShow.seasons.find((s) => s.season_number === entry.tmdbSeason)?.episode_count;
+      if (end && end > entry.tmdbOffset) return Math.min(MAX_ANILIST_EPISODES, end - entry.tmdbOffset);
+    }
+    const media = await this.anime!.anilist.media(anilistId).catch(() => null);
+    return Math.min(MAX_ANILIST_EPISODES, media?.episodes ?? 0);
+  }
+
+  /**
+   * On this person's list, and reminded, under the show or (from before) any of its seasons;
+   * their rating of the show, else of the first season they rated on its own.
+   */
+  private async mineOfShow(userId: string, refs: TitleRef[]) {
+    const all = await Promise.all(refs.map((r) => this.mine(userId, r)));
+    return { listed: all.some((m) => m.listed), reminded: all.some((m) => m.reminded), rating: all.find((m) => m.rating)?.rating ?? null };
+  }
+
+  /** An AniList show's ref, by its first season (see `AnimeIds.seasons`); other refs as they are. */
+  private async anilistShowRef(ref: TitleRef): Promise<TitleRef> {
+    if (ref.source !== "anilist" || ref.type !== "show" || !this.anime) return ref;
+    await this.anime.ids.ready().catch(() => {});
+    return { ...ref, id: this.anime.ids.showOf(ref.id).id };
+  }
+
+  /**
+   * A season of an AniList show, shaped like `season`: its AniList entry (season 1 is the
+   * show's own), numbered as AniList numbers it; where Fribb's list maps it to TMDB, names,
+   * synopses, stills and air dates come from TMDB's matching episodes. Episodes still to
+   * come are listed up to the announced count. Null for a season the show doesn't have, or
+   * a title `anilistTitle` wouldn't show.
+   */
+  async anilistSeason(userId: string, requested: TitleRef, seasonNumber: number) {
+    if (requested.type !== "show") return null;
+    const show = await this.anilistShowRef(requested);
+    const entryId = this.anime?.ids.seasonEntry(show.id, seasonNumber);
+    if (!entryId) return null;
+    const ref: TitleRef = { ...show, id: entryId };
     const media = await this.anilistMedia(ref);
     if (!media) return null;
     const aired = airedEpisodes(media);
@@ -858,9 +975,10 @@ export class CatalogService {
       this.progress.forShow(userId, ref),
     ]);
     const watched = new Map(progress.filter((p) => p.season === 1).map((p) => [p.episode, p]));
+    const single = this.anime!.ids.seasons(show.id).length === 1;
     return {
-      season: 1,
-      name: "Episodes",
+      season: seasonNumber,
+      name: single ? "Episodes" : `Season ${seasonNumber}`,
       overview: "",
       airDate: isoDate(media.startDate),
       posterUrl: media.coverImage?.extraLarge ?? media.coverImage?.large ?? null,
@@ -868,7 +986,7 @@ export class CatalogService {
         const tmdb = tmdbEpisodes.get(n);
         const airsAt = upcoming.get(n);
         return {
-          season: 1,
+          season: seasonNumber,
           episode: n,
           name: tmdb?.name || `Episode ${n}`,
           overview: tmdb?.overview ?? "",
@@ -913,9 +1031,9 @@ export class CatalogService {
   }
 
   /** Cards for a title's other seasons, films and spin-offs, sequels first, each labelled. */
-  private async relatedCards(media: AnilistTitle): Promise<TitleCard[]> {
+  private async relatedCards(media: AnilistTitle, ownSeasons: Set<number>): Promise<TitleCard[]> {
     const edges = (media.relations?.edges ?? [])
-      .filter((e) => e.node && e.node.type === "ANIME" && !e.node.isAdult && e.node.format !== "MUSIC" && RELATION_LABELS[e.relationType ?? ""])
+      .filter((e) => e.node && !ownSeasons.has(e.node.id) && e.node.type === "ANIME" && !e.node.isAdult && e.node.format !== "MUSIC" && RELATION_LABELS[e.relationType ?? ""])
       .sort((a, b) => RELATION_ORDER.indexOf(a.relationType!) - RELATION_ORDER.indexOf(b.relationType!));
     const label = new Map(edges.map((e) => [e.node!.id, RELATION_LABELS[e.relationType!]]));
     return this.anilistCards(
@@ -1342,11 +1460,54 @@ export class CatalogService {
     return findCandidates(this.library, this.settings(), target);
   }
 
+  /**
+   * What's part-watched, newest first, minus episodes already passed: a partial S1E4 is
+   * stale once a later episode of the show was finished after it (Next Up has the show then).
+   */
+  private async livePartials(userId: string): Promise<ProgressRow[]> {
+    await this.anime?.ids.ready().catch(() => {});
+    const [partial, completed] = await Promise.all([this.progress.inProgress(userId, 100), this.progress.recentlyCompletedEpisodes(userId, 500)]);
+    // One finished row per entry: an AniList show's seasons each have their own.
+    const finished = new Map<string, ProgressRow[]>();
+    for (const r of completed) finished.set(this.showKey(r), [...(finished.get(this.showKey(r)) ?? []), r]);
+    return partial.filter((r) => {
+      if (r.mediaType !== "episode") return true;
+      const at = this.showPosition(r);
+      return !(finished.get(this.showKey(r)) ?? []).some((done) => {
+        const d = this.showPosition(done);
+        const later = d.season > at.season || (d.season === at.season && d.episode > at.episode);
+        return later && done.updatedAt > r.updatedAt;
+      });
+    });
+  }
+
+  /** The show a row belongs to: an AniList season's row is its show's (see `AnimeIds.showOf`). */
+  private showKey(r: ProgressRow): string {
+    return formatRef(r.source === "anilist" && this.anime ? { source: "anilist", type: "show", id: this.anime.ids.showOf(r.titleId).id } : targetRef(r));
+  }
+
+  /** Where a row is in its show, numbered as the show is (an AniList season's entry keeps its own as season 1). */
+  private showPosition(r: ProgressRow): { season: number; episode: number } {
+    const season = r.source === "anilist" && this.anime ? this.anime.ids.showOf(r.titleId).season : r.season;
+    return { season: season ?? 0, episode: r.episode ?? 0 };
+  }
+
   private async continueWatching(userId: string): Promise<ContinueCard[]> {
     const hidden = await this.progress.hiddenFilter(userId);
-    const rows = (await this.progress.inProgress(userId)).filter((r) => !hidden(r));
+    // One card a title: a show with several episodes part-watched shows the latest one.
+    const seen = new Set<string>();
+    const rows = (await this.livePartials(userId))
+      .filter((r) => !hidden(r))
+      .filter((r) => {
+        const key = this.showKey(r);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, 20);
     const cards = await Promise.all(rows.map((row) => this.continueCard(row).catch(() => null)));
-    return cards.filter((c): c is ContinueCard => c !== null);
+    // Two seasons of an AniList show in progress are one show: its latest row (rows come newest first).
+    return onceEach(cards.filter((c): c is ContinueCard => c !== null));
   }
 
   private async continueCard(row: ProgressRow): Promise<ContinueCard> {
@@ -1354,7 +1515,7 @@ export class CatalogService {
       const ref = targetRef(row);
       const card = (await this.anilistRefCards([ref])).get(formatRef(ref));
       if (!card) throw new Error(`AniList has no ${ref.type} ${ref.id}`);
-      const episode = row.mediaType === "episode" ? { episode: await this.anilistEpisodeRef(row.titleId, row.episode) } : {};
+      const episode = row.mediaType === "episode" ? { episode: await this.anilistEpisodeRef(row.titleId, row.episode!) } : {};
       return { ...card, ...episode, positionMs: row.positionMs, durationMs: row.durationMs };
     }
     if (row.mediaType === "movie") {
@@ -1397,10 +1558,15 @@ export class CatalogService {
       this.titleCards(showRefs),
       showRefs.some((r) => r.source === "anilist") ? this.anilistRefCards(showRefs.filter((r) => r.source === "anilist")) : Promise.resolve(new Map<string, TitleCard>()),
     ]);
-    const topShows = s.topShows.flatMap((t) => {
+    // An AniList show's seasons are one show: their time and episodes added together.
+    const merged = new Map<string, TitleCard & { minutes: number; episodes: number }>();
+    for (const t of s.topShows) {
       const card = tmdbCards.get(t.ref) ?? anilistCards.get(t.ref);
-      return card ? [{ ...card, minutes: t.minutes, episodes: t.episodes }] : [];
-    });
+      if (!card) continue;
+      const seen = merged.get(card.ref);
+      merged.set(card.ref, seen ? { ...seen, minutes: seen.minutes + t.minutes, episodes: seen.episodes + t.episodes } : { ...card, minutes: t.minutes, episodes: t.episodes });
+    }
+    const topShows = [...merged.values()].sort((a, b) => b.minutes - a.minutes);
     // Genres from TMDB's details (cached) of the most-watched titles; AniList's have their own.
     const genres = await Promise.all(
       refs(s.topTitles).map(async (ref, i) => {
@@ -1418,9 +1584,27 @@ export class CatalogService {
   }
 
   private async nextUp(userId: string): Promise<ContinueCard[]> {
-    const inProgressShows = new Set((await this.progress.inProgress(userId, 100)).filter((r) => r.mediaType === "episode").map((r) => formatRef(targetRef(r))));
+    const inProgressShows = new Set((await this.livePartials(userId)).filter((r) => r.mediaType === "episode").map((r) => this.showKey(r)));
     const hidden = await this.progress.hiddenFilter(userId);
-    const latest = (await this.progress.recentlyCompletedEpisodes(userId)).filter((r) => !inProgressShows.has(formatRef(targetRef(r))) && !hidden(r));
+    // One row per AniList entry comes back: a show's seasons are one show, from its furthest
+    // episode (not the one rewatched last); when it was last watched orders the shows.
+    const byShow = new Map<string, { row: ProgressRow; lastAt: number }>();
+    for (const r of await this.progress.recentlyCompletedEpisodes(userId, 100)) {
+      const key = this.showKey(r);
+      const had = byShow.get(key);
+      if (!had) {
+        byShow.set(key, { row: r, lastAt: r.updatedAt });
+        continue;
+      }
+      const [a, b] = [this.showPosition(r), this.showPosition(had.row)];
+      if (a.season > b.season || (a.season === b.season && a.episode > b.episode)) had.row = r;
+      had.lastAt = Math.max(had.lastAt, r.updatedAt);
+    }
+    const latest = [...byShow.entries()]
+      .filter(([key, { row }]) => !inProgressShows.has(key) && !hidden(row))
+      .sort((a, b) => b[1].lastAt - a[1].lastAt)
+      .slice(0, 30)
+      .map(([, { row }]) => row);
     const cards = await Promise.all(
       latest.map(async (row) => {
         try {
@@ -1436,48 +1620,71 @@ export class CatalogService {
         }
       }),
     );
-    return cards.filter((c) => c !== null) as ContinueCard[];
+    return onceEach(cards.filter((c) => c !== null) as ContinueCard[]);
   }
 
   /**
-   * The aired episode after S{season}E{episode}: TMDB's, crossing into the next season;
-   * an AniList show's next episode in its one season.
+   * The aired episode after S{season}E{episode}: TMDB's, crossing into the next season; an
+   * AniList show's in the same AniList entry, then its next season's first once out. The
+   * show is as the library keeps it (each AniList season its own entry, see `entryTarget`);
+   * the episode is as the apps number it, with `stored` where that differs.
    */
-  async nextEpisode(show: TitleRef, season: number, episode: number): Promise<EpisodeRef | null> {
+  async nextEpisode(show: TitleRef, season: number, episode: number): Promise<(EpisodeRef & { stored?: { titleId: number; season: number; episode: number } }) | null> {
     if (show.source === "anilist") {
-      const media = await this.anilistMedia(show);
-      if (!media || season !== 1 || episode + 1 > airedEpisodes(media)) return null;
-      return this.anilistEpisodeRef(show.id, episode + 1);
+      if (season !== 1) return null;
+      const next = await this.anilistEpisodeAfter(show.id, episode);
+      return next && { ...(await this.anilistEpisodeRef(next.titleId, next.episode)), stored: { titleId: next.titleId, season: 1, episode: next.episode } };
     }
     return this.episodeAfter(await this.tmdb.show(show.id), season, episode);
   }
 
+  /** The aired episode after an AniList entry's `episode`: its own next, else its next season's first. */
+  private async anilistEpisodeAfter(anilistId: number, episode: number): Promise<{ titleId: number; episode: number } | null> {
+    const media = await this.anilistMedia({ source: "anilist", type: "show", id: anilistId });
+    if (!media) return null;
+    if (episode + 1 <= airedEpisodes(media)) return { titleId: anilistId, episode: episode + 1 };
+    if (episode < (media.episodes ?? Infinity) || media.status !== "FINISHED") return null;
+    const ids = this.anime!.ids;
+    const at = ids.showOf(anilistId);
+    const following = ids.seasonEntry(at.id, at.season + 1);
+    const nextMedia = following ? await this.anilistMedia({ source: "anilist", type: "show", id: following }) : null;
+    return nextMedia && airedEpisodes(nextMedia) > 0 ? { titleId: following!, episode: 1 } : null;
+  }
+
   /** Up Next for an AniList show: the episode after the furthest one watched, once it's out. */
   private async anilistNextUp(userId: string, row: ProgressRow): Promise<ContinueCard | null> {
-    const ref = targetRef(row);
-    const media = await this.anilistMedia(ref);
-    if (!media || row.season !== 1 || row.episode + 1 > airedEpisodes(media)) return null;
-    const next = row.episode + 1;
-    const done = await this.progress.get(userId, { source: "anilist", mediaType: "episode", titleId: row.titleId, season: 1, episode: next });
+    if (row.season !== 1 || row.episode === null) return null;
+    const next = await this.anilistEpisodeAfter(row.titleId, row.episode);
+    if (!next) return null;
+    const done = await this.progress.get(userId, { source: "anilist", mediaType: "episode", titleId: next.titleId, season: 1, episode: next.episode });
     if (done?.completed) return null;
-    const [card] = await this.anilistCards([media], 1);
+    const card = (await this.anilistRefCards([targetRef(row)])).get(formatRef(targetRef(row)));
     if (!card) return null;
-    return { ...card, episode: await this.anilistEpisodeRef(row.titleId, next), positionMs: 0, durationMs: 0 };
+    return { ...card, episode: await this.anilistEpisodeRef(next.titleId, next.episode), positionMs: 0, durationMs: 0 };
   }
 
-  /** An AniList show's episode, named (and pictured) from TMDB's where the id list maps it. */
+  /**
+   * An AniList entry's episode as the apps number it (the show's season it is), named (and
+   * pictured) from TMDB's where the id list maps it.
+   */
   private async anilistEpisodeRef(anilistId: number, episode: number): Promise<EpisodeRef> {
     const tmdb = (await this.tmdbEpisodesFor(anilistId, [episode]).catch(() => null))?.get(episode);
-    return { season: 1, episode, name: tmdb?.name || `Episode ${episode}`, stillUrl: imageUrl(tmdb?.still_path, "w780") };
+    const season = this.anime?.ids.showOf(anilistId).season ?? 1;
+    return { season, episode, name: tmdb?.name || `Episode ${episode}`, stillUrl: imageUrl(tmdb?.still_path, "w780") };
   }
 
-  /** Cards for AniList titles, by `formatRef`, from AniList's (cached) data; ones it can't answer for are left out. */
+  /**
+   * Cards for AniList titles, by the `formatRef` asked for, from AniList's (cached) data; ones
+   * it can't answer for are left out. A season's ref gets its show's card.
+   */
   private async anilistRefCards(refs: TitleRef[]): Promise<Map<string, TitleCard>> {
     if (!this.anime || !refs.length) return new Map();
     await this.anime.ids.ready().catch(() => {});
-    const media = (await Promise.all(refs.map((r) => this.anilistMedia(r).catch(() => null)))).filter((m): m is AnilistTitle => !!m);
-    const cards = await this.anilistCards(media, media.length);
-    return new Map(cards.map((c) => [c.ref, c]));
+    const media = await Promise.all(refs.map((r) => this.anilistMedia(r).catch(() => null)));
+    const found = refs.flatMap((r, i) => (media[i] ? [{ ref: r, media: media[i]! }] : []));
+    // One batch (availability is one query), a card per ref: each keeps its own entry's artwork.
+    const cards = await this.anilistCards(found.map((f) => f.media), found.length, undefined, { perItem: true });
+    return new Map(found.map((f, i) => [formatRef(f.ref), cards[i]!] as const));
   }
 
   private async episodeAfter(show: TmdbShow, season: number, episode: number): Promise<EpisodeRef | null> {
@@ -1526,7 +1733,8 @@ export class CatalogService {
         }
       }),
     );
-    return cards.filter((c): c is TitleCard => c !== null);
+    // A show listed, and one of its seasons listed on its own before: once.
+    return onceEach(cards.filter((c): c is TitleCard => c !== null));
   }
 
   /** Library titles, newest first (by when their files were added). */
@@ -1541,19 +1749,28 @@ export class CatalogService {
       const entry = ids?.anilist(i.titleId);
       return type === "movie" ? entry?.tmdbMovie : entry?.tmdbTv;
     };
-    const titleRefs = items.map((i): TitleRef => ({ source: i.source, type, id: i.titleId }));
+    // An AniList show's later season is the show (named as TMDB names it), once.
+    const anilistShow = (i: (typeof items)[number]) => (i.source === "anilist" && type === "show" && ids ? ids.showOf(i.titleId) : null);
+    const titleRefs = items.map((i): TitleRef => ({ source: i.source, type, id: anilistShow(i)?.id ?? i.titleId }));
     const refs = titleRefs.map(formatRef);
-    const avail = await this.library.availability(titleRefs);
-    return items.map((i, n) => ({
-      type,
-      ref: refs[n]!,
-      ...(tmdbIdOf(i) ? { tmdbId: tmdbIdOf(i) } : {}),
-      title: i.title,
-      year: i.year,
-      posterUrl: imageUrl(i.posterPath, "w342"),
-      backdropUrl: imageUrl(i.backdropPath, "w780"),
-      available: avail.get(refs[n]!) ?? [],
-    }));
+    const stored = titleRefs.flatMap((r) => (r.source === "anilist" && type === "show" && ids ? ids.seasons(r.id).map((id) => ({ ...r, id })) : [r]));
+    const [avail, names] = await Promise.all([
+      this.library.availability(stored),
+      this.anime ? this.showNames(items.filter((i) => (anilistShow(i)?.season ?? 1) > 1).map((i) => i.titleId)) : new Map<number, { title: string; year: number | null }>(),
+    ]);
+    const providers = (r: TitleRef) => [...new Set(stored.filter((x) => x.source === r.source && ids?.showOf(x.id).id === r.id).flatMap((x) => avail.get(formatRef(x)) ?? []))];
+    return onceEach(
+      items.map((i, n) => ({
+        type,
+        ref: refs[n]!,
+        ...(tmdbIdOf(i) ? { tmdbId: tmdbIdOf(i) } : {}),
+        title: names.get(i.titleId)?.title ?? i.title,
+        year: names.get(i.titleId)?.year ?? i.year,
+        posterUrl: imageUrl(i.posterPath, "w342"),
+        backdropUrl: imageUrl(i.backdropPath, "w780"),
+        available: titleRefs[n]!.source === "anilist" && type === "show" ? providers(titleRefs[n]!) : (avail.get(refs[n]!) ?? []),
+      })),
+    );
   }
 
   /**
@@ -1674,19 +1891,28 @@ function airedEpisodes(media: AnilistTitle): number {
   return Math.max(0, Math.min(MAX_ANILIST_EPISODES, aired));
 }
 
-/** `showUpNext` for an AniList show: its one season, numbered as AniList numbers it. */
-function anilistUpNext(files: { season: number | null; episode: number | null }[], watched: ProgressRow[], aired: number, episodeCount: number) {
-  const owned = files.filter((f) => f.season === 1 && f.episode !== null);
-  const at = (episode: number, positionMs = 0) => ({ season: 1, episode, positionMs, available: owned.some((f) => f.episode === episode) });
-  const mine = watched.filter((w) => w.season === 1);
+/**
+ * `showUpNext` for an AniList show, across its seasons (each numbered as AniList numbers
+ * it): the episode in progress, else the one after the furthest watched (into the next
+ * season once that's out), else the first the library has, else the first.
+ */
+function anilistUpNext(seasons: { season: number; aired: number; episodeCount: number; files: { season: number | null; episode: number | null }[]; watched: ProgressRow[] }[]) {
+  const owned = seasons.flatMap((s) => s.files.filter((f) => f.season === 1 && f.episode !== null).map((f) => ({ season: s.season, episode: f.episode! })));
+  const at = (season: number, episode: number, positionMs = 0) => ({ season, episode, positionMs, available: owned.some((f) => f.season === season && f.episode === episode) });
+  const mine = seasons.flatMap((s) => s.watched.filter((w) => w.season === 1 && w.episode !== null).map((w) => ({ ...w, season: s.season })));
   const inProgress = mine.filter(isResumable).sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  if (inProgress) return at(inProgress.episode!, inProgress.positionMs);
-  const furthest = mine.filter((w) => w.completed).sort((a, b) => b.episode! - a.episode!)[0];
-  if (furthest && furthest.episode! < aired) return at(furthest.episode! + 1);
+  if (inProgress) return at(inProgress.season, inProgress.episode!, inProgress.positionMs);
+  const furthest = mine.filter((w) => w.completed).sort((a, b) => b.season - a.season || b.episode! - a.episode!)[0];
+  if (furthest) {
+    const season = seasons.find((s) => s.season === furthest.season)!;
+    if (furthest.episode! < season.aired) return at(season.season, furthest.episode! + 1);
+    const following = seasons.find((s) => s.season === furthest.season + 1);
+    if (following && following.aired > 0) return at(following.season, 1);
+  }
   // Nothing watched yet (or all of it): the first episode the library has, else the first.
-  const firstOwned = owned.sort((a, b) => a.episode! - b.episode!)[0];
-  if (firstOwned) return at(firstOwned.episode!);
-  return episodeCount > 0 ? at(1) : null;
+  const firstOwned = owned.sort((a, b) => a.season - b.season || a.episode - b.episode)[0];
+  if (firstOwned) return at(firstOwned.season, firstOwned.episode);
+  return seasons[0] && seasons[0].episodeCount > 0 ? at(1, 1) : null;
 }
 
 const VIDEO_ORDER = ["Trailer", "Teaser", "Clip", "Featurette", "Behind the Scenes"];

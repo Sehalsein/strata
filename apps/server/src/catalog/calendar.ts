@@ -3,7 +3,7 @@ import { timed } from "../api/timing";
 import type { Library } from "../library";
 import type { ProgressStore } from "../progress";
 import type { Anilist } from "./anime/anilist";
-import type { AnimeEntry, AnimeIds } from "./anime/ids";
+import { entryTarget, type AnimeEntry, type AnimeIds } from "./anime/ids";
 import { resolveEpisode } from "./anime/match";
 import { formatRef, parseRef, tmdbRef, type TitleRef } from "./ref";
 import { imageUrl, type Tmdb, type TmdbSeason, type TmdbShow } from "./tmdb";
@@ -155,7 +155,10 @@ export class CalendarService {
       candidates.map(async (e) => {
         const ref = parseRef(e.ref);
         if (!ref) return;
-        const check = timed("ready-check", () => this.readyElsewhere({ ref, season: e.play?.season, episode: e.play?.episode })).catch(() => false);
+        // Discovery searches an AniList season by its own entry, as the library keeps it.
+        const at = this.anime && ref.source === "anilist" && e.play ? entryTarget(this.anime.ids, { source: ref.source, mediaType: "episode", titleId: ref.id, ...e.play }) : null;
+        const target = at ? { ref: { ...ref, id: at.titleId }, season: at.season, episode: at.episode } : { ref, season: e.play?.season, episode: e.play?.episode };
+        const check = timed("ready-check", () => this.readyElsewhere(target)).catch(() => false);
         // A release search can take seconds: the calendar doesn't wait for a slow one. It
         // carries on in the background, so the next look has its answer from the cache.
         runtime.background(check);
@@ -233,7 +236,12 @@ export class CalendarService {
           const s = await this.tmdb.show(r.titleId).catch(() => null);
           if (s) found = { title: s.name, poster: imageUrl(s.poster_path, "w342"), backdrop: imageUrl(s.backdrop_path, "w780"), tmdbId: s.id, next: showUpcoming(s, isoDate(today - DAY_S)) };
         } else if (this.anime) {
-          const m = await this.anime.anilist.title(r.titleId).catch(() => null);
+          // A show's next episode is its latest season's.
+          await this.anime.ids.ready().catch(() => {});
+          const latestId = r.type === "show" ? this.anime.ids.seasons(r.titleId).at(-1)! : r.titleId;
+          // The latest season is an entry of its own, rated on its own.
+          if (latestId !== r.titleId && !(await this.allowed(userId, { ...ref, id: latestId }).catch(() => false))) return null;
+          const m = await this.anime.anilist.title(latestId).catch(() => null);
           if (m && !m.isAdult) {
             const tmdbId = this.anime.ids.anilist(r.titleId)?.tmdbTv;
             found = { title: m.title.english || m.title.romaji || "", poster: m.coverImage?.large ?? null, backdrop: m.bannerImage ?? null, ...(tmdbId ? { tmdbId } : {}), next: anilistUpcoming(m, r.type, today * 1000) };
@@ -288,14 +296,16 @@ export class CalendarService {
     const [fromAnilist, fromTmdb, anilistShows] = await Promise.all([
       this.animeEpisodes(anime, animeEntries, from, to).catch(() => [] as CalendarEpisode[]),
       Promise.all(other.map((s) => this.tmdbEpisodes(s, isoDate(from), isoDate(to)).catch(() => [] as CalendarEpisode[]))).then((l) => l.flat()),
-      this.anilistShowEpisodes(anilistIds, from, to).catch(() => [] as CalendarEpisode[]),
+      this.anilistShowEpisodes(userId, anilistIds, from, to).catch(() => [] as CalendarEpisode[]),
     ]);
     const key = (e: CalendarEpisode) => e.airsAt ?? `${e.airDate}T23:59:59Z`;
     const all = [...fromAnilist, ...fromTmdb, ...anilistShows];
     await Promise.all(
       all.map(async (e) => {
         const show = parseRef(e.ref);
-        e.available = !!show && e.season !== null && (await this.library.filesFor(show, e.season, e.episode)).length > 0;
+        if (!show || e.season === null) return void (e.available = false);
+        const at = this.anime && show.source === "anilist" ? entryTarget(this.anime.ids, { source: show.source, mediaType: "episode", titleId: show.id, season: e.season, episode: e.episode }) : null;
+        e.available = (await this.library.filesFor(at ? { ...show, id: at.titleId } : show, at?.season ?? e.season, e.episode)).length > 0;
       }),
     );
     return all.sort((a, b) => key(a).localeCompare(key(b)) || a.title.localeCompare(b.title));
@@ -327,23 +337,33 @@ export class CalendarService {
   }
 
   /** Episodes of AniList shows on the list, from AniList's schedule: numbered as AniList numbers them. */
-  private async anilistShowEpisodes(anilistIds: number[], from: number, to: number): Promise<CalendarEpisode[]> {
+  private async anilistShowEpisodes(userId: string, anilistIds: number[], from: number, to: number): Promise<CalendarEpisode[]> {
     if (!anilistIds.length || !this.anime) return [];
     const { anilist, ids } = this.anime;
-    const airing = await anilist.airing(anilistIds, from, to);
+    // Each show (by its first season, however it's listed) and every one of its seasons the
+    // profile may see: content limits are per AniList entry, and a later season can be rated higher.
+    const allIds = [...new Set(anilistIds.flatMap((id) => ids.seasons(ids.showOf(id).id)))];
+    // The listed ids were checked already; only the seasons they bring in are asked about.
+    const checked = new Set(anilistIds);
+    const seasonIds = (
+      await Promise.all(allIds.map(async (id) => (checked.has(id) || (await this.allowed(userId, { source: "anilist", type: "show", id }).catch(() => false)) ? id : null)))
+    ).filter((id): id is number => id !== null);
+    if (!seasonIds.length) return [];
+    const airing = await anilist.airing(seasonIds, from, to);
     const media = new Map((await Promise.all([...new Set(airing.map((a) => a.mediaId))].map((id) => anilist.title(id).catch(() => null)))).filter((m) => !!m).map((m) => [m!.id, m!]));
     return airing.flatMap((a) => {
       const m = media.get(a.mediaId);
       if (!m || m.isAdult) return [];
       const tmdbId = ids.anilist(a.mediaId)?.tmdbTv;
+      const show = ids.showOf(a.mediaId);
       return [
         {
-          ref: formatRef({ source: "anilist", type: "show", id: a.mediaId }),
+          ref: formatRef({ source: "anilist", type: "show", id: show.id }),
           ...(tmdbId ? { tmdbId } : {}),
           title: m.title.english?.trim() || m.title.romaji?.trim() || "",
           posterUrl: m.coverImage?.extraLarge ?? m.coverImage?.large ?? null,
           backdropUrl: m.bannerImage ?? null,
-          season: 1,
+          season: show.season,
           episode: a.episode,
           name: null,
           airsAt: new Date(a.airingAt * 1000).toISOString(),
