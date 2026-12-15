@@ -40,8 +40,13 @@ public struct Scrubber: View {
     #endif
     #if os(tvOS)
     @FocusState private var focused: Bool
-    /// Where a swipe on the touch surface started from.
+    /// Where a swipe on the touch surface started from: the time, and how far the finger
+    /// had already moved when it counted as a swipe.
     @State private var swipeBase: TimeInterval?
+    @State private var swipeOrigin: CGFloat = 0
+    /// How far a finger can move on the touch surface and still be a click (a click moves
+    /// it a few points): past it, a swipe.
+    private static let clickSlop: CGFloat = 40
     /// A swipe ends in a move command too: that one shouldn't add 10 seconds on top.
     @State private var swipeEnded = Date.distantPast
     /// A swipe the bar's width across moves this share of the title.
@@ -193,14 +198,14 @@ public struct Scrubber: View {
             switch direction {
             case .left:
                 // Left stops the auto-scrub where it got to; otherwise back 10 seconds.
+                forgetRightClick()
                 if autoSpeed > 0 { autoSpeed = 0 } else { scrubValue = max(0, base - step) }
             case .right:
                 if autoSpeed > 0 {
                     // 2×, 3×, 4×, then stopped, the preview held there for select.
                     autoSpeed = autoSpeed < Self.fastestAutoSpeed ? autoSpeed + 1 : 0
                 } else if Date.now.timeIntervalSince(max(lastRightClick, Self.skippedForward)) < Self.doubleClick {
-                    lastRightClick = .distantPast
-                    Self.skippedForward = .distantPast
+                    forgetRightClick()
                     scrubValue = base
                     autoSpeed = 2
                 } else {
@@ -211,11 +216,14 @@ public struct Scrubber: View {
             }
         }
         .onTapGesture {
+            forgetRightClick()
             autoSpeed = 0
             if let scrubValue { commit(scrubValue) } else { onSelect?() }
             scrubValue = nil
         }
-        .onChange(of: focused) { _, isFocused in if !isFocused { autoSpeed = 0; scrubValue = nil; swipeBase = nil } }
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused { autoSpeed = 0; scrubValue = nil; swipeBase = nil; forgetRightClick() }
+        }
         // Moves the preview on while the auto-scrub runs, by the time that's passed.
         .task(id: autoSpeed) {
             guard autoSpeed > 0 else { return }
@@ -310,16 +318,27 @@ public struct Scrubber: View {
             swipeBase = nil
             return
         }
-        // The auto-scrub stops for a real swipe, not the few points a click on the touch
-        // surface can move (the clicks that speed it up).
-        if autoSpeed > 0 {
-            guard abs(travel) > 40 else { return }
+        if swipeBase == nil {
+            // A click moves the finger a few points: that's the click (move command), not
+            // a swipe, so it neither moves the preview nor holds back the click.
+            guard abs(travel) > Self.clickSlop else { return }
+            // A real swipe: it stops the auto-scrub, and a click after it starts afresh.
             autoSpeed = 0
+            forgetRightClick()
+            swipeOrigin = travel
         }
         let base = swipeBase ?? scrubValue ?? position
         swipeBase = base
-        let seconds = Double(travel / max(width, 1)) * duration * Self.swipeShare
+        // From where it counted as a swipe, so the preview doesn't jump by the slop.
+        let seconds = Double((travel - swipeOrigin) / max(width, 1)) * duration * Self.swipeShare
         scrubValue = min(duration, max(0, base + seconds))
+    }
+
+    /// Anything but a second click right (left, select, a swipe, leaving the bar) means
+    /// the next click right is a single one again, not the second of a double click.
+    private func forgetRightClick() {
+        lastRightClick = .distantPast
+        Self.skippedForward = .distantPast
     }
     #endif
 
