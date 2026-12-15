@@ -84,6 +84,7 @@ public struct PlayerChrome: View {
                             .minimumScaleFactor(0.6)
                         ChapterLabel(engine: engine)
                     }
+                    .foregroundStyle(Theme.onArtwork)
                     Spacer(minLength: 0)
                     GlassEffectContainer(spacing: Metrics.space2) {
                         HStack(spacing: Metrics.space4) {
@@ -96,6 +97,7 @@ public struct PlayerChrome: View {
                     }
                 }
                 PlaybackProgress(engine: engine, isPlaying: isPlaying, onSelect: { engine.togglePlay() }, onScrubbing: onScrubbing)
+                    .foregroundStyle(Theme.onArtwork)
                     .prefersDefaultFocus(!focusTracks, in: focusScope)
                     .focused($focus, equals: .scrubber)
                 HStack(spacing: Metrics.space4) {
@@ -139,7 +141,10 @@ public struct PlayerChrome: View {
             .padding(.bottom, Metrics.space10)
             .ignoresSafeArea(edges: [.horizontal, .bottom])
         }
-        .foregroundStyle(Theme.onArtwork)
+        // The text above takes the artwork colour itself. The buttons only take it as their
+        // tint: a foreground style set over them would also hold for the focused button, and
+        // keep its label light on the bright platter. As a tint, the system turns it dark there.
+        .tint(Theme.onArtwork)
         .focusScope(focusScope)
         .onChange(of: focus) { old, new in
             // A menu's options aren't among the controls: focus going from its button to

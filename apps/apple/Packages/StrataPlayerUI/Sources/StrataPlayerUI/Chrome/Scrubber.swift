@@ -231,11 +231,19 @@ public struct Scrubber: View {
 
             HStack(spacing: Metrics.space2) {
                 Text(Self.format(shown))
-                if let isPlaying {
-                    Image(systemName: isPlaying ? "pause.circle" : "play.circle")
-                        .contentTransition(.symbolEffect(.replace))
-                        .accessibilityHidden(true)
+                // The play state, and while the auto-scrub runs, fast-forward and its speed
+                // ("⏩ 2×"), the way players show a fast-forward.
+                HStack(spacing: Metrics.space1) {
+                    if let stateSymbol {
+                        Image(systemName: stateSymbol)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    if let speed = autoScrubSpeed {
+                        Text(verbatim: "\(speed)×")
+                            .contentTransition(.numericText())
+                    }
                 }
+                .accessibilityHidden(true)
                 Spacer()
                 #if !os(tvOS)
                 // The chapter under the playhead, between the times, while dragging.
@@ -296,6 +304,23 @@ public struct Scrubber: View {
     }
     #endif
 
+    /// The auto-scrub's speed while it runs, for the time row; nil when it's off.
+    private var autoScrubSpeed: Int? {
+        #if os(tvOS)
+        autoSpeed > 0 ? autoSpeed : nil
+        #else
+        nil
+        #endif
+    }
+
+    /// The time row's play-state symbol: fast-forward while the auto-scrub runs, else
+    /// play or pause, all in the same ring so one morphs into the other.
+    private var stateSymbol: String? {
+        if autoScrubSpeed != nil { return "forward.circle" }
+        guard let isPlaying else { return nil }
+        return isPlaying ? "pause.circle" : "play.circle"
+    }
+
     /// Small and tabular on the TV, like its player's; the footnote timecode elsewhere.
     private var timeFont: Font {
         #if os(tvOS)
@@ -318,9 +343,14 @@ public struct Scrubber: View {
     /// The TV always has its time bubble; elsewhere the bar shows one only with a frame.
     private static let alwaysShowsReadout = true
     private static let frameWidth: CGFloat = 320
+    /// Room inside the glass, so both lines sit well clear of the capsule's round ends.
+    private static let readoutPadding = EdgeInsets(top: Metrics.space3, leading: Metrics.space6,
+                                                   bottom: Metrics.space3, trailing: Metrics.space6)
     #else
     private static let alwaysShowsReadout = false
     private static let frameWidth: CGFloat = 168
+    private static let readoutPadding = EdgeInsets(top: Metrics.space2, leading: Metrics.space3,
+                                                   bottom: Metrics.space2, trailing: Metrics.space3)
     #endif
 
     private func preview(_ seconds: TimeInterval) -> some View {
@@ -336,23 +366,12 @@ public struct Scrubber: View {
             }
             VStack(spacing: 2) {
                 if let title = chapters.last(where: { $0.start <= seconds })?.title {
-                    Text(title).font(.stFootnote).lineLimit(1).frame(maxWidth: Self.previewHalfWidth * 2 - 2 * Metrics.space3)
+                    Text(title).font(.stFootnote).lineLimit(1).frame(maxWidth: Self.previewHalfWidth * 2 - Self.readoutPadding.leading - Self.readoutPadding.trailing)
                 }
-                HStack(spacing: Metrics.space2) {
-                    #if os(tvOS)
-                    if autoSpeed > 0 {
-                        Label { Text(verbatim: "\(autoSpeed)×") } icon: { Image(systemName: "forward.fill") }
-                            .labelStyle(.titleAndIcon)
-                            .contentTransition(.numericText())
-                    }
-                    #endif
-                    Text(Self.format(seconds))
-                }
-                .font(.stTimecode).lineLimit(1)
+                Text(Self.format(seconds)).font(.stTimecode).lineLimit(1)
             }
             .foregroundStyle(Theme.onArtwork)
-            .padding(.horizontal, Metrics.space3)
-            .padding(.vertical, Metrics.space2)
+            .padding(Self.readoutPadding)
             .modifier(PreviewBackground(onFrame: previewImage != nil))
         }
     }
