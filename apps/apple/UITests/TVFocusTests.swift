@@ -327,4 +327,138 @@ final class TVFocusTests: XCTestCase {
         press(.menu, pause: 2)
         snapshot("10-back-from-player")
     }
+
+    /// Player → Info: the card over the video, Back closes just the card, From Beginning restarts,
+    /// Go to Show leaves the player for the show's page. Plays the first Continue Watching episode.
+    /// Continue Watching: the title's art and logo, with one line on it.
+    func testHomeContinueWatching() {
+        launchSignedIn()
+        XCTAssertTrue(app.buttons["Home"].waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 3)
+        let focused = { self.app.descendants(matching: .any).element(matching: NSPredicate(format: "hasFocus == true")) }
+        press(.right, pause: 1.5)
+        press(.down, pause: 3)
+        print("INFO continue focus: \(focused().label) | \(focused().value as? String ?? "")")
+        snapshot("continue-01-focused")
+        press(.right, pause: 2)
+        snapshot("continue-02-next")
+    }
+
+    /// The aspect button offers Default and Zoomed only while the film shapes are polished,
+    /// and Zoomed can be turned back.
+    func testPlayerAspectMenu() {
+        launchSignedIn()
+        XCTAssertTrue(app.buttons["Home"].waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 3)
+        let focused = { self.app.descendants(matching: .any).element(matching: NSPredicate(format: "hasFocus == true")) }
+        press(.right, pause: 1.5)
+        press(.down, pause: 1.5)
+        press(.select, pause: 12)
+        // The menu buttons' focused element has no label of its own: they're told apart by icon.
+        let focusedIcon = { focused().images.firstMatch.identifier }
+        let menuIcons = ["waveform", "captions.bubble", "gauge.with.dots.needle.67percent", "aspectratio"]
+
+        func openAspect() {
+            press(.playPause, pause: 1.5)
+            for _ in 0..<3 where !menuIcons.contains(focusedIcon()) { press(.up, pause: 1) }
+            for _ in 0..<4 where focusedIcon() != "aspectratio" { press(.right, pause: 0.8) }
+            XCTAssertEqual(focusedIcon(), "aspectratio", "the aspect button should be in the controls")
+            press(.select, pause: 1.5)
+        }
+        // A menu item's text is on an element inside the focused cell.
+        let focusedText = { () -> String in
+            let labelled = focused().descendants(matching: .other).matching(NSPredicate(format: "label != ''")).firstMatch
+            return labelled.exists ? labelled.label : ""
+        }
+        func choose(_ item: String) {
+            for _ in 0..<3 where focusedText() != item { press(.down, pause: 0.8) }
+            for _ in 0..<3 where focusedText() != item { press(.up, pause: 0.8) }
+            XCTAssertEqual(focusedText(), item)
+            press(.select, pause: 2)
+        }
+
+        openAspect()
+        snapshot("aspect-01-menu")
+        let items = app.descendants(matching: .any)
+        XCTAssertTrue(items["Default"].exists, "the menu should offer Default")
+        XCTAssertTrue(items["Zoomed"].exists, "the menu should offer Zoomed")
+        XCTAssertFalse(items.matching(NSPredicate(format: "label CONTAINS '2.39'")).firstMatch.exists, "the film shapes should be held back")
+        choose("Zoomed")
+        snapshot("aspect-02-zoomed")
+
+        openAspect()
+        snapshot("aspect-03-menu-zoomed")
+        choose("Default")
+        snapshot("aspect-04-default")
+        press(.menu, pause: 1)
+    }
+
+    func testPlayerInfoCard() {
+        launchSignedIn()
+        XCTAssertTrue(app.buttons["Home"].waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 3)
+        let focused = { self.app.descendants(matching: .any).element(matching: NSPredicate(format: "hasFocus == true")) }
+        press(.right, pause: 1.5)
+        press(.down, pause: 1.5)
+        print("INFO home focus: \(focused().label)")
+        press(.select, pause: 12)
+        let bottomRow = ["Info", "Change Source", "Episodes", "Next Episode"]
+
+        // Walks focus to Info in the controls and opens the card; play/pause first brings the controls up.
+        func openInfo(_ tag: String, showControls: Bool = true) {
+            if showControls { press(.playPause, pause: 1.5) }
+            for _ in 0..<3 where !bottomRow.contains(focused().label) { press(.down, pause: 1) }
+            for _ in 0..<5 where focused().label != "Info" { press(.left, pause: 0.8) }
+            print("INFO \(tag) focus before select: \(focused().label)")
+            press(.select, pause: 2.5)
+        }
+
+        openInfo("first")
+        snapshot("info-01-card")
+        XCTAssertTrue(app.buttons["Stream Details"].exists, "the Info card should show its tabs")
+
+        // Right to Stream Details: the file's facts, and Change Source in place of the title's actions.
+        press(.right, pause: 1.5)
+        snapshot("info-01b-stream-details")
+        XCTAssertEqual(focused().label, "Stream Details")
+        XCTAssertTrue(app.buttons["Change Source"].exists, "Stream Details should offer Change Source")
+        XCTAssertFalse(app.buttons["From Beginning"].exists, "From Beginning belongs to the Info tab")
+        press(.left, pause: 1.5)
+
+        press(.menu, pause: 2)
+        snapshot("info-02-after-back")
+        XCTAssertFalse(app.buttons["Stream Details"].exists, "Back should close the card")
+        XCTAssertTrue(app.buttons["Info"].exists, "Back should leave the player's controls up")
+        XCTAssertEqual(focused().label, "Info", "Back should put focus on the Info button again")
+
+        openInfo("second", showControls: false)
+        press(.down, pause: 1)
+        print("INFO focus on card: \(focused().label)")
+        snapshot("info-03-from-beginning-focused")
+        press(.select, pause: 4)
+        snapshot("info-04-after-from-beginning")
+        XCTAssertFalse(app.buttons["Stream Details"].exists, "From Beginning should close the card")
+
+        // Stream Details → Change Source: the card closes and the copies list opens (badges per copy).
+        openInfo("third")
+        press(.right, pause: 1.5)
+        snapshot("info-05-stream-details")
+        press(.down, pause: 1)
+        print("INFO focus for change source: \(focused().label)")
+        XCTAssertEqual(focused().label, "Change Source")
+        press(.select, pause: 5)
+        snapshot("info-06-sources")
+        XCTAssertFalse(app.buttons["Stream Details"].exists, "Change Source should close the card")
+        print("INFO sources focus: \(focused().label)")
+        press(.menu, pause: 2.5)
+
+        openInfo("fourth")
+        press(.down, pause: 1)
+        press(.down, pause: 1)
+        print("INFO focus for go to show: \(focused().label)")
+        snapshot("info-07-go-to-focused")
+        press(.select, pause: 5)
+        snapshot("info-08-after-go-to")
+        XCTAssertFalse(app.buttons["Stream Details"].exists, "Go to Show should leave the player")
+    }
 }

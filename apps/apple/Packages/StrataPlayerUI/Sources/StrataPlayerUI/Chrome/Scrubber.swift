@@ -93,178 +93,197 @@ public struct Scrubber: View {
     #endif
 
     public var body: some View {
+        rows
+            .accessibilityElement()
+            .accessibilityLabel(Text("Playback position", bundle: .module))
+            .accessibilityValue(Text("\(Self.spoken(position)) of \(Self.spoken(duration))", bundle: .module))
+            .accessibilityAdjustableAction { direction in
+                onScrub(direction == .increment ? min(duration, position + 10) : max(0, position - 10))
+            }
+    }
+
+    /// The TV's player: the bar, with the times under it. iPhone and iPad, as their TV app's
+    /// player: the elapsed time, the bar and the time left on one line.
+    @ViewBuilder private var rows: some View {
+        #if os(tvOS)
         VStack(alignment: .leading, spacing: Metrics.space2) {
-            GeometryReader { geo in
-                let w = geo.size.width
-                // Every shape keeps the track's height, so nothing drawn here can stretch the bar.
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.25)).frame(height: trackHeight)
-                    Capsule().fill(fill).frame(width: max(trackHeight, w * fraction), height: trackHeight)
-                    ForEach(Array(chapters.enumerated()), id: \.offset) { _, chapter in
-                        if duration > 0, chapter.start > 0, chapter.start < duration {
-                            Rectangle().fill(.white.opacity(0.6))
-                                .frame(width: 2, height: trackHeight + 4)
-                                .offset(x: w * chapter.start / duration - 1)
-                        }
-                    }
-                    #if os(tvOS)
-                    Circle().fill(Theme.onArtwork)
-                        .frame(width: trackHeight * 2.6, height: trackHeight * 2.6)
-                        .shadow(color: .black.opacity(0.3), radius: 4)
-                        .offset(x: w * fraction - trackHeight * 1.3)
-                        .opacity(isActive ? 1 : 0)
-                    #endif
-                }
-                .frame(height: trackHeight)
-                // Above the bar, centred on the playhead and kept on screen. An overlay, so it
-                // can't size the bar: in the stack it stretched the track to its own height.
-                .overlay(alignment: .bottomLeading) {
-                    if let scrubValue, previewImage != nil || Self.alwaysShowsReadout {
-                        preview(scrubValue)
-                            .fixedSize()
-                            .alignmentGuide(.leading) { $0.width / 2 }
-                            .offset(x: min(max(Self.previewHalfWidth, w * fraction), max(Self.previewHalfWidth, w - Self.previewHalfWidth)),
-                                    y: -(trackHeight + Metrics.space3))
-                            .allowsHitTesting(false)
-                    }
-                }
-                .frame(maxHeight: .infinity)
-                // Only the start and end of a drag animate (the bar's thickness); the
-                // playhead itself follows the finger without lag.
-                .animation(.snappy(duration: 0.2), value: scrubValue != nil)
-                .contentShape(Rectangle())
-                #if os(tvOS)
-                .background(RemotePan(isEnabled: focused && duration > 0) { travel in swiped(travel, width: w) })
-                #else
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { g in
-                            guard duration > 0 else { return }
-                            let base = dragBase ?? position
-                            dragBase = base
-                            let moved = Double(g.translation.width / max(w, 1)) * duration
-                            scrubValue = min(duration, max(0, base + moved))
-                        }
-                        .onEnded { g in
-                            // A touch that didn't move leaves playback where it was.
-                            if let scrubValue, abs(g.translation.width) > 1 { commit(scrubValue) }
-                            dragBase = nil
-                            scrubValue = nil
-                        }
-                )
-                #endif
-            }
-            .frame(height: trackHeight * 3)
-            #if os(tvOS)
-            .focusable()
-            .focused($focused)
-            .onMoveCommand { direction in
-                guard duration > 0, swipeBase == nil, Date.now.timeIntervalSince(swipeEnded) > 0.3 else { return }
-                let step: TimeInterval = 10
-                let base = scrubValue ?? position
-                switch direction {
-                case .left:
-                    // Left stops the auto-scrub where it got to; otherwise back 10 seconds.
-                    if autoSpeed > 0 { autoSpeed = 0 } else { scrubValue = max(0, base - step) }
-                case .right:
-                    if autoSpeed > 0 {
-                        // 2×, 3×, 4×, then stopped, the preview held there for select.
-                        autoSpeed = autoSpeed < Self.fastestAutoSpeed ? autoSpeed + 1 : 0
-                    } else if Date.now.timeIntervalSince(max(lastRightClick, Self.skippedForward)) < Self.doubleClick {
-                        lastRightClick = .distantPast
-                        Self.skippedForward = .distantPast
-                        scrubValue = base
-                        autoSpeed = 2
-                    } else {
-                        lastRightClick = .now
-                        scrubValue = min(duration, base + step)
-                    }
-                default: break
-                }
-            }
-            .onTapGesture {
-                autoSpeed = 0
-                if let scrubValue { commit(scrubValue) } else { onSelect?() }
-                scrubValue = nil
-            }
-            .onChange(of: focused) { _, isFocused in if !isFocused { autoSpeed = 0; scrubValue = nil; swipeBase = nil } }
-            // Moves the preview on while the auto-scrub runs, by the time that's passed.
-            .task(id: autoSpeed) {
-                guard autoSpeed > 0 else { return }
-                var last = Date.now
-                while !Task.isCancelled, autoSpeed > 0 {
-                    try? await Task.sleep(for: .milliseconds(50))
-                    guard !Task.isCancelled, let from = scrubValue else { break }
-                    let now = Date.now
-                    let next = from + Double(autoSpeed) * Self.autoScrubStep * now.timeIntervalSince(last)
-                    last = now
-                    scrubValue = min(duration, next)
-                    // The end: stop there, for select to take it or left to come back.
-                    if next >= duration { autoSpeed = 0 }
-                }
-            }
-            #endif
-
-            .onChange(of: scrubValue != nil) { _, scrubbing in
-                onScrubbing(scrubbing)
-                if !scrubbing { previewImage = nil }
-            }
-            // The frame for the 5-second stretch the playhead is in, asked for once it rests a
-            // moment; a newer time cancels this task, and with it the read.
-            .task(id: scrubValue.map { Int($0 / previewStretch) }) {
-                guard let preview, let target = scrubValue else { return }
-                try? await Task.sleep(for: .milliseconds(60))
-                guard !Task.isCancelled else { return }
-                if let image = await preview(target), !Task.isCancelled, scrubValue != nil { previewImage = image }
-            }
-            // Playback has reached the committed time (a seek can land on a keyframe a few
-            // seconds off): follow it again.
-            .onChange(of: position) { _, now in
-                if let committed, abs(now - committed) < 5 { self.committed = nil }
-            }
-            // A seek that never reports (refused, or the stream restarted elsewhere) lets go.
-            .task(id: committed) {
-                guard committed != nil else { return }
-                try? await Task.sleep(for: .seconds(4))
-                if !Task.isCancelled { committed = nil }
-            }
-
-            HStack(spacing: Metrics.space2) {
-                Text(Self.format(shown))
-                // The play state, and while the auto-scrub runs, fast-forward and its speed
-                // ("⏩ 2×"), the way players show a fast-forward.
-                HStack(spacing: Metrics.space1) {
-                    if let stateSymbol {
-                        Image(systemName: stateSymbol)
-                            .contentTransition(.symbolEffect(.replace))
-                    }
-                    if let speed = autoScrubSpeed {
-                        Text(verbatim: "\(speed)×")
-                            .contentTransition(.numericText())
-                    }
-                }
-                .accessibilityHidden(true)
-                Spacer()
-                #if !os(tvOS)
-                // The chapter under the playhead, between the times, while dragging.
-                if let scrubValue, let title = chapters.last(where: { $0.start <= scrubValue })?.title {
-                    Text(title).lineLimit(1)
-                    Spacer()
-                }
-                #endif
-                // Time left, with a minus sign as Apple's players show it.
-                Text(verbatim: "\u{2212}\(Self.format(max(0, duration - shown)))")
-            }
-            .font(timeFont)
-            .foregroundStyle(Theme.onArtwork.opacity(0.8))
+            bar
+            timeRow
         }
-        .accessibilityElement()
-        .accessibilityLabel(Text("Playback position", bundle: .module))
-        .accessibilityValue(Text("\(Self.spoken(position)) of \(Self.spoken(duration))", bundle: .module))
-        .accessibilityAdjustableAction { direction in
-            onScrub(direction == .increment ? min(duration, position + 10) : max(0, position - 10))
+        #else
+        HStack(spacing: Metrics.space3) {
+            Text(Self.format(shown))
+            bar
+            Text(verbatim: "\u{2212}\(Self.format(max(0, duration - shown)))")
+        }
+        .font(timeFont)
+        .foregroundStyle(Theme.onArtwork.opacity(0.8))
+        #endif
+    }
+
+    private var bar: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            // Every shape keeps the track's height, so nothing drawn here can stretch the bar.
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.25)).frame(height: trackHeight)
+                Capsule().fill(fill).frame(width: max(trackHeight, w * fraction), height: trackHeight)
+                ForEach(Array(chapters.enumerated()), id: \.offset) { _, chapter in
+                    if duration > 0, chapter.start > 0, chapter.start < duration {
+                        Rectangle().fill(.white.opacity(0.6))
+                            .frame(width: 2, height: trackHeight + 4)
+                            .offset(x: w * chapter.start / duration - 1)
+                    }
+                }
+                #if os(tvOS)
+                Circle().fill(Theme.onArtwork)
+                    .frame(width: trackHeight * 2.6, height: trackHeight * 2.6)
+                    .shadow(color: .black.opacity(0.3), radius: 4)
+                    .offset(x: w * fraction - trackHeight * 1.3)
+                    .opacity(isActive ? 1 : 0)
+                #endif
+            }
+            .frame(height: trackHeight)
+            // Above the bar, centred on the playhead and kept on screen. An overlay, so it
+            // can't size the bar: in the stack it stretched the track to its own height.
+            .overlay(alignment: .bottomLeading) {
+                if let scrubValue, previewImage != nil || Self.alwaysShowsReadout {
+                    preview(scrubValue)
+                        .fixedSize()
+                        .alignmentGuide(.leading) { $0.width / 2 }
+                        .offset(x: min(max(Self.previewHalfWidth, w * fraction), max(Self.previewHalfWidth, w - Self.previewHalfWidth)),
+                                y: -(trackHeight + Metrics.space3))
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            // Only the start and end of a drag animate (the bar's thickness); the
+            // playhead itself follows the finger without lag.
+            .animation(.snappy(duration: 0.2), value: scrubValue != nil)
+            .contentShape(Rectangle())
+            #if os(tvOS)
+            .background(RemotePan(isEnabled: focused && duration > 0) { travel in swiped(travel, width: w) })
+            #else
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        guard duration > 0 else { return }
+                        let base = dragBase ?? position
+                        dragBase = base
+                        let moved = Double(g.translation.width / max(w, 1)) * duration
+                        scrubValue = min(duration, max(0, base + moved))
+                    }
+                    .onEnded { g in
+                        // A touch that didn't move leaves playback where it was.
+                        if let scrubValue, abs(g.translation.width) > 1 { commit(scrubValue) }
+                        dragBase = nil
+                        scrubValue = nil
+                    }
+            )
+            #endif
+        }
+        .frame(height: trackHeight * 3)
+        #if os(tvOS)
+        .focusable()
+        .focused($focused)
+        .onMoveCommand { direction in
+            guard duration > 0, swipeBase == nil, Date.now.timeIntervalSince(swipeEnded) > 0.3 else { return }
+            let step: TimeInterval = 10
+            let base = scrubValue ?? position
+            switch direction {
+            case .left:
+                // Left stops the auto-scrub where it got to; otherwise back 10 seconds.
+                if autoSpeed > 0 { autoSpeed = 0 } else { scrubValue = max(0, base - step) }
+            case .right:
+                if autoSpeed > 0 {
+                    // 2×, 3×, 4×, then stopped, the preview held there for select.
+                    autoSpeed = autoSpeed < Self.fastestAutoSpeed ? autoSpeed + 1 : 0
+                } else if Date.now.timeIntervalSince(max(lastRightClick, Self.skippedForward)) < Self.doubleClick {
+                    lastRightClick = .distantPast
+                    Self.skippedForward = .distantPast
+                    scrubValue = base
+                    autoSpeed = 2
+                } else {
+                    lastRightClick = .now
+                    scrubValue = min(duration, base + step)
+                }
+            default: break
+            }
+        }
+        .onTapGesture {
+            autoSpeed = 0
+            if let scrubValue { commit(scrubValue) } else { onSelect?() }
+            scrubValue = nil
+        }
+        .onChange(of: focused) { _, isFocused in if !isFocused { autoSpeed = 0; scrubValue = nil; swipeBase = nil } }
+        // Moves the preview on while the auto-scrub runs, by the time that's passed.
+        .task(id: autoSpeed) {
+            guard autoSpeed > 0 else { return }
+            var last = Date.now
+            while !Task.isCancelled, autoSpeed > 0 {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, let from = scrubValue else { break }
+                let now = Date.now
+                let next = from + Double(autoSpeed) * Self.autoScrubStep * now.timeIntervalSince(last)
+                last = now
+                scrubValue = min(duration, next)
+                // The end: stop there, for select to take it or left to come back.
+                if next >= duration { autoSpeed = 0 }
+            }
+        }
+        #endif
+
+        .onChange(of: scrubValue != nil) { _, scrubbing in
+            onScrubbing(scrubbing)
+            if !scrubbing { previewImage = nil }
+        }
+        // The frame for the 5-second stretch the playhead is in, asked for once it rests a
+        // moment; a newer time cancels this task, and with it the read.
+        .task(id: scrubValue.map { Int($0 / previewStretch) }) {
+            guard let preview, let target = scrubValue else { return }
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            if let image = await preview(target), !Task.isCancelled, scrubValue != nil { previewImage = image }
+        }
+        // Playback has reached the committed time (a seek can land on a keyframe a few
+        // seconds off): follow it again.
+        .onChange(of: position) { _, now in
+            if let committed, abs(now - committed) < 5 { self.committed = nil }
+        }
+        // A seek that never reports (refused, or the stream restarted elsewhere) lets go.
+        .task(id: committed) {
+            guard committed != nil else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { committed = nil }
         }
     }
+
+    #if os(tvOS)
+    /// The elapsed time with the play state, and the time left.
+    private var timeRow: some View {
+        HStack(spacing: Metrics.space2) {
+            Text(Self.format(shown))
+            // The play state, and while the auto-scrub runs, fast-forward and its speed
+            // ("⏩ 2×"), the way players show a fast-forward.
+            HStack(spacing: Metrics.space1) {
+                if let stateSymbol {
+                    Image(systemName: stateSymbol)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                if let speed = autoScrubSpeed {
+                    Text(verbatim: "\(speed)×")
+                        .contentTransition(.numericText())
+                }
+            }
+            .accessibilityHidden(true)
+            Spacer()
+            // Time left, with a minus sign as Apple's players show it.
+            Text(verbatim: "\u{2212}\(Self.format(max(0, duration - shown)))")
+        }
+        .font(timeFont)
+        .foregroundStyle(Theme.onArtwork.opacity(0.8))
+    }
+    #endif
 
     /// The stretch of the title one preview frame stands for: wider while the auto-scrub
     /// runs, so each frame has time to come in before the playhead has moved past it.

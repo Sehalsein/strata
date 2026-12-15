@@ -95,21 +95,21 @@ public final class PlayerEngine {
         }
     }
     /// Media time, seconds.
-    public private(set) var position: TimeInterval = 0 {
+    public internal(set) var position: TimeInterval = 0 {
         didSet {
             updateActiveCues()
             updateCurrentChapter()
         }
     }
     /// Full title duration from the server (HLS EVENT playlists grow, so the stream's own duration isn't used).
-    public private(set) var duration: TimeInterval = 0
+    public internal(set) var duration: TimeInterval = 0
     /// Waiting for data (initial load, stall, or a seek restart).
     public private(set) var isBuffering = false
     public private(set) var isMuted = false
     public var rate: Float = 1.0 { didSet { aether.setRate(rate) } }
 
     public private(set) var target: PlaybackTarget?
-    public private(set) var meta: PlaybackMeta?
+    public internal(set) var meta: PlaybackMeta?
     /// The current server session: mode, candidate (source file), reasons, URLs.
     public private(set) var session: PlayResponse?
 

@@ -21,6 +21,8 @@ struct WatchView: View {
     @State private var showSources = false
     /// Apple TV: swipe down brings the controls up with focus on the track buttons.
     @State private var focusTracks = false
+    /// Apple TV: the controls come back with focus on Info, as its card closes.
+    @State private var focusInfo = false
     /// The season's episode list.
     @State private var showEpisodes = false
     #if !os(tvOS)
@@ -139,8 +141,10 @@ struct WatchView: View {
             stateOverlay
 
             // The error and preparing cards have their own buttons; the transport over them would clash.
-            if chromeVisible, !showsStateCard {
-                PlayerChrome(engine: engine, onClose: close, onDetails: { showDetails = true },
+            if chromeVisible, !showsStateCard, showsInfoPanel {
+                infoPanel.transition(.opacity)
+            } else if chromeVisible, !showsStateCard {
+                PlayerChrome(engine: engine, onClose: close, onDetails: openInfo,
                              onPiP: pip.isAvailable ? { pip.toggle() } : nil,
                              // Another copy, also while this one is still trying to start.
                              onSources: request.downloadID == nil ? { showSources = true } : nil,
@@ -152,7 +156,7 @@ struct WatchView: View {
                                  menuOpen = open
                                  if open { hideTask?.cancel() } else { scheduleHide(after: 8) }
                              },
-                             focusTracks: focusTracks,
+                             focusTracks: focusTracks, focusInfo: focusInfo,
                              onEpisodes: isEpisode ? { showEpisodes = true } : nil,
                              onNext: engine.nextEpisode?.available == true ? { playNext() } : nil)
                     .transition(.opacity)
@@ -160,8 +164,12 @@ struct WatchView: View {
 
             // Reads the position itself, so the ticks re-render it and not the whole player.
             #if os(tvOS)
-            PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible,
-                            focus: $promptFocused, onPlay: playNext)
+            // Away while the Info card is up: the card sits where they would, and a skip
+            // button would take focus from it as it came up. Back when the card closes.
+            if !showsInfoPanel {
+                PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible,
+                                focus: $promptFocused, onPlay: playNext)
+            }
             #else
             PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible, onPlay: playNext)
             #endif
@@ -175,7 +183,7 @@ struct WatchView: View {
         #if os(tvOS)
         .onPlayPauseCommand { engine.togglePlay(); showChrome() }
         .onExitCommand {
-            if chromeVisible { setChrome(false) } else { close() }
+            if showDetails { closeInfo() } else if chromeVisible { setChrome(false) } else { close() }
         }
         .onMoveCommand(perform: move)
         // A prompt that went away leaves focus nowhere: back to the surface, so the remote still works.
@@ -192,9 +200,11 @@ struct WatchView: View {
                 Task { await engine.load(target: target, meta: meta, candidateId: candidate.id, startMs: at) }
             }
         }
+        #if !os(tvOS)
         .sheet(isPresented: $showDetails) {
             StreamDetailsPanel(session: engine.session).presentationDetents([.medium])
         }
+        #endif
         .pickerSheet(isPresented: $showEpisodes) {
             EpisodesPanel(engine: engine, client: services.client, onPick: { play(episode: $0) }, onClose: { showEpisodes = false })
         }
@@ -397,6 +407,56 @@ struct WatchView: View {
         Task { await engine.playNext(meta: meta) }
     }
 
+    /// Info: on the TV the card in place of the controls, elsewhere the stream details sheet.
+    private func openInfo() {
+        hideTask?.cancel()
+        withAnimation(.easeOut(duration: 0.25)) { showDetails = true }
+    }
+
+    private var showsInfoPanel: Bool {
+        #if os(tvOS)
+        showDetails
+        #else
+        false
+        #endif
+    }
+
+    #if os(tvOS)
+    @ViewBuilder private var infoPanel: some View {
+        PlayerInfoPanel(engine: engine, client: services.client,
+                        onFromBeginning: playFromBeginning,
+                        onGoToTitle: goToTitle,
+                        onSources: request.downloadID == nil ? { closeInfo(); showSources = true } : nil)
+    }
+
+    /// Back to the controls, which then hide as usual.
+    private func closeInfo() {
+        focusTracks = false
+        focusInfo = true
+        withAnimation(.easeOut(duration: 0.2)) { showDetails = false }
+        scheduleHide(after: 8)
+    }
+
+    private func playFromBeginning() {
+        upNextDismissed = false
+        watchingCredits = false
+        withAnimation(.easeOut(duration: 0.2)) { showDetails = false }
+        setChrome(false)
+        Task {
+            await engine.seek(to: 0)
+            engine.play()
+        }
+    }
+
+    /// The movie's or the show's page, in place of the player.
+    private func goToTitle() {
+        services.coordinator.pendingRoute = .title((engine.target ?? request.target).title)
+        close()
+    }
+    #else
+    @ViewBuilder private var infoPanel: some View { EmptyView() }
+    #endif
+
     private func close() {
         hideTask?.cancel()
         services.watching = nil
@@ -528,7 +588,7 @@ struct WatchView: View {
     /// The controls' fade. Asked for (a tap, a press), it answers quickly both ways; when
     /// they time out on their own it's slower, so the picture doesn't jump while you watch.
     private func setChrome(_ visible: Bool, timedOut: Bool = false) {
-        if !visible { focusTracks = false }
+        if !visible { focusTracks = false; focusInfo = false }
         guard visible != chromeVisible else { return }
         withAnimation(.easeOut(duration: timedOut ? 0.4 : visible ? 0.2 : 0.18)) { chromeVisible = visible }
     }

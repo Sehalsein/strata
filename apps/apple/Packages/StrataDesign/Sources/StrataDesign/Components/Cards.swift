@@ -113,66 +113,165 @@ enum CardSpeech {
     }
 }
 
-/// 16:9 resume card for Continue Watching and Next Up.
-public struct ContinueCard: View {
+/// 16:9 resume card for Continue Watching and Up Next, set as the TV app sets them: the
+/// title's own artwork with its logo (its name where it has none), and one line on the art:
+/// play, how far through, then the episode and the time left. `actions` (the "•••" menu on
+/// iPhone and iPad) sits at the end of that line, outside the card's button.
+public struct ContinueCard<Actions: View>: View {
     let id: String
-    let overline: String?
+    /// The show or film: its logo stands for it on the art.
     let title: String
-    let subtitle: String?
+    /// The episode's name, for VoiceOver (the line has its number).
+    let episodeTitle: String?
+    /// "S1 · E2 · 26m left", or the time left of a film.
+    let line: String?
     let imageURL: URL?
-    let artworkTitle: String?
+    let logoURL: URL?
     let progress: Double?
     let width: CGFloat?
     let action: () -> Void
+    let actions: Actions
 
-    public init(id: String, overline: String?, title: String, subtitle: String?, imageURL: URL?, artworkTitle: String? = nil, progress: Double?, width: CGFloat? = nil, action: @escaping () -> Void) {
+    public init(id: String, title: String, episodeTitle: String? = nil, line: String?, imageURL: URL?, logoURL: URL? = nil, progress: Double?,
+                width: CGFloat? = nil, action: @escaping () -> Void, @ViewBuilder actions: () -> Actions) {
         self.id = id
-        self.overline = overline
         self.title = title
-        self.subtitle = subtitle
+        self.episodeTitle = episodeTitle
+        self.line = line
         self.imageURL = imageURL
-        self.artworkTitle = artworkTitle
+        self.logoURL = logoURL
         self.progress = progress
         self.width = width
         self.action = action
+        self.actions = actions()
     }
+
+    #if os(tvOS)
+    private static var inset: CGFloat { 20 }
+    private static var lineFont: Font { .caption.weight(.semibold) }
+    private static var barWidth: CGFloat { 56 }
+    #else
+    private static var inset: CGFloat { 12 }
+    private static var lineFont: Font { .footnote.weight(.semibold) }
+    private static var barWidth: CGFloat { 28 }
+    #endif
+
+    /// Room at the end of the line for the menu, when there is one.
+    private var hasActions: Bool { Actions.self != EmptyView.self }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: Metrics.cardCaptionGap) {
-            Button(action: action) {
-                ArtworkImage(url: imageURL, aspectRatio: 16 / 9, seed: id, title: imageURL == nil ? (artworkTitle ?? title) : nil)
-                    .overlay(alignment: .bottom) {
-                        if let progress, progress > 0 {
-                            ProgressBar(progress, track: .white.opacity(0.25)).padding(10)
+        Button(action: action) {
+            ArtworkImage(url: imageURL, aspectRatio: 16 / 9, seed: id) {
+                GeometryReader { geo in
+                    ZStack(alignment: .bottomLeading) {
+                        // Darkens the lower half, under the logo and the line.
+                        LinearGradient(stops: [.init(color: .clear, location: 0.3), .init(color: .black.opacity(0.75), location: 1)],
+                                       startPoint: .top, endPoint: .bottom)
+                        VStack(alignment: .leading, spacing: Self.inset * 0.6) {
+                            CardLogo(title: title, url: logoURL,
+                                     maxSize: CGSize(width: geo.size.width * 0.55, height: geo.size.height * 0.3),
+                                     nameSize: geo.size.height * 0.12)
+                            playLine
                         }
+                        .padding(Self.inset)
+                        .padding(.trailing, hasActions ? 28 : 0)
                     }
-                    .overlay(alignment: .center) {
-                        Image(systemName: "play.fill")
-                            .font(.title2)
-                            .foregroundStyle(Theme.onArtwork)
-                            .padding(14)
-                            // Not interactive: the card is the control, the glyph only marks it.
-                            // A still disc, not live glass: glass samples what's behind it on every
-                            // frame, and a rail of these made Home stutter while scrolling.
-                            .background(.black.opacity(0.35), in: .circle)
-                            .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
-                            .opacity(0.9)
-                    }
+                }
             }
-            .cardButtonStyle()
-            // The episode and how far through, not just "Play" and a name.
-            .accessibilityLabel(CardSpeech.join([String(localized: "Play \(title)", bundle: .module), overline, CardSpeech.watched(progress)]))
-            .accessibilityValue(subtitle ?? "")
-
-            VStack(alignment: .leading, spacing: 2) {
-                if let overline { Text(overline).eyebrowStyle() }
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                if let subtitle { Text(subtitle).font(.stFootnote).foregroundStyle(Theme.ink3).lineLimit(1) }
-            }
-            .accessibilityHidden(true)
         }
+        .cardButtonStyle()
+        // The episode and how far through, not just "Play" and a name.
+        .accessibilityLabel(CardSpeech.join([String(localized: "Play \(episodeTitle ?? title)", bundle: .module), episodeTitle != nil ? title : nil, CardSpeech.watched(progress)]))
+        .accessibilityValue(line ?? "")
+        .overlay(alignment: .bottomTrailing) { actions }
         .frame(width: width)
     }
+
+    private var playLine: some View {
+        HStack(spacing: Self.inset * 0.5) {
+            Image(systemName: "play.fill").imageScale(.small)
+            if let progress, progress > 0 {
+                ProgressBar(progress, track: .white.opacity(0.3)).frame(width: Self.barWidth)
+            }
+            if let line { Text(line).lineLimit(1) }
+        }
+        .font(Self.lineFont)
+        .foregroundStyle(Theme.onArtwork)
+        .accessibilityHidden(true)
+    }
+}
+
+extension ContinueCard where Actions == EmptyView {
+    public init(id: String, title: String, episodeTitle: String? = nil, line: String?, imageURL: URL?, logoURL: URL? = nil, progress: Double?,
+                width: CGFloat? = nil, action: @escaping () -> Void) {
+        self.init(id: id, title: title, episodeTitle: episodeTitle, line: line, imageURL: imageURL, logoURL: logoURL, progress: progress,
+                  width: width, action: action) { EmptyView() }
+    }
+}
+
+/// A title's logo on its card's art, at most `maxSize`, sitting on the bottom left; its name
+/// in bold where it has none or the logo can't load. While the logo loads the name is held
+/// back, so it doesn't flash up and give way.
+struct CardLogo: View {
+    let title: String
+    let url: URL?
+    let maxSize: CGSize
+    let nameSize: CGFloat
+
+    private var name: some View {
+        Text(title)
+            .font(.system(size: nameSize, weight: .bold))
+            .foregroundStyle(Theme.onArtwork)
+            .lineLimit(2)
+            .shadow(color: .black.opacity(0.4), radius: 6)
+    }
+
+    private func logo(_ image: Image) -> some View {
+        image.resizable().scaledToFit()
+            .frame(maxWidth: maxSize.width, maxHeight: maxSize.height, alignment: .bottomLeading)
+            .shadow(color: .black.opacity(0.35), radius: 8)
+    }
+
+    #if canImport(UIKit)
+    private static let maxPixel = 600
+    @State private var loaded: (url: URL, image: UIImage)?
+    @State private var failed: URL?
+
+    var body: some View {
+        let image = url.flatMap { url in loaded?.url == url ? loaded?.image : ImagePipeline.shared.cached(url, maxPixel: Self.maxPixel) }
+        Group {
+            if let image {
+                logo(Image(uiImage: image))
+            } else {
+                name.opacity(url == nil || failed == url ? 1 : 0)
+            }
+        }
+        .task(id: url) {
+            guard let url, ImagePipeline.shared.cached(url, maxPixel: Self.maxPixel) == nil else { return }
+            let image = await ImagePipeline.shared.image(url, maxPixel: Self.maxPixel)
+            guard !Task.isCancelled else { return }
+            if let image {
+                withAnimation(.easeOut(duration: 0.2)) { loaded = (url, image) }
+            } else {
+                failed = url
+            }
+        }
+    }
+    #else
+    var body: some View {
+        if let url {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image): logo(image)
+                case .failure: name
+                default: name.hidden()
+                }
+            }
+        } else {
+            name
+        }
+    }
+    #endif
 }
 
 /// tvOS focus for rows of text (episodes, a biography). The system's white focus

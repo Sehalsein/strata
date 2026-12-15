@@ -55,7 +55,6 @@ struct MovieDetailView: View {
             HeroBillboard(id: movie.id,
                           backdropURL: movie.backdropUrl,
                           fallbackURL: movie.posterUrl,
-                          eyebrow: movie.availabilityLabel ?? movie.remind?.text ?? String(localized: "Movie", bundle: .module),
                           title: movie.title,
                           logoURL: movie.logoUrl,
                           meta: [movie.genres.first, movie.yearText, movie.runtimeText, movie.certification, movie.ratings.tmdbStar(movie.ratingText)].compactMap { $0 },
@@ -68,7 +67,7 @@ struct MovieDetailView: View {
                     if let choice = playChoice(movie) {
                         // A resume carries its progress in the button.
                         let resume = movie.progress.flatMap { $0.isResumable ? $0 : nil }
-                        PlayButton(choice.label, maxWidth: Metrics.isPadOrTV ? nil : .infinity, size: Metrics.heroControlSize,
+                        PlayButton(choice.label, maxWidth: Metrics.isTV ? nil : .infinity, size: Metrics.heroControlSize,
                                    progress: resume?.fraction, progressLabel: resume.flatMap { Formatting.remaining(ms: $0.remainingMs) }) {
                             services.play(choice, title: movie.title, artworkURL: movie.backdropUrl ?? movie.posterUrl, logoURL: movie.logoUrl)
                         }
@@ -296,9 +295,10 @@ struct TrailerButton: View {
     #endif
 }
 
-/// The hero's actions. On iPhone: Play across the width with an icon-over-caption row
-/// under it (My List, Rate, Trailer, Download, Share), like HBO Max and Netflix. On iPad
-/// and the TV: Play and the labelled or icon buttons in one row.
+/// The hero's actions. On iPhone and iPad: Play across the width with an icon-over-caption
+/// row under it (My List, Rate, Trailer, Download, Share), like HBO Max and Netflix; on
+/// iPad in a column as wide as the logo, so a row of big labelled buttons doesn't crowd
+/// the art. On the TV: Play and the round buttons in one row.
 struct HeroActions<Play: View, Rest: View>: View {
     let play: Play
     let rest: Rest
@@ -310,17 +310,12 @@ struct HeroActions<Play: View, Rest: View>: View {
 
     var body: some View {
         #if os(iOS)
-        if Metrics.isPad {
+        VStack(spacing: Metrics.space3) {
             play
-            rest
-        } else {
-            VStack(spacing: Metrics.space3) {
-                play
-                HStack(alignment: .top, spacing: 0) { rest }
-                    .environment(\.captionedActions, true)
-            }
-            .frame(maxWidth: .infinity)
+            HStack(alignment: .top, spacing: 0) { rest }
+                .environment(\.captionedActions, true)
         }
+        .frame(maxWidth: Metrics.heroActionsWidth)
         #else
         play
         rest

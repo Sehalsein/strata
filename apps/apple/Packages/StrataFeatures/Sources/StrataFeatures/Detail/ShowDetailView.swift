@@ -76,7 +76,6 @@ struct ShowDetailView: View {
             HeroBillboard(id: show.id,
                           backdropURL: show.backdropUrl,
                           fallbackURL: show.posterUrl,
-                          eyebrow: show.availabilityLabel ?? show.remind?.text ?? String(localized: "Show", bundle: .module),
                           title: show.title,
                           logoURL: show.logoUrl,
                           meta: [show.genres.first, show.yearRangeText, show.certification, seasonCount(show), show.ratings.tmdbStar(show.ratingText)].compactMap { $0 },
@@ -88,7 +87,7 @@ struct ShowDetailView: View {
                     if let choice = (playOptions ?? TitleActions.libraryPlay(show)).choice {
                         // Resuming the Up Next episode: its progress rides in the button, like a movie's.
                         let resume = resumeProgress(show)
-                        PlayButton(choice.label, maxWidth: Metrics.isPadOrTV ? nil : .infinity, size: Metrics.heroControlSize,
+                        PlayButton(choice.label, maxWidth: Metrics.isTV ? nil : .infinity, size: Metrics.heroControlSize,
                                    progress: resume?.fraction, progressLabel: resume.flatMap { Formatting.remaining(ms: $0.remainingMs) }) {
                             services.play(choice, title: show.title, artworkURL: show.backdropUrl, logoURL: show.logoUrl)
                         }

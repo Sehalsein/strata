@@ -206,31 +206,29 @@ struct ShelfRail: View {
             // A server that sends `seeAll` has cut the rail to the household's length already.
             ForEach(shelf.kind == .continue || shelf.seeAll != nil ? shelf.items : Array(shelf.items.prefix(Metrics.railLimit))) { card in
                 if shelf.kind == .continue {
+                    // The title's own art and logo, not the episode's still: the line says which episode.
                     ContinueCard(id: card.id,
-                                 overline: card.episode != nil ? card.title : card.yearText,
-                                 title: card.episode?.name ?? card.title,
-                                 subtitle: continueSubtitle(card),
-                                 imageURL: card.episode?.stillUrl ?? card.backdropUrl,
-                                 artworkTitle: card.title,
+                                 title: card.title,
+                                 episodeTitle: card.episode?.name,
+                                 line: continueSubtitle(card),
+                                 imageURL: card.backdropUrl ?? card.episode?.stillUrl,
+                                 logoURL: card.logoUrl,
                                  progress: card.progressFraction,
                                  width: Metrics.landscapeWidth) {
                         if let request = card.watchRequest() { services.play(request) }
-                    }
-                    #if os(iOS)
-                    // Visible on touch, not only behind a long press.
-                    .overlay(alignment: .topTrailing) {
+                    } actions: {
+                        #if os(iOS)
+                        // Visible on touch, not only behind a long press: at the end of the card's line.
                         Menu { actions(for: card) } label: {
                             Image(systemName: "ellipsis")
-                                .font(.subheadline.weight(.bold))
+                                .font(.footnote.weight(.bold))
                                 .foregroundStyle(Theme.onArtwork)
-                                .frame(width: 30, height: 30)
-                                .background(.black.opacity(0.45), in: .circle)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel(Text("More Options", bundle: .module))
+                        #endif
                     }
-                    #endif
                     .contextMenu { actions(for: card) }
                 } else {
                     NavigationLink(value: card.route) {
@@ -619,7 +617,7 @@ struct HeroCarousel: View {
 
     private func hero(_ card: TitleCard) -> some View {
         // iPhone gets one line of facts; Apple TV and iPad also have room for the synopsis.
-        HeroBillboard(id: card.id, backdropURL: card.backdropUrl, fallbackURL: card.posterUrl, eyebrow: card.eyebrow, title: card.title, logoURL: card.logoUrl,
+        HeroBillboard(id: card.id, backdropURL: card.backdropUrl, fallbackURL: card.posterUrl, title: card.title, logoURL: card.logoUrl,
                       meta: meta(card), badges: roomy ? card.badge.map { [$0] } ?? [] : [],
                       overview: roomy ? card.overview : nil, paged: true, featured: true) {
             // Play when the server can play it now; otherwise the wide button opens it.

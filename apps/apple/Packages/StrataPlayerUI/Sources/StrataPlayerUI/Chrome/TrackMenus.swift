@@ -2,14 +2,16 @@ import SwiftUI
 import StrataDesign
 import StrataKit
 
-/// A round glass icon button for player controls.
+/// A round glass icon button for player controls; in a `PlayerControlGroup`, a plain icon
+/// in the group's glass.
 public struct PlayerIconButton: View {
     let systemImage: String
     let label: String
     let size: Size
     let action: () -> Void
 
-    public enum Size { case regular, large }
+    /// `medium`: the skip buttons beside play on iPhone and iPad.
+    public enum Size { case regular, medium, large }
 
     public init(_ label: String, systemImage: String, size: Size = .regular, action: @escaping () -> Void) {
         self.label = label
@@ -22,32 +24,8 @@ public struct PlayerIconButton: View {
         Button(action: action) {
             PlayerIcon(systemImage: systemImage, size: size)
         }
-        .buttonStyle(.strataGlass)
-        .buttonBorderShape(.circle)
+        .playerIconStyle()
         .accessibilityLabel(label)
-    }
-}
-
-/// A glass button with an icon and a word, for the controls that need saying.
-public struct PlayerTextButton: View {
-    let title: String
-    let systemImage: String
-    let action: () -> Void
-
-    public init(_ title: String, systemImage: String, action: @escaping () -> Void) {
-        self.title = title
-        self.systemImage = systemImage
-        self.action = action
-    }
-
-    public var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.stCallout.weight(.semibold))
-                .padding(.horizontal, Metrics.space1)
-                .frame(minHeight: 30)
-        }
-        .buttonStyle(.strataGlass)
     }
 }
 
@@ -61,14 +39,71 @@ struct PlayerIcon: View {
         let font: Font = size == .large ? .title : .system(size: 24, weight: .semibold)
         let side: CGFloat = size == .large ? 72 : 36
         #else
-        let font: Font = size == .large ? .title.weight(.semibold) : .body.weight(.semibold)
-        let side: CGFloat = size == .large ? 52 : 30
+        // Play and the skips are large in the middle of the picture, as in the TV app's player.
+        let font: Font = switch size {
+        case .large: .system(size: 40, weight: .semibold)
+        case .medium: .system(size: 28, weight: .medium)
+        case .regular: .body.weight(.semibold)
+        }
+        let side: CGFloat = switch size {
+        case .large: 76
+        case .medium: 52
+        case .regular: 30
+        }
         #endif
         Image(systemName: systemImage)
             .font(font)
             .frame(width: side, height: side)
             .contentTransition(.symbolEffect(.replace))
     }
+}
+
+/// Several player buttons sharing one glass capsule, as the TV app's player groups them on
+/// iPhone and iPad (Picture in Picture with AirPlay; speed, audio and subtitles). The buttons
+/// and menus in it drop their own glass.
+public struct PlayerControlGroup<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    public init(@ViewBuilder content: @escaping () -> Content) { self.content = content }
+
+    public var body: some View {
+        HStack(spacing: Metrics.space1) { content() }
+            .padding(.horizontal, Metrics.space1)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .environment(\.inPlayerControlGroup, true)
+    }
+}
+
+extension EnvironmentValues {
+    /// Inside a `PlayerControlGroup`: its glass is the buttons'.
+    @Entry var inPlayerControlGroup = false
+}
+
+/// A player icon button's look: its own round glass, or a plain icon in its group's.
+private struct PlayerIconStyle: ViewModifier {
+    @Environment(\.inPlayerControlGroup) private var grouped
+
+    func body(content: Content) -> some View {
+        if grouped {
+            content.buttonStyle(GroupedIconButtonStyle())
+        } else {
+            content.buttonStyle(.strataGlass).buttonBorderShape(.circle)
+        }
+    }
+}
+
+/// An icon in a group's glass: as much room around it as a round glass button has, dimmed
+/// while pressed.
+struct GroupedIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(7)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
+extension View {
+    func playerIconStyle() -> some View { modifier(PlayerIconStyle()) }
 }
 
 /// Audio track picker. Switching re-plans the stream at the current position.
@@ -94,8 +129,7 @@ public struct AudioMenu: View {
         } label: {
             PlayerIcon(systemImage: "waveform", size: .regular)
         }
-        .buttonStyle(.strataGlass)
-        .buttonBorderShape(.circle)
+        .playerIconStyle()
         .disabled(engine.audioTracks.count < 2)
         .accessibilityLabel(Text("Audio", bundle: .module))
     }
@@ -157,18 +191,20 @@ public struct SubtitleMenu: View {
         } label: {
             PlayerIcon(systemImage: engine.captionsEnabled ? "captions.bubble.fill" : "captions.bubble", size: .regular)
         }
-        .buttonStyle(.strataGlass)
-        .buttonBorderShape(.circle)
+        .playerIconStyle()
         .disabled(engine.subtitleTracks.isEmpty)
         .accessibilityLabel(Text("Subtitles", bundle: .module))
     }
 }
 
 /// Playback speed picker.
-/// Default, Zoomed, or the picture cropped to a film shape.
+/// Default or Zoomed, and, once they're polished, the picture cropped to a film shape.
 public struct AspectMenu: View {
     let engine: PlayerEngine
     public init(engine: PlayerEngine) { self.engine = engine }
+
+    /// The film shapes (2.39, 1.85, 4:3…), held back while they're polished.
+    static let offersCrops = false
 
     public var body: some View {
         Menu {
@@ -180,20 +216,21 @@ public struct AspectMenu: View {
                 Text("Zoomed", bundle: .module).tag(PictureMode.zoomed)
             }
             .pickerStyle(.inline)
-            Picker(String(localized: "Aspect Ratio", bundle: .module), selection: Binding(
-                get: { engine.pictureMode },
-                set: { engine.pictureMode = $0 }
-            )) {
-                ForEach(AspectRatio.allCases) { ratio in
-                    Text(verbatim: "\(ratio.title)  \(ratio.name)").tag(PictureMode.crop(ratio))
+            if Self.offersCrops {
+                Picker(String(localized: "Aspect Ratio", bundle: .module), selection: Binding(
+                    get: { engine.pictureMode },
+                    set: { engine.pictureMode = $0 }
+                )) {
+                    ForEach(AspectRatio.allCases) { ratio in
+                        Text(verbatim: "\(ratio.title)  \(ratio.name)").tag(PictureMode.crop(ratio))
+                    }
                 }
+                .pickerStyle(.inline)
             }
-            .pickerStyle(.inline)
         } label: {
             PlayerIcon(systemImage: "aspectratio", size: .regular)
         }
-        .buttonStyle(.strataGlass)
-        .buttonBorderShape(.circle)
+        .playerIconStyle()
         .accessibilityLabel(Text("Aspect Ratio", bundle: .module))
     }
 }
@@ -224,8 +261,7 @@ public struct SpeedMenu: View {
         } label: {
             PlayerIcon(systemImage: "gauge.with.dots.needle.67percent", size: .regular)
         }
-        .buttonStyle(.strataGlass)
-        .buttonBorderShape(.circle)
+        .playerIconStyle()
         .accessibilityLabel(Text("Speed", bundle: .module))
     }
 }

@@ -1,20 +1,23 @@
 import SwiftUI
 
 /// Remote artwork clipped to a card shape, with the strata placeholder while
-/// loading and when there is no image.
-public struct ArtworkImage: View {
+/// loading and when there is no image. `overlay` is drawn on the art, inside its shape:
+/// on Apple TV it lifts with the art as the card takes focus.
+public struct ArtworkImage<Overlay: View>: View {
     let url: URL?
     let aspectRatio: CGFloat
     let seed: String
     let title: String?
     let cornerRadius: CGFloat
+    let overlay: Overlay
 
-    public init(url: URL?, aspectRatio: CGFloat, seed: String, title: String? = nil, cornerRadius: CGFloat = Metrics.cardRadius) {
+    public init(url: URL?, aspectRatio: CGFloat, seed: String, title: String? = nil, cornerRadius: CGFloat = Metrics.cardRadius, @ViewBuilder overlay: () -> Overlay) {
         self.url = url
         self.aspectRatio = aspectRatio
         self.seed = seed
         self.title = title
         self.cornerRadius = cornerRadius
+        self.overlay = overlay()
     }
 
     public var body: some View {
@@ -26,6 +29,7 @@ public struct ArtworkImage: View {
                     StrataPlaceholder(seed: seed, title: title)
                 }
             }
+            .overlay { overlay }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             #if os(tvOS)
@@ -35,6 +39,12 @@ public struct ArtworkImage: View {
     }
 }
 
+
+extension ArtworkImage where Overlay == EmptyView {
+    public init(url: URL?, aspectRatio: CGFloat, seed: String, title: String? = nil, cornerRadius: CGFloat = Metrics.cardRadius) {
+        self.init(url: url, aspectRatio: aspectRatio, seed: seed, title: title, cornerRadius: cornerRadius) { EmptyView() }
+    }
+}
 
 /// Missing-artwork fill: three horizontal bands (the brand's layers) with the
 /// title set over them. Variant is stable per `seed`.
