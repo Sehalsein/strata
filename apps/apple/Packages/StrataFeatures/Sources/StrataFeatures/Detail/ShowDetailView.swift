@@ -87,7 +87,7 @@ struct ShowDetailView: View {
                     if let choice = (playOptions ?? TitleActions.libraryPlay(show)).choice {
                         // Resuming the Up Next episode: its progress rides in the button, like a movie's.
                         let resume = resumeProgress(show)
-                        PlayButton(choice.label, maxWidth: Metrics.isTV ? nil : .infinity, size: Metrics.heroControlSize,
+                        PlayButton(choice.label, maxWidth: Metrics.heroPlayWidth, size: Metrics.heroControlSize,
                                    progress: resume?.fraction, progressLabel: resume.flatMap { Formatting.remaining(ms: $0.remainingMs) }) {
                             services.play(choice, title: show.title, artworkURL: show.backdropUrl, logoURL: show.logoUrl)
                         }
@@ -96,7 +96,7 @@ struct ShowDetailView: View {
                         #endif
                     }
                 } rest: {
-                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
+                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: true, size: Metrics.heroControlSize) {
                         Task { await toggleWatchlist(show) }
                     }
                     .sensoryFeedback(.selection, trigger: listTaps)
@@ -107,7 +107,7 @@ struct ShowDetailView: View {
                     if let remind = show.remind { RemindButton(ref: show.ref, reminder: remind) }
                     // Only when the server has sources to show.
                     if let sources = playOptions?.sources, !sources.isEmpty {
-                        GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) { showUpNextSources = true }
+                        GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: true, size: Metrics.heroControlSize) { showUpNextSources = true }
                     }
                     if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
                     #if os(iOS)

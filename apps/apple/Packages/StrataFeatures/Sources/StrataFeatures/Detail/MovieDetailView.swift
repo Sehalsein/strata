@@ -67,7 +67,7 @@ struct MovieDetailView: View {
                     if let choice = playChoice(movie) {
                         // A resume carries its progress in the button.
                         let resume = movie.progress.flatMap { $0.isResumable ? $0 : nil }
-                        PlayButton(choice.label, maxWidth: Metrics.isTV ? nil : .infinity, size: Metrics.heroControlSize,
+                        PlayButton(choice.label, maxWidth: Metrics.heroPlayWidth, size: Metrics.heroControlSize,
                                    progress: resume?.fraction, progressLabel: resume.flatMap { Formatting.remaining(ms: $0.remainingMs) }) {
                             services.play(choice, title: movie.title, artworkURL: movie.backdropUrl ?? movie.posterUrl, logoURL: movie.logoUrl)
                         }
@@ -77,7 +77,7 @@ struct MovieDetailView: View {
                             #endif
                     }
                 } rest: {
-                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
+                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: true, size: Metrics.heroControlSize) {
                         Task { await toggleWatchlist(movie) }
                     }
                     .sensoryFeedback(.selection, trigger: listTaps)
@@ -88,7 +88,7 @@ struct MovieDetailView: View {
                     if let remind = movie.remind { RemindButton(ref: movie.ref, reminder: remind) }
                     // Only when the server has sources to show.
                     if let sources = playOptions?.sources, !sources.isEmpty {
-                        GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) { showSources = true }
+                        GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: true, size: Metrics.heroControlSize) { showSources = true }
                     }
                     #if os(iOS)
                     if playChoice(movie) != nil {
@@ -262,7 +262,7 @@ struct DetailSkeleton: View {
     }
 }
 
-/// Opens the trailer on YouTube. Labeled where there's room, icon-only on iPhone.
+/// Opens the trailer on YouTube: a round glass button, or a captioned icon on iPhone.
 /// Not on tvOS, which has no browser to hand YouTube links to.
 struct TrailerButton: View {
     let url: URL
@@ -282,23 +282,20 @@ struct TrailerButton: View {
     #if !os(tvOS)
     private var plain: some View {
         Link(destination: url) {
-            if Metrics.isPad {
-                Label(String(localized: "Trailer", bundle: .module), systemImage: "play.rectangle").font(.stHeadline).frame(minHeight: 30)
-            } else {
-                Image(systemName: "play.rectangle").font(.stHeadline).frame(minHeight: 30)
-            }
+            Image(systemName: "play.rectangle").font(.stHeadline).frame(minHeight: 30)
         }
         .buttonStyle(.strataGlass)
+        .buttonBorderShape(.circle)
         .controlSize(.large)
+        .tint(Theme.ink)
         .accessibilityLabel(Text("Trailer", bundle: .module))
     }
     #endif
 }
 
-/// The hero's actions. On iPhone and iPad: Play across the width with an icon-over-caption
-/// row under it (My List, Rate, Trailer, Download, Share), like HBO Max and Netflix; on
-/// iPad in a column as wide as the logo, so a row of big labelled buttons doesn't crowd
-/// the art. On the TV: Play and the round buttons in one row.
+/// The hero's actions. On iPhone: Play in the middle with an icon-over-caption row under it
+/// (My List, Rate, Trailer, Download, Share), across the width. On iPad and the TV: Play and
+/// round Liquid Glass buttons in one row, like Home's hero.
 struct HeroActions<Play: View, Rest: View>: View {
     let play: Play
     let rest: Rest
@@ -310,12 +307,17 @@ struct HeroActions<Play: View, Rest: View>: View {
 
     var body: some View {
         #if os(iOS)
-        VStack(spacing: Metrics.space3) {
+        if Metrics.isPad {
             play
-            HStack(alignment: .top, spacing: 0) { rest }
-                .environment(\.captionedActions, true)
+            rest
+        } else {
+            VStack(spacing: Metrics.space3) {
+                play
+                HStack(alignment: .top, spacing: 0) { rest }
+                    .environment(\.captionedActions, true)
+            }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: Metrics.heroActionsWidth)
         #else
         play
         rest
@@ -339,10 +341,13 @@ struct ShareTitleButton: View {
                 .buttonStyle(CaptionButtonStyle())
             } else {
                 ShareLink(item: url, subject: Text(title), message: Text(title)) {
-                    Label(String(localized: "Share", bundle: .module), systemImage: "square.and.arrow.up").font(.stHeadline).frame(minHeight: 30)
+                    Image(systemName: "square.and.arrow.up").font(.stHeadline).frame(minHeight: 30)
                 }
                 .buttonStyle(.strataGlass)
+                .buttonBorderShape(.circle)
                 .controlSize(.large)
+                .tint(Theme.ink)
+                .accessibilityLabel(Text("Share", bundle: .module))
             }
         }
     }

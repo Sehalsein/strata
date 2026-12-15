@@ -597,14 +597,8 @@ struct HeroCarousel: View {
     }
     private func isListed(_ card: TitleCard) -> Bool { listed[key(card)] ?? watchlist.contains(key(card)) }
 
-    /// Wide like the TV app's: the row's width on iPhone, a generous fixed width on iPad.
-    private var primaryWidth: CGFloat {
-        #if os(iOS)
-        roomy ? 280 : .infinity
-        #else
-        300
-        #endif
-    }
+    /// A set width, as in the TV app (the title pages' Play on iPhone and iPad); wider on the TV.
+    private var primaryWidth: CGFloat { Metrics.heroPlayWidth ?? 300 }
 
     /// A size down from the detail pages' buttons on the TV, so the hero's text leads.
     private var heroControlSize: ControlSize {
@@ -634,7 +628,7 @@ struct HeroCarousel: View {
                         .labelStyle(TrailingIconLabelStyle())
                         .font(.stHeadline)
                         .padding(.horizontal, Metrics.space2)
-                        .frame(maxWidth: primaryWidth, minHeight: 30)
+                        .frame(minWidth: primaryWidth, minHeight: 30)
                 }
                 .buttonStyle(.strataGlass)
                 .controlSize(heroControlSize)

@@ -21,7 +21,7 @@ struct RemindButton: View {
     var body: some View {
         GlassButton(on ? String(localized: "Reminder Set", bundle: .module) : String(localized: "Remind Me", bundle: .module),
                     systemImage: on ? "bell.fill" : "bell",
-                    iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
+                    iconOnly: true, size: Metrics.heroControlSize) {
             Task { await toggle() }
         }
         .accessibilityHint(reminder.text.map { Text("Notifies you when it comes out: \($0)", bundle: .module) } ?? Text("Notifies you when it comes out", bundle: .module))

@@ -213,6 +213,7 @@ public struct PlayerChrome: View {
                 AirPlayRoutePicker()
                     .frame(width: 30, height: 30)
                     .padding(7)
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
             Spacer(minLength: Metrics.space2)
             #if os(iOS)
@@ -243,29 +244,15 @@ public struct PlayerChrome: View {
 
     private var isWaiting: Bool { engine.isBuffering || engine.status == .loading }
 
+    /// The player is landscape on iPhone (`PlayerOrientation`), so one layout: the title
+    /// across from the track menus, the scrubber, then the buttons that need words.
     private var bottomBar: some View {
         VStack(alignment: .leading, spacing: Metrics.space3) {
-            if isShort {
-                // Landscape iPhone: the title keeps to one line beside the menus, so the bar
-                // can't grow up into the play button in the middle.
-                HStack(alignment: .bottom, spacing: Metrics.space4) {
-                    nowPlaying(titleLines: 1)
-                    Spacer(minLength: Metrics.space2)
-                    trackMenus
-                }
-            } else {
-                // The track menus across from the title where both fit, else under it.
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .bottom, spacing: Metrics.space4) {
-                        nowPlaying(titleLines: 2).fixedSize(horizontal: true, vertical: false)
-                        Spacer(minLength: Metrics.space2)
-                        trackMenus
-                    }
-                    VStack(alignment: .leading, spacing: Metrics.space3) {
-                        nowPlaying(titleLines: 2)
-                        trackMenus
-                    }
-                }
+            HStack(alignment: .bottom, spacing: Metrics.space4) {
+                // One line on a phone, so the bar can't grow up into the play button.
+                nowPlaying(titleLines: isShort ? 1 : 2)
+                Spacer(minLength: Metrics.space2)
+                trackMenus
             }
             PlaybackProgress(engine: engine, onScrubbing: onScrubbing)
             wordButtons
@@ -286,7 +273,8 @@ public struct PlayerChrome: View {
         }
     }
 
-    /// A phone on its side: little height between the bars and the play button.
+    /// A phone (always on its side in the player): little height between the bars and the
+    /// play button.
     private var isShort: Bool {
         #if os(iOS)
         verticalSizeClass == .compact
@@ -304,10 +292,9 @@ public struct PlayerChrome: View {
         }
     }
 
-    /// Info, Change Source, Episodes and Next Episode, in words, as on the TV; onto a second
-    /// line on a narrow screen.
+    /// Info, Change Source, Episodes and Next Episode, in words, as on the TV.
     private var wordButtons: some View {
-        FlowLayout(spacing: Metrics.space2, lineSpacing: Metrics.space2) {
+        HStack(spacing: Metrics.space2) {
             wordButton(String(localized: "Info", bundle: .module), action: onDetails)
             if let onSources { wordButton(String(localized: "Change Source", bundle: .module), action: onSources) }
             if let onEpisodes { wordButton(String(localized: "Episodes", bundle: .module), action: onEpisodes) }

@@ -5,7 +5,8 @@ import XCTest
 import StrataDesign
 @testable import StrataPlayerUI
 
-/// The iPhone and iPad player controls as pictures, for a look: landscape and portrait, in a
+/// The iPhone and iPad player controls as pictures, for a look: landscape (and portrait on
+/// iPad; the player is landscape on iPhone), in a
 /// window, over a plain backdrop with a made-up title.
 /// TEST_RUNNER_STRATA_SHOTS=<dir> writes `player-<phone|pad>-<landscape|portrait>.png` there.
 final class PlayerChromeRenderTests: XCTestCase {
@@ -19,7 +20,9 @@ final class PlayerChromeRenderTests: XCTestCase {
 
         let pad = UIDevice.current.userInterfaceIdiom == .pad
         let screen = pad ? CGSize(width: 1376, height: 1032) : CGSize(width: 956, height: 440)
-        for (name, size) in [("landscape", screen), ("portrait", CGSize(width: screen.height, height: screen.width))] {
+        var shots = [("landscape", screen)]
+        if pad { shots.append(("portrait", CGSize(width: screen.height, height: screen.width))) }
+        for (name, size) in shots {
             let chrome = ZStack {
                 LinearGradient(colors: [Color(red: 0.16, green: 0.22, blue: 0.3), Color(red: 0.05, green: 0.06, blue: 0.09)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)

@@ -77,12 +77,15 @@ struct DownloadButton: View {
                     Menu {
                         DownloadActions(item: item)
                     } label: {
-                        DownloadStateLabel(item: item)
+                        DownloadStateLabel(item: item).font(.stHeadline).frame(minHeight: 30)
                     }
                     .buttonStyle(.strataGlass)
+                    .buttonBorderShape(.circle)
+                    .controlSize(Metrics.heroControlSize)
+                    .tint(Theme.ink)
                 }
             } else {
-                GlassButton(starting ? "Starting…" : String(localized: "Download", bundle: .module), systemImage: "arrow.down.circle", iconOnly: !Metrics.isPadOrTV) { choosing = true }
+                GlassButton(starting ? "Starting…" : String(localized: "Download", bundle: .module), systemImage: "arrow.down.circle", iconOnly: true) { choosing = true }
                     .disabled(starting)
             }
         }

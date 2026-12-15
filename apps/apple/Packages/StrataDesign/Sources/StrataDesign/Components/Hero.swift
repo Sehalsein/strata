@@ -122,6 +122,16 @@ public struct HeroBillboard<Actions: View>: View {
         }
     }
 
+    /// iPhone (a compact width): the title, facts, overview and buttons in the middle, like
+    /// the TV app's iPhone hero.
+    private var centered: Bool {
+        #if os(iOS)
+        sizeClass != .regular
+        #else
+        false
+        #endif
+    }
+
     /// The left-weighted layout: Home's featured carousel on Apple TV, and in a regular
     /// width (iPad, not in a narrow Split View).
     private var usesFeaturedLayout: Bool {
@@ -231,12 +241,13 @@ public struct HeroBillboard<Actions: View>: View {
     private var heroText: Color { colorScheme == .light ? Theme.ink : Theme.onArtwork }
 
     private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: Metrics.space3) {
-            HeroTitle(title: title, logoURL: logoURL, maxLogo: Self.logoSize(featured: false)) {
+        VStack(alignment: centered ? .center : .leading, spacing: Metrics.space3) {
+            HeroTitle(title: title, logoURL: logoURL, maxLogo: Self.logoSize(featured: false), alignment: centered ? .bottom : .bottomLeading) {
                 Text(title)
                     .font(titleFont)
                     .titleTracking()
                     .foregroundStyle(heroText)
+                    .multilineTextAlignment(centered ? .center : .leading)
                     .lineLimit(2)
                     .minimumScaleFactor(0.6)
             }
@@ -247,7 +258,7 @@ public struct HeroBillboard<Actions: View>: View {
                         metaText
                         badgeRow
                     }
-                    VStack(alignment: .leading, spacing: Metrics.space2) {
+                    VStack(alignment: centered ? .center : .leading, spacing: Metrics.space2) {
                         metaText
                         badgeRow
                     }
@@ -296,6 +307,7 @@ public struct HeroBillboard<Actions: View>: View {
             Text(overview)
                 .font(.stCallout)
                 .foregroundStyle(heroText.opacity(0.8))
+                .multilineTextAlignment(centered ? .center : .leading)
                 .lineLimit(overviewLines)
         }
     }
@@ -384,11 +396,12 @@ public struct HeroBillboard<Actions: View>: View {
     private var creditsBlock: some View { EmptyView() }
 
     private var info: some View {
-        VStack(alignment: .leading, spacing: Metrics.space3) {
+        VStack(alignment: centered ? .center : .leading, spacing: Metrics.space3) {
             titleBlock
-            overviewText.frame(maxWidth: 620, alignment: .leading)
+            overviewText.frame(maxWidth: 620, alignment: centered ? .center : .leading)
             actionRow.padding(.top, Metrics.space2)
         }
+        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
         .padding(.horizontal, Metrics.gutter)
         // The page's section gap follows, so only a small inset here.
         .padding(.bottom, Metrics.space2)
@@ -594,15 +607,15 @@ public struct SkeletonHero: View {
     }
 
     private var info: some View {
-        VStack(alignment: .leading, spacing: Metrics.space3) {
+        VStack(alignment: centered ? .center : .leading, spacing: Metrics.space3) {
             SkeletonBar(width: titleSize.width, height: titleSize.height)
             SkeletonBar(width: 200, height: 14)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: centered ? .center : .leading, spacing: 6) {
                 SkeletonBar(height: 13)
                 SkeletonBar(height: 13)
                 SkeletonBar(width: 180, height: 13)
             }
-            .frame(maxWidth: 620, alignment: .leading)
+            .frame(maxWidth: 620, alignment: centered ? .center : .leading)
             #if os(tvOS)
             HStack(spacing: Metrics.space3) {
                 Capsule().fill(Theme.surface2).frame(width: button.width, height: button.height)
@@ -610,23 +623,21 @@ public struct SkeletonHero: View {
             }
             .padding(.top, Metrics.space2)
             #else
-            // Play, with the captioned row (My List, Rate, Download, Share) under it.
-            VStack(spacing: Metrics.space3) {
-                Capsule().fill(Theme.surface2).frame(maxWidth: .infinity).frame(height: button.height)
-                HStack(spacing: 0) {
-                    ForEach(0..<4, id: \.self) { _ in
-                        VStack(spacing: 6) {
-                            Circle().fill(Theme.surface2).frame(width: 26, height: 26)
-                            SkeletonBar(width: 34, height: 8)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 52)
+            if featured || Metrics.isPad {
+                // Play and round buttons in a row: Home's hero (My List), and title pages on iPad.
+                HStack(spacing: Metrics.space3) {
+                    Capsule().fill(Theme.surface2).frame(width: Metrics.heroPlayWidth ?? button.width, height: button.height)
+                    ForEach(0..<(featured ? 1 : 4), id: \.self) { _ in
+                        Circle().fill(Theme.surface2).frame(width: button.height, height: button.height)
                     }
                 }
+                .padding(.top, Metrics.space2)
+            } else {
+                titleActions
             }
-            .frame(maxWidth: Metrics.heroActionsWidth)
-            .padding(.top, Metrics.space2)
             #endif
         }
+        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
         .padding(.horizontal, Metrics.gutter)
         #if os(tvOS)
         .padding(.bottom, Metrics.space20)
@@ -635,6 +646,35 @@ public struct SkeletonHero: View {
         #endif
         .skeletonPulse()
     }
+
+    /// iPhone: in the middle, like `HeroBillboard`.
+    private var centered: Bool {
+        #if os(iOS)
+        sizeClass != .regular
+        #else
+        false
+        #endif
+    }
+
+    #if !os(tvOS)
+    /// A title page's on iPhone: Play, with the captioned row (My List, Rate, Download, Share) under it.
+    private var titleActions: some View {
+        VStack(spacing: Metrics.space3) {
+            Capsule().fill(Theme.surface2).frame(width: Metrics.heroPlayWidth ?? button.width, height: button.height)
+            HStack(spacing: 0) {
+                ForEach(0..<4, id: \.self) { _ in
+                    VStack(spacing: 6) {
+                        Circle().fill(Theme.surface2).frame(width: 26, height: 26)
+                        SkeletonBar(width: 34, height: 8)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, Metrics.space2)
+    }
+    #endif
 }
 
 /// A poster grid while it loads: the grid's columns, in placeholder cards.
@@ -792,11 +832,16 @@ public extension Metrics {
     /// The hero's buttons: a size down on the TV, so the title and text lead.
     static var heroControlSize: ControlSize { isTV ? .regular : .large }
 
-    #if !os(tvOS)
-    /// A title page's Play and the captioned row under it: the width of the screen on
-    /// iPhone, a column as wide as the logo's box on iPad.
-    @MainActor static var heroActionsWidth: CGFloat { isPad ? 440 : .infinity }
-    #endif
+    /// Play in a hero: a set width, about two fifths of an iPhone's, as in the TV app,
+    /// rather than the whole row; wider on iPad. A longer label ("Resume S1 · E5") widens
+    /// it. Nil on the TV, where it fits its label.
+    @MainActor static var heroPlayWidth: CGFloat? {
+        #if os(tvOS)
+        nil
+        #else
+        isPad ? 280 : 180
+        #endif
+    }
 
     @MainActor static var isPadOrTV: Bool {
         #if os(tvOS)
@@ -815,6 +860,8 @@ struct HeroTitle<Fallback: View>: View {
     let title: String
     let logoURL: URL?
     let maxLogo: CGSize
+    /// Where a logo smaller than its box sits: bottom left, or bottom centre on iPhone.
+    var alignment: Alignment = .bottomLeading
     @ViewBuilder let fallback: () -> Fallback
     @Environment(\.colorScheme) private var colorScheme
 
@@ -825,7 +872,7 @@ struct HeroTitle<Fallback: View>: View {
                     switch phase {
                     case .success(let image):
                         image.resizable().scaledToFit()
-                            .frame(maxWidth: maxLogo.width, maxHeight: maxLogo.height, alignment: .bottomLeading)
+                            .frame(maxWidth: maxLogo.width, maxHeight: maxLogo.height, alignment: alignment)
                             .transition(.opacity)
                     case .failure:
                         fallback()

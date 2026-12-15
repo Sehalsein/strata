@@ -19,7 +19,7 @@ struct RateButton: View {
 
     var body: some View {
         GlassButton(Self.title(current), systemImage: Self.symbol(current),
-                    iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
+                    iconOnly: true, size: Metrics.heroControlSize) {
             choosing = true
         }
         .accessibilityLabel(Text("Rate", bundle: .module))

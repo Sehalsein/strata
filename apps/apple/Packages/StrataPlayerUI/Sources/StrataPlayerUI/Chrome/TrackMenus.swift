@@ -2,8 +2,7 @@ import SwiftUI
 import StrataDesign
 import StrataKit
 
-/// A round glass icon button for player controls; in a `PlayerControlGroup`, a plain icon
-/// in the group's glass.
+/// A round glass icon button for player controls.
 public struct PlayerIconButton: View {
     let systemImage: String
     let label: String
@@ -58,41 +57,22 @@ struct PlayerIcon: View {
     }
 }
 
-/// Several player buttons sharing one glass capsule, as the TV app's player groups them on
-/// iPhone and iPad (Picture in Picture with AirPlay; speed, audio and subtitles). The buttons
-/// and menus in it drop their own glass.
+/// Player buttons kept together, as the TV app's player groups them on iPhone and iPad
+/// (Picture in Picture with AirPlay; speed, audio and subtitles): each keeps its own Liquid
+/// Glass, close enough that the glass runs together.
 public struct PlayerControlGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
     public init(@ViewBuilder content: @escaping () -> Content) { self.content = content }
 
     public var body: some View {
-        HStack(spacing: Metrics.space1) { content() }
-            .padding(.horizontal, Metrics.space1)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .environment(\.inPlayerControlGroup, true)
-    }
-}
-
-extension EnvironmentValues {
-    /// Inside a `PlayerControlGroup`: its glass is the buttons'.
-    @Entry var inPlayerControlGroup = false
-}
-
-/// A player icon button's look: its own round glass, or a plain icon in its group's.
-private struct PlayerIconStyle: ViewModifier {
-    @Environment(\.inPlayerControlGroup) private var grouped
-
-    func body(content: Content) -> some View {
-        if grouped {
-            content.buttonStyle(GroupedIconButtonStyle())
-        } else {
-            content.buttonStyle(.strataGlass).buttonBorderShape(.circle)
+        GlassEffectContainer(spacing: Metrics.space3) {
+            HStack(spacing: Metrics.space1) { content() }
         }
     }
 }
 
-/// An icon in a group's glass: as much room around it as a round glass button has, dimmed
-/// while pressed.
+/// An icon inside glass that isn't its own (the mute button in the volume capsule): as much
+/// room around it as a round glass button has, dimmed while pressed.
 struct GroupedIconButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -103,7 +83,8 @@ struct GroupedIconButtonStyle: ButtonStyle {
 }
 
 extension View {
-    func playerIconStyle() -> some View { modifier(PlayerIconStyle()) }
+    /// A player button's own round Liquid Glass.
+    func playerIconStyle() -> some View { buttonStyle(.strataGlass).buttonBorderShape(.circle) }
 }
 
 /// Audio track picker. Switching re-plans the stream at the current position.
