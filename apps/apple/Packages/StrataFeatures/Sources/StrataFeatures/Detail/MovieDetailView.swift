@@ -91,16 +91,9 @@ struct MovieDetailView: View {
                     RateButton(ref: movie.ref, rating: movie.myRating)
                     if let remind = movie.remind { RemindButton(ref: movie.ref, reminder: remind) }
                     #if os(iOS)
-                    if Metrics.isPad {
-                        // iPad keeps the hero to Play and a few buttons, as the TV app does:
-                        // Download and Share are in the toolbar, Sources and the trailer under "…".
-                        TitleMoreMenu(onSources: hasSources ? { showSources = true } : nil, trailer: movie.trailer?.youtubeURL)
-                    } else {
-                        sourcesButton
-                        if playChoice(movie) != nil { downloadButton(movie) }
-                        if let trailer = movie.trailer?.youtubeURL { TrailerButton(url: trailer) }
-                        ShareTitleButton(ref: movie.ref, title: movie.title)
-                    }
+                    // The hero keeps to Play and a few buttons, as the TV app does: Download
+                    // and Share are in the toolbar, Sources and the trailer under "More".
+                    TitleMoreMenu(onSources: hasSources ? { showSources = true } : nil, trailer: movie.trailer?.youtubeURL)
                     #else
                     sourcesButton
                     if let trailer = movie.trailer?.youtubeURL { TrailerButton(url: trailer) }
@@ -149,11 +142,9 @@ struct MovieDetailView: View {
         .padding(.bottom, Metrics.space12)
         #if os(iOS)
         .toolbar {
-            if Metrics.isPad {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if playChoice(movie) != nil { downloadButton(movie).environment(\.inToolbar, true) }
-                    ShareTitleToolbarButton(ref: movie.ref, title: movie.title)
-                }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if playChoice(movie) != nil { downloadButton(movie).environment(\.inToolbar, true) }
+                ShareTitleToolbarButton(ref: movie.ref, title: movie.title)
             }
         }
         #endif
@@ -349,9 +340,10 @@ struct TrailerButton: View {
     #endif
 }
 
-/// The hero's actions. On iPhone: Play in the middle with an icon-over-caption row under it
-/// (My List, Rate, Trailer, Download, Share), across the width. On iPad and the TV: Play and
-/// round Liquid Glass buttons in one row, like Home's hero.
+/// The hero's actions. On iPhone: Play in the middle with a few icon-over-caption buttons
+/// under it (My List, Rate, More), centred with room between them. On iPad and the TV: Play
+/// and round Liquid Glass buttons in one row, like Home's hero. Download and Share are in
+/// the toolbar on iPhone and iPad.
 struct HeroActions<Play: View, Rest: View>: View {
     let play: Play
     let rest: Rest
@@ -367,9 +359,9 @@ struct HeroActions<Play: View, Rest: View>: View {
             play
             rest
         } else {
-            VStack(spacing: Metrics.space3) {
+            VStack(spacing: Metrics.space4) {
                 play
-                HStack(alignment: .top, spacing: 0) { rest }
+                HStack(alignment: .top, spacing: Metrics.space2) { rest }
                     .environment(\.captionedActions, true)
             }
             .frame(maxWidth: .infinity)

@@ -111,15 +111,9 @@ struct ShowDetailView: View {
                     RateButton(ref: show.ref, rating: show.myRating)
                     if let remind = show.remind { RemindButton(ref: show.ref, reminder: remind) }
                     #if os(iOS)
-                    if Metrics.isPad {
-                        // iPad keeps the hero to Play and a few buttons, as the TV app does:
-                        // Share is in the toolbar, Sources and the trailer under "…".
-                        TitleMoreMenu(onSources: hasSources ? { showUpNextSources = true } : nil, trailer: show.trailer?.youtubeURL)
-                    } else {
-                        sourcesButton
-                        if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
-                        ShareTitleButton(ref: show.ref, title: show.title)
-                    }
+                    // The hero keeps to Play and a few buttons, as the TV app does: Share is
+                    // in the toolbar, Sources and the trailer under "More".
+                    TitleMoreMenu(onSources: hasSources ? { showUpNextSources = true } : nil, trailer: show.trailer?.youtubeURL)
                     #else
                     sourcesButton
                     if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
@@ -167,9 +161,7 @@ struct ShowDetailView: View {
         .padding(.bottom, Metrics.space12)
         #if os(iOS)
         .toolbar {
-            if Metrics.isPad {
-                ToolbarItem(placement: .primaryAction) { ShareTitleToolbarButton(ref: show.ref, title: show.title) }
-            }
+            ToolbarItem(placement: .primaryAction) { ShareTitleToolbarButton(ref: show.ref, title: show.title) }
         }
         #endif
         .pickerSheet(item: $sourcesFor) { episode in

@@ -241,8 +241,13 @@ public extension EnvironmentValues {
     @Entry var captionedActions: Bool = false
 }
 
-/// An icon over a short caption, one of an evenly spaced row (My List, Rate, Download, Share).
+/// An icon over a short caption, one of a row under Play (My List, Rate, More). Each has
+/// a set width rather than a share of the row, so a few sit together under Play with
+/// room between them instead of spreading to the edges.
 public struct ActionCaption<Icon: View>: View {
+    /// The most room one takes: about the widest caption ("Reminder Set") and some air.
+    public static var width: CGFloat { 88 }
+
     let title: String
     let icon: Icon
 
@@ -260,7 +265,7 @@ public struct ActionCaption<Icon: View>: View {
             Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
         }
         .foregroundStyle(Theme.ink)
-        .frame(maxWidth: .infinity, minHeight: 52)
+        .frame(maxWidth: Self.width, minHeight: 52)
         .contentShape(Rectangle())
     }
 }

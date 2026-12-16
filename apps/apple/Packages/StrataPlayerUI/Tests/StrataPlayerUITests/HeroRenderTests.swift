@@ -62,19 +62,16 @@ final class HeroRenderTests: XCTestCase {
             // Play in the middle with the captioned row under it.
             if UIDevice.current.userInterfaceIdiom == .pad {
                 self.playStandIn(PlayButton("Resume", maxWidth: Metrics.heroPlayWidth, size: Metrics.heroControlSize, progress: 0.3, progressLabel: "32m left") {})
-                ForEach(["plus", "hand.thumbsup", "rectangle.stack", "arrow.down.circle", "play.rectangle", "square.and.arrow.up"], id: \.self) {
+                ForEach(["plus", "hand.thumbsup", "ellipsis"], id: \.self) {
                     self.roundStandIn($0)
                 }
             } else {
-                VStack(spacing: Metrics.space3) {
+                VStack(spacing: Metrics.space4) {
                     self.playStandIn(PlayButton("Resume", maxWidth: Metrics.heroPlayWidth, size: Metrics.heroControlSize, progress: 0.3, progressLabel: "32m left") {})
-                    HStack(alignment: .top, spacing: 0) {
+                    HStack(alignment: .top, spacing: Metrics.space2) {
                         GlassButton("My List", systemImage: "plus") {}
                         GlassButton("Rate", systemImage: "hand.thumbsup") {}
-                        GlassButton("Sources", systemImage: "rectangle.stack") {}
-                        GlassButton("Download", systemImage: "arrow.down.circle") {}
-                        GlassButton("Trailer", systemImage: "play.rectangle") {}
-                        GlassButton("Share", systemImage: "square.and.arrow.up") {}
+                        GlassButton("More", systemImage: "ellipsis") {}
                     }
                     .environment(\.captionedActions, true)
                 }

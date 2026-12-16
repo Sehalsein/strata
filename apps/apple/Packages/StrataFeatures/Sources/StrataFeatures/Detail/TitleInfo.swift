@@ -99,29 +99,38 @@ struct TitleMoreMenu: View {
     var onSources: (() -> Void)?
     var trailer: URL?
     @Environment(\.openURL) private var openURL
+    @Environment(\.captionedActions) private var captioned
 
     var body: some View {
         if onSources != nil || trailer != nil {
-            Menu {
-                if let onSources {
-                    Button(action: onSources) { Label(String(localized: "Choose Source", bundle: .module), systemImage: "rectangle.stack") }
+            if captioned {
+                // iPhone: one of the captioned row under Play.
+                Menu { items } label: { ActionCaption(String(localized: "More", bundle: .module), systemImage: "ellipsis") }
+                    .buttonStyle(CaptionButtonStyle())
+            } else {
+                Menu { items } label: {
+                    Image(systemName: "ellipsis").font(.stHeadline).frame(minWidth: 30, minHeight: 30)
                 }
-                if let trailer {
-                    Button { openURL(trailer) } label: { Label(String(localized: "Watch Trailer", bundle: .module), systemImage: "play.rectangle") }
-                }
-            } label: {
-                Image(systemName: "ellipsis").font(.stHeadline).frame(minWidth: 30, minHeight: 30)
+                .buttonStyle(.strataGlass)
+                .buttonBorderShape(.circle)
+                .controlSize(Metrics.heroControlSize)
+                .tint(Theme.ink)
+                .accessibilityLabel(Text("More", bundle: .module))
             }
-            .buttonStyle(.strataGlass)
-            .buttonBorderShape(.circle)
-            .controlSize(Metrics.heroControlSize)
-            .tint(Theme.ink)
-            .accessibilityLabel(Text("More", bundle: .module))
+        }
+    }
+
+    @ViewBuilder private var items: some View {
+        if let onSources {
+            Button(action: onSources) { Label(String(localized: "Choose Source", bundle: .module), systemImage: "rectangle.stack") }
+        }
+        if let trailer {
+            Button { openURL(trailer) } label: { Label(String(localized: "Watch Trailer", bundle: .module), systemImage: "play.rectangle") }
         }
     }
 }
 
-/// Shares a title's link from a toolbar (iPad's title pages, beside Download).
+/// Shares a title's link from a toolbar (the title pages', beside Download).
 struct ShareTitleToolbarButton: View {
     let ref: TitleRef
     let title: String
