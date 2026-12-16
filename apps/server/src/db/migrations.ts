@@ -770,4 +770,142 @@ export const migrations: string[] = [
   DROP INDEX titles_ref_number;
   ALTER TABLE titles DROP COLUMN ref_number;
   `,
+  // 15: titles are named by their catalogue id alone. Watch progress, My List, ratings,
+  // reminders, what's hidden from Continue Watching and the copy last picked move to
+  // tables keyed by the catalogue's titles and episodes. Rows already pointing at the
+  // catalogue move now; the rest wait in the old tables for the adoptTracking job.
+  // Library files are matched to catalogue titles, numbered as the catalogue numbers them.
+  `
+  CREATE TABLE watch_progress (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    item_id UUID NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE,
+    position_ms INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    completed BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, item_id),
+    CONSTRAINT watch_progress_item CHECK (item_id = COALESCE(episode_id, title_id))
+  );
+  CREATE INDEX watch_progress_recent ON watch_progress(user_id, updated_at);
+  CREATE INDEX watch_progress_title ON watch_progress(title_id);
+  CREATE INDEX watch_progress_episode ON watch_progress(episode_id);
+  INSERT INTO watch_progress (user_id, item_id, title_id, episode_id, position_ms, duration_ms, completed, updated_at)
+    SELECT DISTINCT ON (user_id, COALESCE(catalogue_episode_id, catalogue_title_id))
+      user_id, COALESCE(catalogue_episode_id, catalogue_title_id), catalogue_title_id, catalogue_episode_id, position_ms, duration_ms, completed, updated_at
+    FROM progress
+    WHERE catalogue_title_id IS NOT NULL AND (media_type = 'movie' OR catalogue_episode_id IS NOT NULL)
+    ORDER BY user_id, COALESCE(catalogue_episode_id, catalogue_title_id), updated_at DESC;
+  DELETE FROM progress WHERE catalogue_title_id IS NOT NULL AND (media_type = 'movie' OR catalogue_episode_id IS NOT NULL);
+
+  CREATE TABLE watchlist_titles (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    added_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, title_id)
+  );
+  CREATE INDEX watchlist_titles_title ON watchlist_titles(title_id);
+  INSERT INTO watchlist_titles (user_id, title_id, added_at)
+    SELECT user_id, catalogue_title_id, MIN(added_at) FROM watchlist WHERE catalogue_title_id IS NOT NULL GROUP BY user_id, catalogue_title_id;
+  DELETE FROM watchlist WHERE catalogue_title_id IS NOT NULL;
+
+  CREATE TABLE title_reminders (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, title_id)
+  );
+  CREATE INDEX title_reminders_title ON title_reminders(title_id);
+  INSERT INTO title_reminders (user_id, title_id, created_at)
+    SELECT user_id, catalogue_title_id, MIN(created_at) FROM reminders WHERE catalogue_title_id IS NOT NULL GROUP BY user_id, catalogue_title_id;
+  DELETE FROM reminders WHERE catalogue_title_id IS NOT NULL;
+
+  CREATE TABLE continue_hidden_titles (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    hidden_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, title_id)
+  );
+  INSERT INTO continue_hidden_titles (user_id, title_id, hidden_at)
+    SELECT user_id, catalogue_title_id, MAX(hidden_at) FROM continue_hidden WHERE catalogue_title_id IS NOT NULL GROUP BY user_id, catalogue_title_id;
+  DELETE FROM continue_hidden WHERE catalogue_title_id IS NOT NULL;
+
+  CREATE TABLE title_ratings (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    rating TEXT NOT NULL,
+    rated_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, title_id)
+  );
+  CREATE INDEX title_ratings_title ON title_ratings(title_id);
+  INSERT INTO title_ratings (user_id, title_id, rating, rated_at)
+    SELECT DISTINCT ON (user_id, catalogue_title_id) user_id, catalogue_title_id, rating, rated_at
+    FROM ratings WHERE catalogue_title_id IS NOT NULL
+    ORDER BY user_id, catalogue_title_id, rated_at DESC;
+  DELETE FROM ratings WHERE catalogue_title_id IS NOT NULL;
+
+  CREATE TABLE source_choices (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    organization_id TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+    item_id UUID NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE,
+    candidate_id TEXT NOT NULL,
+    resolution INTEGER,
+    release_source TEXT,
+    hdr TEXT,
+    video_codec TEXT,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, organization_id, item_id),
+    CONSTRAINT source_choices_item CHECK (item_id = COALESCE(episode_id, title_id))
+  );
+  CREATE INDEX source_choices_title ON source_choices(title_id);
+  INSERT INTO source_choices (user_id, organization_id, item_id, title_id, episode_id, candidate_id, resolution, release_source, hdr, video_codec, updated_at)
+    SELECT DISTINCT ON (user_id, organization_id, COALESCE(catalogue_episode_id, catalogue_title_id))
+      user_id, organization_id, COALESCE(catalogue_episode_id, catalogue_title_id), catalogue_title_id, catalogue_episode_id, candidate_id, resolution, release_source, hdr, video_codec, updated_at
+    FROM source_picks
+    WHERE catalogue_title_id IS NOT NULL AND (media_type = 'movie' OR catalogue_episode_id IS NOT NULL)
+    ORDER BY user_id, organization_id, COALESCE(catalogue_episode_id, catalogue_title_id), updated_at DESC;
+  DELETE FROM source_picks WHERE catalogue_title_id IS NOT NULL AND (media_type = 'movie' OR catalogue_episode_id IS NOT NULL);
+
+  ALTER TABLE files RENAME COLUMN source TO legacy_source;
+  ALTER TABLE files RENAME COLUMN title_id TO legacy_title_id;
+  ALTER TABLE files RENAME COLUMN season TO legacy_season;
+  ALTER TABLE files RENAME COLUMN episode TO legacy_episode;
+  ALTER TABLE files ALTER COLUMN legacy_source DROP NOT NULL;
+  ALTER TABLE files ALTER COLUMN legacy_source DROP DEFAULT;
+  ALTER TABLE files ADD COLUMN title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  ALTER TABLE files ADD COLUMN season INTEGER;
+  ALTER TABLE files ADD COLUMN episode INTEGER;
+  UPDATE files SET title_id = l.title_id, season = files.legacy_season, episode = files.legacy_episode
+    FROM title_links l
+    WHERE files.legacy_source = 'tmdb' AND files.legacy_title_id IS NOT NULL
+      AND l.provider = CASE WHEN files.media_type = 'movie' THEN 'tmdb_movie' ELSE 'tmdb_show' END
+      AND l.external_id = files.legacy_title_id::text;
+  UPDATE files SET title_id = l.title_id,
+      season = CASE WHEN files.media_type = 'movie' THEN NULL ELSE s.season_number END,
+      episode = CASE WHEN files.media_type = 'movie' THEN NULL ELSE files.legacy_episode + l.episode_offset END
+    FROM title_links l LEFT JOIN seasons s ON s.id = l.season_id
+    WHERE files.legacy_source = 'anilist' AND files.legacy_title_id IS NOT NULL
+      AND l.provider = 'anilist' AND l.external_id = files.legacy_title_id::text
+      AND (files.media_type = 'movie' OR l.season_id IS NOT NULL);
+  UPDATE files SET legacy_source = NULL, legacy_title_id = NULL, legacy_season = NULL, legacy_episode = NULL WHERE title_id IS NOT NULL;
+  DROP INDEX files_title;
+  CREATE INDEX files_title ON files(organization_id, media_type, title_id, season, episode);
+  CREATE INDEX files_waiting ON files(legacy_title_id) WHERE legacy_title_id IS NOT NULL;
+  DROP TABLE media_items;
+
+  ALTER TABLE play_reports ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE CASCADE;
+  UPDATE play_reports SET catalogue_title_id = l.title_id
+    FROM title_links l
+    WHERE l.external_id = play_reports.title_id::text
+      AND l.provider = CASE WHEN play_reports.source = 'anilist' THEN 'anilist' WHEN play_reports.media_type = 'movie' THEN 'tmdb_movie' ELSE 'tmdb_show' END;
+  DELETE FROM play_reports WHERE catalogue_title_id IS NULL;
+  ALTER TABLE play_reports DROP COLUMN source;
+  ALTER TABLE play_reports DROP COLUMN title_id;
+  ALTER TABLE play_reports RENAME COLUMN catalogue_title_id TO title_id;
+  ALTER TABLE play_reports ALTER COLUMN title_id SET NOT NULL;
+  DELETE FROM play_sessions;
+  `,
 ];

@@ -126,13 +126,16 @@ the data unless it is deleted explicitly. Media folders can be network shares.
 - Better Auth: `user`, `session`, `account`, `verification`, `organization` (households),
   `member` (role, content limit), `invitation`, `device_code`, `passkey`, `rate_limit`
 - `settings` (server), `household_settings` (per household; keys encrypted)
-- `files` (local and TorBox files: parsed name, matched TMDB id/season/episode, probe)
+- `files` (local and TorBox files: parsed name, the catalogue title it's matched to with
+  its season and episode as the catalogue numbers them, probe)
 - `torbox_added` (what Strata added to TorBox, for cleanup)
-- `media_items`, `api_cache` (TMDB/OMDb answers shared by all households)
-- `progress`, `continue_hidden`, `watchlist`, `ratings`, `reminders`, `source_picks`: keyed
-  as the apps name titles (TMDB or AniList id), each also pointing at the catalogue's
-  title (and episode) since migration 12 (see "Catalogue" below)
-- `play_sessions`, `auth_attempts`
+- `api_cache` (TMDB/OMDb answers shared by all households)
+- `watch_progress`, `watchlist_titles`, `title_ratings`, `title_reminders`,
+  `continue_hidden_titles`, `source_choices`: keyed by the catalogue's title (and, for
+  progress and picked copies, its episode) since migration 15. The tables they replaced
+  (`progress`, `watchlist`…, keyed by TMDB or AniList id) keep only rows waiting for the
+  `adoptTracking` job; so do `files.legacy_*`.
+- `play_sessions`, `play_reports` (by catalogue title), `auth_attempts`
 - The catalogue (migrations 11, 12 and 14; what the apps and the backoffice read):
   `titles`, `seasons`, `episodes`, `collections`, `title_links` (other sites' ids, an
   anime season AniList or Kitsu lists on its own pointing at that season, with when each
@@ -212,16 +215,35 @@ Pictures the catalogue serves go out as `/api/images/<id>`. `imageUrl` sizes the
 `api/imageOrigin.ts` makes them absolute at the address each request came to, since the
 apps read every picture's address as a full URL. The backoffice keeps them relative.
 
-**Tracking**: watch progress, My List, hidden, ratings, reminders and source picks still
-use the ids the apps send, and also point at the catalogue's title and episode
-(`src/catalog/store/tracking.ts`). The pointers are set when a row is written and kept
-when TMDB renumbers an episode. An AniList entry for one season of a TMDB show resolves to
-that show's season through the anime id list, and the first time it does, it's written as
-a link (`title_links`: the AniList id, the TMDB show's season, an episode offset). Its
-progress then lands on the show's own episode. The `linkTracking` job links rows written
-before the catalogue had their title, bringing in a few titles and seasons a run with a
-household's key. Reads still go by the apps' ids, and titles made by hand aren't reachable
-from the apps yet: both wait on refs the apps can carry for catalogue titles.
+**Ids**: a title, season or episode has one id in Strata, the catalogue's (a UUID v7).
+The server, the apps, tracking, the library, cards and pages all use it. TMDB, AniList,
+Kitsu, MAL, IMDb and TVDB ids are the title's links (`title_links`), used only to fetch
+details and to find releases, streams, skip times and ratings. `CatalogueIds`
+(`src/catalog/store/ids.ts`) is the one place that follows them: in (an add-on's IMDb id,
+an AniList rail, a Kitsu entry → the catalogue's title, brought in with the asking
+household's key if it isn't there) and out (a title's IMDb, TMDB, Kitsu and MAL ids; an
+episode's entry and number on an anime site that lists a season on its own).
+
+Anime isn't special: AniList, Kitsu and MAL list a show season by season, and each of
+those entries is a link to one season of the show (with where in it the entry starts).
+An anime TMDB doesn't have is a title of its own, its seasons its entries.
+
+**Tracking**: watch progress, My List, hidden, ratings, reminders and the copy each person
+picked point at the catalogue's title and episode (`src/progress.ts`,
+`src/sourcePicks.ts`), as do library files and play reports. A play names an episode by
+its show and place (S2E5); `Household.itemOf` finds the episode, bringing its season in
+first. The `adoptTracking` job (`src/adoptTracking.ts`) moves rows from before catalogue
+ids: a few titles a run are placed in the catalogue (TMDB's with a household's key, an
+AniList entry's episodes through `placeEpisode`) and their rows moved; a title TMDB or
+AniList no longer has goes with its rows, and its files go back to the matcher.
+
+**Apps from before catalogue ids** (`src/api/legacyRefs.ts`): apps say how they read
+titles with `X-Strata-Refs`. `2` gets catalogue ids. `1` (apps that read refs) gets
+"tmdb:show:1399", or for an anime only AniList has, "anilist:show:<its first season's
+entry>", with `tmdbId`; no header (the oldest apps) gets `tmdbId` alone, and only titles
+TMDB has. A list leaves out titles the app can't name, and a row left empty goes too.
+Requests may name a title by catalogue id, ref, or `{mediaType, tmdbId}`; an old app's
+season of an AniList show is placed through the anime id list.
 
 ## Catalogue artwork
 
@@ -246,8 +268,8 @@ of these.
 
 ## Source resolution
 
-`find(tmdbId, season?, episode?) → Candidate[]`, then `prepare()` turns a candidate into a
-playback plan.
+`find(title, season?, episode?) → Candidate[]` (the catalogue's title, numbered as it
+numbers it), then `prepare()` turns a candidate into a playback plan.
 
 1. **Local**: matched local files. Instant, free, preferred by default.
 2. **TorBox library**: files already in the household's TorBox account. Instant.
@@ -258,27 +280,26 @@ playback plan.
 Ranking comes from household settings: source priority, max resolution, max release size,
 whether to show uncached releases. The next episode is pre-warmed during playback.
 
-Scrapers need IMDb ids; these come from TMDB `external_ids`. Anime adds AniList/Kitsu ids.
+Scrapers are asked by the title's IMDb link (for titles TMDB has, numbered as TMDB numbers
+them) and, for anime, by the Kitsu entry and episode `CatalogueIds.episodeOn` gives.
 
 ## Catalog sources
 
-TMDB stays the source of a title's identity (with AniList for anime TMDB doesn't have):
-file matching, progress, My List, the calendar, content ratings and discovery all key off
-it. Other catalogs plug in around it:
+A title's identity is the catalogue's id: file matching, progress, My List, the calendar,
+content ratings and discovery all key off it. Other catalogs plug in around it:
 
 - **Catalog add-ons** (AIO Metadata, Cinemeta, MDBList… any Stremio add-on with the
   `catalog` resource) sit in the household's add-on list. Their catalogs that need nothing
   filled in are offered as Home rows; the household ticks which ones show
   (`homeCatalogs`), and the first few start on.
-- `TitleIds` (`src/catalog/titleIds.ts`) is the one place that knows other sites' ids:
-  IMDb and TVDB (looked up on TMDB), TMDB's own, and Kitsu, MAL and AniList (through the
-  anime id list). Every add-on title becomes a Strata title, so it opens, plays and keeps
-  progress like any other; one nobody can place is left out.
+- `CatalogueIds.external` places an add-on's ids: IMDb and TVDB (looked up on TMDB),
+  TMDB's own, and Kitsu, MAL and AniList. Every add-on title becomes a catalogue title,
+  so it opens, plays and keeps progress like any other; one nobody can place is left out.
 - `AddonRows` (`src/catalog/addonRows.ts`) is a `ShelfSource`: Home asks every source for
   its rows after TMDB's own. A row waits at most 6 s and keeps the add-on's artwork.
 
 The apps don't know where a row or title came from: they draw the rows the server sends
-and pass a title's ref back as they got it, whatever its source.
+and pass a title's id back as they got it.
 
 ## Playback
 
@@ -374,14 +395,15 @@ POST /api/household/members/:id/sign-in-code
 GET  /api/avatars
 GET  /api/home  /api/shows  /api/anime  /api/calendar  /api/search?q=
 GET  /api/genres/:type  /api/browse/:type/:list  /api/browse/:type/genre/:id  /api/person/:id
-GET  /api/titles/movie/:id  /api/titles/show/:id  /api/titles/show/:id/seasons/:n
+GET  /api/titles/:ref  /api/titles/:ref/seasons/:n    by catalogue id (or an old ref)
+GET  /api/titles/movie/:id  /api/titles/show/:id  /api/titles/show/:id/seasons/:n  (TMDB ids, oldest apps)
 GET  /api/sources                      candidates for a title or episode
 POST /api/play  POST /api/play/:sid/link  DELETE /api/play/:sid
 POST /api/downloads                    a file to keep on the device
 POST /api/files/:id/link  GET /api/files/:id/content  POST /api/files/:id/probe
 GET  /api/stream/:sid/...              file bytes, HLS playlist/segments, WebVTT subtitles
 GET  /api/subtitles/:token.vtt         a subtitle add-on's subtitle, as WebVTT
-POST /api/progress  POST /api/watched  DELETE /api/continue/:type/:tmdbId
+POST /api/progress  POST /api/watched  DELETE /api/continue/:ref
 GET/PUT /api/watchlist
 PUT  /api/ratings                      thumbs down / up / love; title pages carry `myRating`
 GET  /api/history?before=&limit=       what was watched, newest first, a page at a time
@@ -446,7 +468,7 @@ the database, since any instance may run it.
 | `backupDatabase` | home, daily |
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds` | daily |
 | `copyImages` | every 15 min (nothing to do where no pictures are kept) |
-| `linkTracking` | every 6 h (daily on cloud) |
+| `adoptTracking` | every 15 min (a no-op once nothing is left from before catalogue ids) |
 
 ## Builds and updates
 

@@ -272,11 +272,16 @@ export const files = pgTable(
     parsedJson: text("parsed_json"),
     probeJson: text("probe_json"),
     mediaType: text("media_type").$type<"movie" | "episode">(),
-    source: text("source").$type<TitleSource>().notNull().default("tmdb"),
-    /** The movie's or show's id at `source`. */
-    titleId: integer("title_id"),
+    /** The catalogue's title it's matched to. */
+    titleId: uuid("title_id").references((): AnyPgColumn => titles.id, { onDelete: "set null" }),
+    /** The episode, numbered as the catalogue numbers the show. */
     season: integer("season"),
     episode: integer("episode"),
+    /** A match from before catalogue ids, waiting for the adoptTracking job: the title's TMDB or AniList id and that site's numbering. */
+    legacySource: text("legacy_source").$type<TitleSource>(),
+    legacyTitleId: integer("legacy_title_id"),
+    legacySeason: integer("legacy_season"),
+    legacyEpisode: integer("legacy_episode"),
     matchStatus: text("match_status").$type<MatchStatus>().notNull().default("pending"),
     /** Torrent info-hash (lowercase) for TorBox torrent files. */
     sourceHash: text("source_hash"),
@@ -286,7 +291,8 @@ export const files = pgTable(
   },
   (t) => [
     uniqueIndex("files_provider_ref").on(t.organizationId, t.provider, t.ref),
-    index("files_title").on(t.organizationId, t.source, t.mediaType, t.titleId, t.season, t.episode),
+    index("files_title").on(t.organizationId, t.mediaType, t.titleId, t.season, t.episode),
+    index("files_waiting").on(t.legacyTitleId).where(sql`legacy_title_id IS NOT NULL`),
     index("files_source_hash").on(t.organizationId, t.sourceHash),
   ],
 );
@@ -307,28 +313,8 @@ export const torboxAdded = pgTable(
   (t) => [primaryKey({ columns: [t.organizationId, t.torrentId] })],
 );
 
-/** One row per movie/show that has at least one matched file. Powers library shelves. */
-export const mediaItems = pgTable(
-  "media_items",
-  {
-    organizationId: text("organization_id")
-      .notNull()
-      .references(() => organization.id, { onDelete: "cascade" }),
-    type: text("type").$type<"movie" | "show">().notNull(),
-    source: text("source").$type<TitleSource>().notNull().default("tmdb"),
-    titleId: integer("title_id").notNull(),
-    title: text("title").notNull(),
-    year: integer("year"),
-    posterPath: text("poster_path"),
-    backdropPath: text("backdrop_path"),
-    addedAt: ms("added_at").notNull().$defaultFn(now),
-    /** JSON array of TMDB genre ids, recorded when a file is matched (null for older rows). */
-    genreIds: text("genre_ids"),
-  },
-  (t) => [primaryKey({ columns: [t.organizationId, t.source, t.type, t.titleId] })],
-);
-
-export const progress = pgTable(
+/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+export const legacyProgress = pgTable(
   "progress",
   {
     userId: text("user_id")
@@ -361,7 +347,8 @@ export const progress = pgTable(
  * household's library), so Play goes back to it on every device. Its traits let the rest of
  * a show pick the episode's copy most like it.
  */
-export const sourcePicks = pgTable(
+/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+export const legacySourcePicks = pgTable(
   "source_picks",
   {
     userId: text("user_id")
@@ -396,7 +383,8 @@ export const sourcePicks = pgTable(
 );
 
 /** Titles taken off Continue Watching / Next Up; they come back when watched again. */
-export const continueHidden = pgTable(
+/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+export const legacyContinueHidden = pgTable(
   "continue_hidden",
   {
     userId: text("user_id")
@@ -411,7 +399,8 @@ export const continueHidden = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] }), index("continue_hidden_catalogue_title").on(t.catalogueTitleId)],
 );
 
-export const watchlist = pgTable(
+/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+export const legacyWatchlist = pgTable(
   "watchlist",
   {
     userId: text("user_id")
@@ -429,7 +418,8 @@ export const watchlist = pgTable(
 export type Rating = "down" | "up" | "love";
 
 /** What someone thought of a title: thumbs down, up, or love. "For you" leans on it. */
-export const ratings = pgTable(
+/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+export const legacyRatings = pgTable(
   "ratings",
   {
     userId: text("user_id")
@@ -446,7 +436,8 @@ export const ratings = pgTable(
 );
 
 /** Titles someone asked to be reminded of when they come out (the calendar notifies them). */
-export const reminders = pgTable(
+/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+export const legacyReminders = pgTable(
   "reminders",
   {
     userId: text("user_id")
@@ -502,9 +493,10 @@ export const playReports = pgTable(
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
     userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
-    source: text("source").$type<TitleSource>().notNull(),
     mediaType: text("media_type").$type<"movie" | "episode">().notNull(),
-    titleId: integer("title_id").notNull(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references((): AnyPgColumn => titles.id, { onDelete: "cascade" }),
     season: integer("season"),
     episode: integer("episode"),
     /** "failed" (nothing played) or "recovered" (it played after problems). */
@@ -1175,3 +1167,123 @@ export const syncState = pgTable("sync_state", {
   coveredUntil: ms("covered_until"),
   lastRun: ms("last_run"),
 });
+
+// MARK: - Tracking
+
+// What each person watched, listed, rated and asked to be reminded of, by the catalogue's
+// titles and episodes (migration 15). A movie or episode is an "item": the episode's id,
+// or the movie's.
+
+/** How far someone is into a movie or episode. */
+export const watchProgress = pgTable(
+  "watch_progress",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** The episode's id, or the movie's. */
+    itemId: uuid("item_id").notNull(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    episodeId: uuid("episode_id").references(() => episodes.id, { onDelete: "cascade" }),
+    positionMs: integer("position_ms").notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    completed: boolean("completed").notNull().default(false),
+    updatedAt: ms("updated_at").notNull().$defaultFn(now),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.itemId] }),
+    index("watch_progress_recent").on(t.userId, t.updatedAt),
+    index("watch_progress_title").on(t.titleId),
+    index("watch_progress_episode").on(t.episodeId),
+  ],
+);
+
+/** My List. */
+export const watchlistTitles = pgTable(
+  "watchlist_titles",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    addedAt: ms("added_at").notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.titleId] }), index("watchlist_titles_title").on(t.titleId)],
+);
+
+/** Titles someone asked to be reminded of when they come out (the calendar notifies them). */
+export const titleReminders = pgTable(
+  "title_reminders",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    createdAt: ms("created_at").notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.titleId] }), index("title_reminders_title").on(t.titleId)],
+);
+
+/** Titles taken off Continue Watching, until they're played again. */
+export const continueHiddenTitles = pgTable(
+  "continue_hidden_titles",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    hiddenAt: ms("hidden_at").notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.titleId] })],
+);
+
+/** What someone thought of a title: thumbs down, up, or love. "For you" leans on it. */
+export const titleRatings = pgTable(
+  "title_ratings",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    rating: text("rating").$type<Rating>().notNull(),
+    ratedAt: ms("rated_at").notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.titleId] }), index("title_ratings_title").on(t.titleId)],
+);
+
+/** The copy each person last played of a movie or episode, per household, and what it was like. */
+export const sourceChoices = pgTable(
+  "source_choices",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    itemId: uuid("item_id").notNull(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    episodeId: uuid("episode_id").references(() => episodes.id, { onDelete: "cascade" }),
+    /** A library candidate id ("file:12"). */
+    candidateId: text("candidate_id").notNull(),
+    resolution: integer("resolution"),
+    /** Release type: remux, bluray, web… */
+    releaseSource: text("release_source"),
+    hdr: text("hdr"),
+    videoCodec: text("video_codec"),
+    updatedAt: ms("updated_at").notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.organizationId, t.itemId] }), index("source_choices_title").on(t.titleId)],
+);

@@ -35,13 +35,13 @@ const isAnilistShow = (r: AnilistResult) => r.ref.startsWith("anilist:show:");
 
 function FixMatchBody({ file, onDone }: { file: LibraryFile; onDone: () => void }) {
   const initialType = file.mediaType === "episode" || file.parsed?.kind === "episode" ? "show" : "movie";
-  // Anime is matched to AniList: start there for an AniList title or a fansub-style name.
-  const [source, setSource] = useState<TitleSource>(file.titleSource === "anilist" || (file.titleRef === null && file.parsed?.anime) ? "anilist" : "tmdb");
+  // Anime TMDB lacks is matched by its AniList entry: start there for a fansub-style name.
+  const [source, setSource] = useState<TitleSource>(file.titleRef === null && file.parsed?.anime ? "anilist" : "tmdb");
   const [type, setType] = useState<"movie" | "show">(initialType);
   const [query, setQuery] = useState(file.parsed?.title ?? "");
   const [submitted, setSubmitted] = useState(query.trim());
   const [picked, setPicked] = useState<Pick | null>(null);
-  const [season, setSeason] = useState(String(file.titleSource === "tmdb" ? (file.season ?? file.parsed?.season ?? 1) : (file.parsed?.season ?? 1)));
+  const [season, setSeason] = useState(String(file.season ?? file.parsed?.season ?? 1));
   const [episode, setEpisode] = useState(String(file.episode ?? file.parsed?.episode ?? 1));
   const [seError, setSeError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -81,7 +81,8 @@ function FixMatchBody({ file, onDone }: { file: LibraryFile; onDone: () => void 
     setSaveError(null);
     try {
       if (picked.source === "anilist") {
-        await api.matchFile(file.fileId, needsEpisode ? { ref: picked.result.ref, season: 1, episode: e } : { ref: picked.result.ref });
+        // The entry's own episode number: the server places it in the show's seasons.
+        await api.matchFile(file.fileId, needsEpisode ? { ref: picked.result.ref, episode: e } : { ref: picked.result.ref });
       } else {
         await api.matchFile(file.fileId, type === "show" ? { type, tmdbId: picked.result.tmdbId, season: s, episode: e } : { type, tmdbId: picked.result.tmdbId });
       }

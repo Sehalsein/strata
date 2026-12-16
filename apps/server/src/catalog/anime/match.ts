@@ -1,22 +1,24 @@
 import type { ParsedName } from "../../media/parse";
 import { diceCoefficient, normalize, type MatchResult } from "../matcher";
-import { type Tmdb, yearOf } from "../tmdb";
-import { AnilistUnavailableError, type Anilist, type AnilistMedia } from "./anilist";
-import { anilistEpisode, type AnimeEntry, type AnimeIds } from "./ids";
+import type { Tmdb } from "../tmdb";
+import type { CatalogueIds } from "../store/ids";
+import type { Anilist, AnilistMedia } from "./anilist";
+import type { AnimeEntry, AnimeIds } from "./ids";
 import type { Kitsu } from "./kitsu";
 
 /**
- * Matches anime-style file names ("[Group] Sousou no Frieren - 12") to AniList titles:
- * AniList finds the anime from its (usually romaji) title, and where the id list maps it
- * to TMDB, the episode is placed through TMDB's numbering on the AniList entry (season
- * or cour) it belongs to, numbered as that entry numbers it. AniList shows have one
- * season (1).
+ * Matches anime-style file names ("[Group] Sousou no Frieren - 12") to catalogue titles:
+ * AniList finds the anime from its (usually romaji) title, and its entry (a season or cour)
+ * is where the catalogue has it: its episode is numbered from where the entry starts in
+ * the show. A season in the name ("S2 - 03") is the entry the anime id list says is that
+ * season; Kitsu's search stands in when AniList can't answer.
  */
 export class AnimeMatcher {
   constructor(
     private readonly anilist: Anilist,
     private readonly ids: AnimeIds,
     private readonly tmdb: Tmdb,
+    private readonly catalogue: CatalogueIds,
     private readonly kitsu?: Kitsu,
   ) {}
 
@@ -35,75 +37,29 @@ export class AnimeMatcher {
     }
     if (!anilistId) {
       if (anilistDown) throw anilistDown;
-      // Only Kitsu knows it, and the id list has no AniList id for it: TMDB's, as before.
+      // Only Kitsu knows it, and the id list has no AniList id for it: TMDB's title, as the list places it.
       return entry ? this.matchTmdb(parsed, entry) : null;
     }
-
-    if (parsed.episode === undefined) return anilistMatch(this.anilist, "movie", anilistId);
-
-    let at = { anilistId, episode: parsed.episode };
-    if (entry?.tmdbTv) {
-      const seasons = await this.tmdbSeasons(entry.tmdbTv);
-      const entries = this.ids.show(entry.tmdbTv);
-      const tmdbAt = resolveEpisode(entries, entry, parsed.season, parsed.episode, seasons);
-      at = anilistEpisode(entries, tmdbAt.season, tmdbAt.episode, seasons) ?? at;
+    // A season in the name: that season's entry.
+    if (parsed.season !== undefined && entry?.tmdbTv) {
+      const forSeason = this.ids.show(entry.tmdbTv).find((e) => e.tvdbSeason === parsed.season && e.anilistId);
+      if (forSeason) anilistId = forSeason.anilistId!;
     }
-    const show = await anilistMatch(this.anilist, "show", at.anilistId);
-    return show && { ...show, season: 1, episode: at.episode };
+    const place = await this.catalogue.anilist(this.tmdb, anilistId);
+    const type = (await this.catalogue.types([place.titleId])).get(place.titleId) ?? "show";
+    if (parsed.episode === undefined || type === "movie") return { titleId: place.titleId, type };
+    return { titleId: place.titleId, type, ...(await this.catalogue.placeEpisode(place, parsed.episode)) };
   }
 
-  /** A TMDB show's seasons (episode counts), or none when TMDB can't say. */
-  private async tmdbSeasons(tmdbTv: number) {
-    const show = await this.tmdb.show(tmdbTv).catch(() => null);
-    return (show?.seasons ?? []).filter((s) => s.season_number > 0).map((s) => ({ season: s.season_number, episodes: s.episode_count }));
-  }
-
-  /** The TMDB title an id-list entry maps to, in TMDB's numbering. */
+  /** The TMDB title an id-list entry maps to, numbered as TMDB numbers it. */
   private async matchTmdb(parsed: ParsedName, entry: AnimeEntry): Promise<MatchResult | null> {
-    if (parsed.episode === undefined) {
-      if (!entry.tmdbMovie) return null;
-      const m = await this.tmdb.movie(entry.tmdbMovie);
-      return { source: "tmdb", type: "movie", titleId: m.id, title: m.title, year: yearOf(m.release_date), posterPath: m.poster_path ?? null, backdropPath: m.backdrop_path ?? null, genreIds: m.genres.map((g) => g.id) };
-    }
+    if (parsed.episode === undefined) return entry.tmdbMovie ? { titleId: await this.catalogue.tmdb(this.tmdb, "movie", entry.tmdbMovie), type: "movie" } : null;
     if (!entry.tmdbTv) return null;
     const show = await this.tmdb.show(entry.tmdbTv);
     const seasons = show.seasons.filter((s) => s.season_number > 0).map((s) => ({ season: s.season_number, episodes: s.episode_count }));
     const at = resolveEpisode(this.ids.show(entry.tmdbTv), entry, parsed.season, parsed.episode, seasons);
-    return {
-      source: "tmdb",
-      type: "show",
-      titleId: show.id,
-      title: show.name,
-      year: yearOf(show.first_air_date),
-      posterPath: show.poster_path ?? null,
-      backdropPath: show.backdrop_path ?? null,
-      genreIds: show.genres.map((g) => g.id),
-      season: at.season,
-      episode: at.episode,
-    };
+    return { titleId: await this.catalogue.tmdb(this.tmdb, "show", entry.tmdbTv), type: "show", season: at.season, episode: at.episode };
   }
-}
-
-/**
- * An AniList title as a match: its English (else romaji) title, year, cover and banner
- * (full URLs). Null when it isn't a `type` (AniList's movies are format MOVIE); throws
- * when AniList can't answer, so the file is matched again later rather than without
- * its artwork.
- */
-export async function anilistMatch(anilist: Anilist, type: "movie" | "show", id: number): Promise<MatchResult | null> {
-  const media = await anilist.title(id);
-  if (!media) throw new AnilistUnavailableError();
-  if ((media.format === "MOVIE") !== (type === "movie")) return null;
-  return {
-    source: "anilist",
-    type,
-    titleId: id,
-    title: media.title.english?.trim() || media.title.romaji?.trim() || `AniList ${id}`,
-    year: media.seasonYear ?? media.startDate?.year ?? null,
-    posterPath: media.coverImage?.extraLarge ?? media.coverImage?.large ?? null,
-    backdropPath: media.bannerImage ?? null,
-    genreIds: null,
-  };
 }
 
 /** The AniList result whose romaji, English or alternative title best matches. */

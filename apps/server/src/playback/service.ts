@@ -30,7 +30,7 @@ export class PlaybackError extends Error {
 }
 
 /** Just the title of a request (no play options), as sessions and discovery keep it. */
-const targetOf = (t: SessionTarget): SessionTarget => ({ source: t.source, mediaType: t.mediaType, titleId: t.titleId, season: t.season, episode: t.episode });
+const targetOf = (t: SessionTarget): SessionTarget => ({ mediaType: t.mediaType, titleId: t.titleId, season: t.season, episode: t.episode });
 
 export interface PlayRequest extends SessionTarget {
   candidateId?: string;
@@ -211,9 +211,8 @@ export class PlaybackService {
     private readonly ffmpeg: () => FfmpegInfo | null,
     private readonly torbox: () => TorboxClient | null,
     private readonly discovery: Discovery,
-    /** The episode after one, as the apps number it; `stored` where the library keeps it apart (an AniList show's later season). */
-    /** The user's, so a next season above their content limit isn't offered (or pre-warmed). */
-    private readonly findNextEpisode: (userId: string, show: TitleRef, season: number, episode: number) => Promise<(EpisodeRef & { stored?: { titleId: number; season: number; episode: number } }) | null>,
+    /** The episode after one; the user's, so a next season above their content limit isn't offered (or pre-warmed). */
+    private readonly findNextEpisode: (userId: string, show: TitleRef, season: number, episode: number) => Promise<EpisodeRef | null>,
     /** Told when a TorBox torrent is played, so housekeeping keeps it. */
     private readonly onPlayedTorrent: (torrentId: number) => void = () => {},
     /** Subtitles from the household's subtitle add-ons, as tracks (never throws, never slow for long). */
@@ -256,7 +255,7 @@ export class PlaybackService {
 
     let startMs = req.startMs;
     if (startMs === undefined) {
-      const saved = await this.progress.get(user.userId, req);
+      const saved = await this.progress.at(user.userId, targetOf(req));
       startMs = saved && !saved.completed ? saved.positionMs : 0;
     }
     startMs = Math.max(0, Math.min(startMs, Math.max(0, info.durationMs - 10_000)));
@@ -289,7 +288,7 @@ export class PlaybackService {
     }
 
     const [next, online, segments] = await Promise.all([nextLookup, onlineLookup, segmentsLookup]);
-    const nextTarget: SessionTarget | null = next ? { source: req.source, mediaType: "episode", ...(next.stored ?? { titleId: req.titleId, season: next.season, episode: next.episode }) } : null;
+    const nextTarget: SessionTarget | null = next ? { mediaType: "episode", titleId: req.titleId, season: next.season, episode: next.episode } : null;
     const nextInLibrary = nextTarget ? await findCandidates(this.library, this.settings(), nextTarget) : [];
     if (nextTarget) runtime.background(this.prewarm(nextTarget, nextInLibrary).catch((err) => log.debug("Pre-warm failed", err)));
 
@@ -441,7 +440,7 @@ export class PlaybackService {
     if (req.candidateId?.startsWith("link:")) {
       const key = req.candidateId;
       if (!/^link:[0-9a-f]{40}$/.test(key)) throw new PlaybackError(GONE, 404);
-      const known = (await this.library.byHash(key)).some((r) => r.source === req.source && r.mediaType === req.mediaType && r.titleId === req.titleId && (req.mediaType === "movie" || (r.season === req.season && r.episode === req.episode)));
+      const known = (await this.library.byHash(key)).some((r) => r.mediaType === req.mediaType && r.titleId === req.titleId && (req.mediaType === "movie" || (r.season === req.season && r.episode === req.episode)));
       if (!known) {
         if (!this.discovery.available) throw new PlaybackError("Looking beyond the library is turned off on this server.", 403);
         if (!(await this.discovery.releases(target)).some((r) => r.hash === key)) throw new PlaybackError(GONE, 404);
@@ -458,7 +457,7 @@ export class PlaybackService {
       if (!isInfoHash(hash)) throw new PlaybackError(GONE, 404);
       // Only hashes already in the library, or ones discovery offered for this exact
       // title, may be added to the owner's TorBox — never an arbitrary torrent.
-      const inLibraryForTarget = (await this.library.byHash(hash)).some((r) => r.source === req.source && r.mediaType === req.mediaType && r.titleId === req.titleId && (req.mediaType === "movie" || (r.season === req.season && r.episode === req.episode)));
+      const inLibraryForTarget = (await this.library.byHash(hash)).some((r) => r.mediaType === req.mediaType && r.titleId === req.titleId && (req.mediaType === "movie" || (r.season === req.season && r.episode === req.episode)));
       if (!inLibraryForTarget) {
         if (!this.discovery.available) throw new PlaybackError("Looking beyond the library is turned off on this server.", 403);
         const offered = (await this.discovery.releases(target)).find((r) => r.hash === hash);

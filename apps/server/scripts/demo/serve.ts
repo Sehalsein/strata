@@ -17,9 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../../src/api/app";
 import { sameSecret } from "../../src/secrets";
-import type { Shelf, TitleCard } from "../../src/catalog/service";
-import { imageUrl, type TmdbListItem } from "../../src/catalog/tmdb";
-import { formatRef, tmdbRef } from "../../src/catalog/ref";
+import type { Shelf } from "../../src/catalog/service";
 import { createServices, type Services } from "../../src/services";
 import type { Household } from "../../src/household";
 import { member, session, user } from "../../src/db/schema";
@@ -37,14 +35,22 @@ process.env.STRATA_NO_JOBS = "1";
 let services: Services | undefined;
 let home: Household | undefined;
 
-/** The library's titles as TMDB list items (from cached details). */
-async function libraryItems(type: "movie" | "tv"): Promise<unknown[]> {
+/** The library's titles of a type: their catalogue ids and TMDB's. */
+async function libraryTitles(type: "movie" | "show", limit = 50): Promise<{ id: string; tmdb: number }[]> {
   if (!home) return [];
-  const rows = await home.library.recentlyAdded(type === "movie" ? "movie" : "show", 50);
-  const details = await Promise.all(rows.map((r) => (type === "movie" ? home!.tmdb.movie(r.titleId) : home!.tmdb.show(r.titleId)).catch(() => null)));
-  return details
-    .filter((d): d is NonNullable<typeof d> => d !== null)
-    .map((d) => ({ ...d, media_type: type, genre_ids: d.genres.map((g) => g.id) }));
+  const ids = await home.library.recentlyAdded(type, limit);
+  const links = await home.ids.links(ids);
+  return ids.flatMap((id) => {
+    const tmdb = links.get(id)?.tmdb;
+    return tmdb ? [{ id, tmdb }] : [];
+  });
+}
+
+/** The library's titles as TMDB list items (from cached details), each with its catalogue id. */
+async function libraryItems(type: "movie" | "tv"): Promise<(Record<string, unknown> & { id: number; strata_id: string })[]> {
+  const titles = await libraryTitles(type === "movie" ? "movie" : "show");
+  const details = await Promise.all(titles.map(async (t) => ({ t, d: await (type === "movie" ? home!.tmdb.movie(t.tmdb) : home!.tmdb.show(t.tmdb)).catch(() => null) })));
+  return details.flatMap(({ t, d }) => (d ? [{ ...d, strata_id: t.id, media_type: type, genre_ids: d.genres.map((g) => g.id) }] : []));
 }
 
 const isJapanese = (i: unknown) => (i as { original_language?: string }).original_language === "ja";
@@ -62,7 +68,7 @@ const demoFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit
       // Japanese animation (the anime rails): the library's own, from before 1946.
       if (url.searchParams.get("with_original_language") === "ja") items = items.filter(isJapanese);
       const genre = url.searchParams.get("with_genres");
-      if (genre) items = items.filter((i) => (i as { genre_ids: number[] }).genre_ids.includes(Number(genre)));
+      if (genre) items = items.filter((i) => (i.genre_ids as number[]).includes(Number(genre)));
       if (url.searchParams.get("page") && url.searchParams.get("page") !== "1") items = [];
       return page(items);
     }
@@ -77,7 +83,7 @@ const demoFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit
       const body = (await res.json()) as { recommendations?: { results: { id: number }[] } };
       if (body.recommendations && services) {
         const type = url.pathname.includes("/tv/") ? "show" : "movie";
-        const ids = new Set((await home!.library.recentlyAdded(type, 100)).map((r) => r.titleId));
+        const ids = new Set((await libraryTitles(type, 100)).map((t) => t.tmdb));
         body.recommendations.results = body.recommendations.results.filter((r) => ids.has(r.id));
       }
       return Response.json(body);
@@ -134,38 +140,28 @@ await home.library.matchPending();
 
 // Something to continue, something next up, and a few saved for later (Alex's account).
 // The anime keeps to its own rails, so these stay the same as the screenshots show.
-const anime = new Set(((await libraryItems("movie")) as TmdbListItem[]).filter(isJapanese).map((f) => f.id));
-const movies = (await home.library.recentlyAdded("movie", 20)).map((m) => m.titleId).filter((id) => !anime.has(id));
-const shows = (await home.library.recentlyAdded("show", 20)).map((s) => s.titleId);
+const anime = new Set((await libraryItems("movie")).filter(isJapanese).map((f) => f.strata_id));
+const movies = (await home.library.recentlyAdded("movie", 20)).filter((id) => !anime.has(id));
+const shows = await home.library.recentlyAdded("show", 20);
 const minutes = (n: number) => n * 60_000;
 // Positions inside the clips, which are 3 minutes long (fetch-media.ts), so resuming plays.
-if (movies[0]) await services.progress.record(alex!.id, { source: "tmdb", mediaType: "movie", titleId: movies[0] }, minutes(1.3), minutes(3));
-if (movies[2]) await services.progress.record(alex!.id, { source: "tmdb", mediaType: "movie", titleId: movies[2] }, minutes(0.6), minutes(3));
+if (movies[0]) await services.progress.record(alex!.id, { titleId: movies[0], episodeId: null }, minutes(1.3), minutes(3));
+if (movies[2]) await services.progress.record(alex!.id, { titleId: movies[2], episodeId: null }, minutes(0.6), minutes(3));
 // An episode the library actually has (the demo carries a few per show, not whole seasons).
-const episode = shows[0] ? (await home.library.filesFor(tmdbRef("show", shows[0]))).sort((a, b) => (a.season! - b.season!) || (a.episode! - b.episode!))[0] : undefined;
-if (episode) await services.progress.record(alex!.id, { source: "tmdb", mediaType: "episode", titleId: shows[0]!, season: episode.season!, episode: episode.episode! }, minutes(1), minutes(3));
-for (const id of movies.slice(3, 6)) await services.progress.setWatchlist(alex!.id, tmdbRef("movie", id), true);
-if (shows[1]) await services.progress.setWatchlist(alex!.id, tmdbRef("show", shows[1]), true);
+const episode = shows[0] ? (await home.library.filesFor({ id: shows[0], type: "show" })).sort((a, b) => (a.season! - b.season!) || (a.episode! - b.episode!))[0] : undefined;
+const episodeItem = episode ? await home.itemOf({ mediaType: "episode", titleId: shows[0]!, season: episode.season!, episode: episode.episode! }) : null;
+if (episodeItem) await services.progress.record(alex!.id, episodeItem, minutes(1), minutes(3));
+for (const id of movies.slice(3, 6)) await services.progress.setWatchlist(alex!.id, { id, type: "movie" }, true);
+if (shows[1]) await services.progress.setWatchlist(alex!.id, { id: shows[1], type: "show" }, true);
 
 // The Anime tab ranks titles with Kitsu, which the demo can't reach: here it's the
 // library's Japanese animation, with no categories to filter by.
 home.catalog.animeCategories = () => [];
 home.catalog.animePage = async (category?: string): Promise<Shelf[]> => {
   if (category) return [];
-  const films = ((await libraryItems("movie")) as TmdbListItem[]).filter(isJapanese);
-  const available = await home!.library.availability(films.map((f) => tmdbRef("movie", f.id)));
-  const items: TitleCard[] = films.map((f) => ({
-    type: "movie",
-    ref: formatRef(tmdbRef("movie", f.id)),
-    tmdbId: f.id,
-    title: f.title ?? "",
-    year: f.release_date ? Number(f.release_date.slice(0, 4)) : null,
-    overview: f.overview,
-    posterUrl: imageUrl(f.poster_path, "w342"),
-    backdropUrl: imageUrl(f.backdrop_path, "w780"),
-    rating: f.vote_average,
-    available: available.get(formatRef(tmdbRef("movie", f.id))) ?? [],
-  }));
+  const films = (await libraryItems("movie")).filter(isJapanese).map((f) => f.strata_id);
+  const cards = await home!.catalog.titleCards(films);
+  const items = films.flatMap((id) => cards.get(id) ?? []);
   return items.length ? [{ id: "anime-demo-classics", title: "Classic Anime", kind: "titles", items }] : [];
 };
 

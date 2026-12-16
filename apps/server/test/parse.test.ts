@@ -72,15 +72,18 @@ describe("matching titles", () => {
     expect(pickBest(results, "Утёс", 2026)?.id).toBe(1);
   });
 
+  // The catalogue's search answers with its own ids (`strata_id`); TMDB's alone are placed through CatalogueIds.
+  const ids = { tmdb: async (_tmdb: unknown, type: string, id: number) => `placed-${type}-${id}` };
+
   test("a non-Latin name found through a translation takes TMDB's top hit of that year", async () => {
-    const tmdb = { searchMovie: async () => ({ results: [{ id: 799882, title: "The Bluff", original_title: "The Bluff", release_date: "2026-02-25" }] }) };
-    expect((await new Matcher(tmdb as never).match(parseFileName("Утёс.2026.WEB-DLRip-AVC.x264.seleZen.mkv")))?.titleId).toBe(799882);
+    const tmdb = { searchMovie: async () => ({ results: [{ id: 799882, strata_id: "the-bluff", title: "The Bluff", original_title: "The Bluff", release_date: "2026-02-25" }] }) };
+    expect(await new Matcher(tmdb as never, ids as never).match(parseFileName("Утёс.2026.WEB-DLRip-AVC.x264.seleZen.mkv"))).toEqual({ titleId: "the-bluff", type: "movie" });
   });
 
   test("a studio name before the title is dropped when the year confirms it", async () => {
     const ironMan = { id: 1726, title: "Iron Man", release_date: "2008-04-30" };
     const tmdb = { searchMovie: async (q: string) => ({ results: q === "Iron Man" ? [ironMan] : [] }) };
-    const matcher = new Matcher(tmdb as never);
-    expect((await matcher.match(parseFileName("Marvel Studios Iron Man 2008 1080p MA WEB-DL DDP5 1 H 264-SARVO.mkv")))?.titleId).toBe(1726);
+    const matcher = new Matcher(tmdb as never, ids as never);
+    expect((await matcher.match(parseFileName("Marvel Studios Iron Man 2008 1080p MA WEB-DL DDP5 1 H 264-SARVO.mkv")))?.titleId).toBe("placed-movie-1726");
   });
 });

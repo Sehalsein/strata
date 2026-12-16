@@ -12,7 +12,7 @@ import { logger, redactSecrets } from "../log";
 import type { PlaybackPlan } from "./decide";
 import { buildHlsArgs } from "./ffmpegArgs";
 import type { SubtitleTrack } from "./subtitles";
-import type { TitleSource, TitleTarget } from "../catalog/ref";
+import type { TitleTarget } from "../catalog/ref";
 
 const log = logger("playback");
 
@@ -190,7 +190,7 @@ export class SessionManager {
   /** Stops the user's other sessions for the same title (e.g. a restart at a new offset). */
   async stopForTarget(userId: string, target: SessionTarget) {
     const same = (s: PlaybackSession) =>
-      s.userId === userId && s.target.source === target.source && s.target.mediaType === target.mediaType && s.target.titleId === target.titleId && s.target.season === target.season && s.target.episode === target.episode;
+      s.userId === userId && s.target.mediaType === target.mediaType && s.target.titleId === target.titleId && s.target.season === target.season && s.target.episode === target.episode;
     for (const s of await this.list()) if (same(s)) await this.stop(s.id);
   }
 
@@ -334,13 +334,12 @@ function fromRow(row: typeof playSessions.$inferSelect): PlaybackSession {
   };
 }
 
-/** A target as play_sessions keeps it: `{ source, mediaType, titleId, season?, episode? }`. */
+/** A target as play_sessions keeps it: `{ mediaType, titleId, season?, episode? }`, the title by catalogue id. */
 function storedTarget(t: SessionTarget): string {
-  return JSON.stringify({ source: t.source, mediaType: t.mediaType, titleId: t.titleId, season: t.season, episode: t.episode });
+  return JSON.stringify({ mediaType: t.mediaType, titleId: t.titleId, season: t.season, episode: t.episode });
 }
 
-/** Rows from before sources have no `source` (TMDB) and the id as `tmdbId`. */
 function loadTarget(json: string): SessionTarget {
-  const t = JSON.parse(json) as { source?: TitleSource; mediaType: "movie" | "episode"; titleId?: number; tmdbId?: number; season?: number; episode?: number };
-  return { source: t.source ?? "tmdb", mediaType: t.mediaType, titleId: (t.titleId ?? t.tmdbId)!, season: t.season, episode: t.episode };
+  const t = JSON.parse(json) as SessionTarget;
+  return { mediaType: t.mediaType, titleId: t.titleId, season: t.season, episode: t.episode };
 }

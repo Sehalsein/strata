@@ -1,12 +1,10 @@
-import type { FileProvider } from "../db/schema";
 import { SharedWork } from "../inFlight";
 import { logger } from "../log";
 import { globalFetch } from "../net";
 import { runtime } from "#runtime";
 import { addonCatalogItems, catalogKey, hasCatalogs, MAX_HOME_ROWS, type AddonCatalog, type AddonMeta, type StreamAddon } from "../sources/addons";
-import { formatRef, type TitleRef } from "./ref";
-import type { Shelf, TitleCard } from "./service";
-import type { TitleIds } from "./titleIds";
+import type { TitleRef } from "./ref";
+import type { Shelf, TitleCard, TitleType } from "./service";
 import type { AddonHealth } from "../sources/addonHealth";
 
 const log = logger("addon-rows");
@@ -30,18 +28,18 @@ const ITEMS_TTL_MS = 60 * 60_000;
 
 /**
  * The household's add-on catalogs it put on Home (AIO Metadata's trending, an MDBList list…),
- * as rows of ordinary titles: each item is matched to Strata's own title (see TitleIds), so
- * it opens, plays and keeps progress like any other. The apps only ever see rows of titles.
+ * as rows of ordinary titles: each item is matched to the catalogue's title (see
+ * `CatalogueIds.external`), so it opens, plays and keeps progress like any other. The apps only ever see rows of titles.
  */
 export class AddonRows implements ShelfSource {
   private items = new SharedWork<string, AddonMeta[]>({ remember: true, ttlMs: ITEMS_TTL_MS, max: 200 });
 
   constructor(
     private readonly addons: () => StreamAddon[],
-    private readonly ids: TitleIds,
-    /** TMDB's own cards for titles, by ref (CatalogService.titleCards). */
-    private readonly titleCards: (refs: TitleRef[]) => Promise<Map<string, TitleCard>>,
-    private readonly availability: (refs: TitleRef[]) => Promise<Map<string, FileProvider[]>>,
+    /** An add-on's id for a title (IMDb's, TMDB's, Kitsu's…) as the catalogue's (`CatalogueIds.external`). */
+    private readonly resolve: (id: string, type: TitleType) => Promise<TitleRef | null>,
+    /** The catalogue's cards for titles, by catalogue id (`CatalogService.titleCards`). */
+    private readonly titleCards: (ids: string[]) => Promise<Map<string, TitleCard>>,
     private readonly fetchImpl: typeof fetch = globalFetch,
     private readonly health?: AddonHealth,
   ) {}
@@ -100,35 +98,16 @@ export class AddonRows implements ShelfSource {
     const key = `${addon.id}:${addon.url}:${catalogKey(catalog)}`;
     const ask = () => addonCatalogItems(addon, catalog, this.fetchImpl);
     const metas = await this.items.get(key, () => (this.health ? this.health.track(addon.id, addon.name, ask) : ask()));
-    const placed = await Promise.all(metas.slice(0, length * 2).map(async (m) => ({ meta: m, ref: await this.ids.resolve(m.id, m.type === "movie" ? "movie" : "show") })));
+    const placed = await Promise.all(metas.slice(0, length * 2).map(async (m) => ({ meta: m, ref: await this.resolve(m.id, m.type === "movie" ? "movie" : "show") })));
     const seen = new Set<string>();
-    const kept = placed
-      .filter((p): p is { meta: AddonMeta; ref: TitleRef } => {
-        if (!p.ref) return false;
-        const k = formatRef(p.ref);
-        if (seen.has(k)) return false;
-        seen.add(k);
-        return true;
-      })
-      .slice(0, length);
-    // What the card says comes from TMDB, the title Strata knows (and a profile's limit
-    // judges); only the poster may be the add-on's (see TitleCard.addonPosterUrl). A title
-    // TMDB doesn't have (an AniList one) keeps the add-on's name, without its words.
-    const refs = kept.map((k) => k.ref);
-    const [tmdbCards, avail] = await Promise.all([this.titleCards(refs), this.availability(refs)]);
-    const items: TitleCard[] = kept.map(({ meta, ref }) => {
-      const key = formatRef(ref);
-      const tmdb = tmdbCards.get(key);
-      const base: TitleCard = tmdb ?? {
-        type: ref.type,
-        ref: key,
-        title: meta.name,
-        year: Number(/\b(\d{4})/.exec(meta.releaseInfo ?? "")?.[1]) || null,
-        posterUrl: null,
-        backdropUrl: null,
-        available: avail.get(key) ?? [],
-      };
-      return meta.poster ? { ...base, addonPosterUrl: meta.poster } : base;
+    const kept = placed.filter((p): p is { meta: AddonMeta; ref: TitleRef } => !!p.ref && !seen.has(p.ref.id) && !!seen.add(p.ref.id)).slice(0, length);
+    // What the card says comes from the catalogue, the title Strata knows (and a profile's
+    // limit judges); only the poster may be the add-on's (see TitleCard.addonPosterUrl).
+    const cards = await this.titleCards(kept.map((k) => k.ref.id));
+    const items: TitleCard[] = kept.flatMap(({ meta, ref }) => {
+      const card = cards.get(ref.id);
+      if (!card) return [];
+      return meta.poster ? [{ ...card, addonPosterUrl: meta.poster }] : [card];
     });
     return { id: rowId(addon, catalog), title: rowTitle(catalog), kind: "titles", items };
   }

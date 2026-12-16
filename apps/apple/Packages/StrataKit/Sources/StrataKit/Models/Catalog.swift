@@ -23,9 +23,9 @@ public struct EpisodeRef: Codable, Sendable, Hashable {
 /// (for shows) plus `positionMs`/`durationMs`.
 public struct TitleCard: Codable, Sendable, Hashable, Identifiable {
     public var type: TitleType
-    /// The ref the server sent; older servers send none (the title is TMDB's).
-    private var sentRef: TitleRef?
-    /// TMDB's id: absent on an AniList title TMDB doesn't have.
+    /// The server's id for the title; older servers send none (the title is TMDB's).
+    private var sentRef: String?
+    /// TMDB's id, from servers from before catalogue ids (absent on a title TMDB doesn't have).
     public var tmdbId: Int?
     public var title: String
     public var year: Int?
@@ -56,7 +56,7 @@ public struct TitleCard: Codable, Sendable, Hashable, Identifiable {
                 posterUrl: URL? = nil, backdropUrl: URL? = nil, rating: Double? = nil, available: [Provider] = [],
                 episode: EpisodeRef? = nil, positionMs: Int? = nil, durationMs: Int? = nil) {
         self.type = ref.type
-        self.sentRef = ref
+        self.sentRef = ref.id
         self.tmdbId = tmdbId ?? ref.tmdbId
         self.title = title
         self.year = year
@@ -78,8 +78,8 @@ public struct TitleCard: Codable, Sendable, Hashable, Identifiable {
                   rating: rating, available: available, episode: episode, positionMs: positionMs, durationMs: durationMs)
     }
 
-    /// Which title: the server's ref, or for an older server's card, TMDB's.
-    public var ref: TitleRef { sentRef ?? .tmdb(type, tmdbId ?? 0) }
+    /// Which title: the server's id for it, or for an older server's card, TMDB's.
+    public var ref: TitleRef { sentRef.map { TitleRef(id: $0, type: type) } ?? .tmdb(type, tmdbId ?? 0) }
 
     /// Unique across sources and types. Continue-watching cards for different episodes
     /// of one show stay distinct.
@@ -324,9 +324,9 @@ public struct ExternalRatings: Codable, Sendable, Hashable {
 
 public struct MovieDetail: Codable, Sendable, Hashable, Identifiable {
     public var type: TitleType
-    /// Absent from older servers (the title is TMDB's).
-    private var sentRef: TitleRef?
-    /// TMDB's id: absent on an AniList title TMDB doesn't have.
+    /// The server's id for the title; absent from older servers (the title is TMDB's).
+    private var sentRef: String?
+    /// TMDB's id, from servers from before catalogue ids (absent on a title TMDB doesn't have).
     public var tmdbId: Int?
     public var imdbId: String?
     public var title: String
@@ -372,7 +372,7 @@ public struct MovieDetail: Codable, Sendable, Hashable, Identifiable {
         case sentRef = "ref"
     }
 
-    public var ref: TitleRef { sentRef ?? .tmdb(.movie, tmdbId ?? 0) }
+    public var ref: TitleRef { sentRef.map { TitleRef(id: $0, type: .movie) } ?? .tmdb(.movie, tmdbId ?? 0) }
     public var id: String { ref.description }
     public var target: PlaybackTarget { .movie(ref) }
     public var yearText: String? { year.map(String.init) }
@@ -440,9 +440,9 @@ public struct UpNext: Codable, Sendable, Hashable {
 
 public struct ShowDetail: Codable, Sendable, Hashable, Identifiable {
     public var type: TitleType
-    /// Absent from older servers (the title is TMDB's).
-    private var sentRef: TitleRef?
-    /// TMDB's id: absent on an AniList title TMDB doesn't have.
+    /// The server's id for the title; absent from older servers (the title is TMDB's).
+    private var sentRef: String?
+    /// TMDB's id, from servers from before catalogue ids (absent on a title TMDB doesn't have).
     public var tmdbId: Int?
     public var imdbId: String?
     public var title: String
@@ -486,7 +486,7 @@ public struct ShowDetail: Codable, Sendable, Hashable, Identifiable {
         case sentRef = "ref"
     }
 
-    public var ref: TitleRef { sentRef ?? .tmdb(.show, tmdbId ?? 0) }
+    public var ref: TitleRef { sentRef.map { TitleRef(id: $0, type: .show) } ?? .tmdb(.show, tmdbId ?? 0) }
     public var id: String { ref.description }
     public var yearText: String? { year.map(String.init) }
     /// "2019–2023", "2020–" for running shows, or just the first year.
@@ -555,9 +555,9 @@ public struct SeasonDetail: Codable, Sendable, Hashable, Identifiable {
 /// `GET /api/calendar`: an episode of a show on the profile's list, aired in the last
 /// week or coming up in the next month.
 public struct CalendarEpisode: Codable, Sendable, Hashable, Identifiable {
-    /// The show's ref; absent from older servers (the show is TMDB's).
-    private var sentRef: TitleRef?
-    /// The show's TMDB id: absent on an AniList show TMDB doesn't have.
+    /// The server's id for the show; absent from older servers (the show is TMDB's).
+    private var sentRef: String?
+    /// The show's TMDB id, from servers from before catalogue ids.
     public var tmdbId: Int?
     public var title: String
     public var posterUrl: URL?
@@ -579,7 +579,7 @@ public struct CalendarEpisode: Codable, Sendable, Hashable, Identifiable {
     }
 
     /// The show.
-    public var ref: TitleRef { sentRef ?? .tmdb(.show, tmdbId ?? 0) }
+    public var ref: TitleRef { sentRef.map { TitleRef(id: $0, type: .show) } ?? .tmdb(.show, tmdbId ?? 0) }
 
     public var id: String { "\(ref)-\(season.map(String.init) ?? "x")-\(episode)-\(airDate)" }
 
@@ -634,6 +634,7 @@ public struct CalendarEntry: Codable, Sendable, Hashable, Identifiable {
 
     public var id: String
     public var kind: String
+    /// The film, or the episode's show (a film's entry is `kind` "movie").
     public var ref: TitleRef
     public var title: String
     public var posterUrl: URL?
@@ -661,6 +662,43 @@ public struct CalendarEntry: Codable, Sendable, Hashable, Identifiable {
         self.ready = ready
         self.play = play
         self.alert = alert
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, ref, title, posterUrl, backdropUrl, label, date, airsAt, ready, play, alert
+    }
+
+    /// `ref` is the server's id for the title: its type comes from `kind`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        ref = TitleRef(id: try c.decode(String.self, forKey: .ref), type: kind == "movie" ? .movie : .show)
+        title = try c.decode(String.self, forKey: .title)
+        posterUrl = try c.decodeIfPresent(URL.self, forKey: .posterUrl)
+        backdropUrl = try c.decodeIfPresent(URL.self, forKey: .backdropUrl)
+        label = try c.decode(String.self, forKey: .label)
+        date = try c.decode(String.self, forKey: .date)
+        airsAt = try c.decodeIfPresent(String.self, forKey: .airsAt)
+        ready = try c.decode(Bool.self, forKey: .ready)
+        play = try c.decodeIfPresent(Play.self, forKey: .play)
+        alert = try c.decodeIfPresent(Alert.self, forKey: .alert)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(ref.id, forKey: .ref)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(posterUrl, forKey: .posterUrl)
+        try c.encodeIfPresent(backdropUrl, forKey: .backdropUrl)
+        try c.encode(label, forKey: .label)
+        try c.encode(date, forKey: .date)
+        try c.encodeIfPresent(airsAt, forKey: .airsAt)
+        try c.encode(ready, forKey: .ready)
+        try c.encodeIfPresent(play, forKey: .play)
+        try c.encodeIfPresent(alert, forKey: .alert)
     }
 
     /// When it is: the exact time, or the start of its day here.

@@ -309,7 +309,8 @@ export interface PlaybackSessionDto {
   userName: string | null;
   fileId: number;
   title: string | null;
-  target: { mediaType: "movie" | "episode"; tmdbId: number; season?: number; episode?: number };
+  /** The title by its catalogue id; TMDB's id where TMDB has it. */
+  target: { ref: string; mediaType: "movie" | "episode"; tmdbId: number | null; season?: number; episode?: number };
   mode: "direct" | "remux" | "transcode";
   reasons: string[];
   source: Provider;
@@ -436,11 +437,9 @@ export interface LibraryFile {
   ref?: string;
   matchStatus: MatchStatus;
   mediaType: "movie" | "episode" | null;
-  /** Where the matched title comes from: TMDB, or AniList for anime. */
-  titleSource: TitleSource;
-  /** The matched title ("anilist:show:154587"), or null. */
+  /** The matched title's catalogue id, or null. */
   titleRef: string | null;
-  /** TMDB's id, for TMDB titles. */
+  /** TMDB's id, for titles TMDB has. */
   tmdbId: number | null;
   season: number | null;
   episode: number | null;

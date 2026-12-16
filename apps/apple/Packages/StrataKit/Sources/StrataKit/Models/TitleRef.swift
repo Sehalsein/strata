@@ -1,53 +1,66 @@
 import Foundation
 
-/// Which title, wherever it comes from: `<source>:<type>:<id>`, like "tmdb:show:1399" or
-/// "anilist:show:154587". TMDB has movies and shows; AniList has anime TMDB may not.
-/// Encodes as that one string.
+/// Which title: its id as the server names it, and whether it's a movie or a show.
+///
+/// Servers name a title by its catalogue id (a UUID); servers from before catalogue ids
+/// by a ref like "tmdb:show:1399" or "anilist:show:154587", and the oldest by TMDB's id
+/// alone. The app never reads the id: it hands it back to the server as it came, and the
+/// server takes any of those. On the wire it's the id alone.
+///
+/// `description` is the form the app keeps a title in itself (links, Shortcuts, the Top
+/// Shelf), with its type: "show:<id>", or an old ref as it is ("tmdb:show:1399", which
+/// names its type already). `init(string:)` reads either back.
 public struct TitleRef: Codable, Sendable, Hashable, CustomStringConvertible {
-    /// Where the id is from, as the server names it. The app doesn't judge sources: it
-    /// shows and plays whatever title the server sends, and hands the ref back as it came.
-    public struct Source: RawRepresentable, Codable, Sendable, Hashable {
-        public var rawValue: String
-        public init(rawValue: String) { self.rawValue = rawValue }
-
-        public static let tmdb = Source(rawValue: "tmdb")
-        public static let anilist = Source(rawValue: "anilist")
-
-    }
-
-    public var source: Source
+    /// The server's id for the title.
+    public var id: String
     public var type: TitleType
-    public var id: Int
 
-    public init(source: Source, type: TitleType, id: Int) {
-        self.source = source
-        self.type = type
+    public init(id: String, type: TitleType) {
         self.id = id
+        self.type = type
     }
 
-    /// A TMDB movie or show.
+    /// A TMDB movie or show, as servers from before catalogue ids name it.
     public static func tmdb(_ type: TitleType, _ id: Int) -> TitleRef {
-        TitleRef(source: .tmdb, type: type, id: id)
+        TitleRef(id: "tmdb:\(type.rawValue):\(id)", type: type)
     }
 
-    /// Parses `<source>:<type>:<id>`: a lowercase source, `movie` or `show`, and a positive
-    /// id without leading zeros. Nil for anything else.
+    /// Reads `description` back: "<movie|show>:<id>", or an old ref, "<source>:<type>:<id>"
+    /// (a lowercase source, `movie` or `show`, and a positive id without leading zeros).
+    /// Nil for anything else.
     public init?(string: String) {
-        let parts = string.split(separator: ":", omittingEmptySubsequences: false)
+        if let legacy = Self.legacy(string) {
+            self.init(id: string, type: legacy.type)
+            return
+        }
+        guard let colon = string.firstIndex(of: ":"), let type = TitleType(rawValue: String(string[..<colon])) else { return nil }
+        let id = String(string[string.index(after: colon)...])
+        guard !id.isEmpty, id.count <= 100, id.allSatisfy({ $0.isASCII && !$0.isWhitespace && $0 != "/" }) else { return nil }
+        self.init(id: id, type: type)
+    }
+
+    public var description: String { Self.legacy(id) != nil ? id : "\(type.rawValue):\(id)" }
+
+    /// The TMDB id, when the server named the title by it (servers from before catalogue ids).
+    public var tmdbId: Int? {
+        guard let legacy = Self.legacy(id), legacy.source == "tmdb" else { return nil }
+        return legacy.id
+    }
+
+    /// An old ref's parts, "<source>:<type>:<id>".
+    private static func legacy(_ text: String) -> (source: String, type: TitleType, id: Int)? {
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 3 else { return nil }
         let source = String(parts[0]), idText = parts[2]
         guard !source.isEmpty, source.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber) }),
               let type = TitleType(rawValue: String(parts[1])),
               !idText.isEmpty, idText.allSatisfy({ $0.isASCII && $0.isNumber }), idText.first != "0",
               let id = Int32(idText) else { return nil }
-        self.init(source: Source(rawValue: source), type: type, id: Int(id))
+        return (source, type, Int(id))
     }
 
-    public var description: String { "\(source.rawValue):\(type.rawValue):\(id)" }
-
-    /// The TMDB id, when this is a TMDB title.
-    public var tmdbId: Int? { source == .tmdb ? id : nil }
-
+    /// Kept on the device as `description`. A title from the server is read with its type
+    /// (`init(id:type:)`), and sent to it as `id`.
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let text = try container.decode(String.self)

@@ -11,7 +11,8 @@ import { toCandidate } from "../../sources/resolver";
 import { AddonError, addonBase, addonOrigin, catalogKey, isBuiltIn, type StreamAddon } from "../../sources/addons";
 import { MAX_ADDON_ROWS_PER_PAGE, PAGE_IDS, pageLayoutSchema } from "../../catalog/pageLayouts";
 import { imageUrl, yearOf } from "../../catalog/tmdb";
-import { formatRef, parseRef, targetRef, tmdbRef } from "../../catalog/ref";
+import { formatLegacyRef, targetRef } from "../../catalog/ref";
+import { titleOf, tmdbTitle } from "../legacyRefs";
 import { API_VERSION, VERSION } from "../../version";
 import { member, session as authSession, user } from "../../db/schema";
 import { and, desc, eq, gt } from "drizzle-orm";
@@ -289,6 +290,7 @@ export const adminRoutes = new Hono<Env>()
       direction: z.enum(["asc", "desc"]).optional(),
     }).parse(c.req.query());
     const { rows, total } = await c.var.household.library.list({ status, provider, limit, offset, ...filters });
+    const links = await c.var.household.ids.links(rows.flatMap(({ file }) => (file.titleId ? [file.titleId] : [])));
     return c.json({
       total,
       items: rows.map(({ file: f, title, year, lastAccessedAt, addedAt }) => ({
@@ -297,11 +299,10 @@ export const adminRoutes = new Hono<Env>()
         matchStatus: f.matchStatus,
         mediaType: f.mediaType,
         // `ref` and `source` are the file's own (its path, its release type: web, bluray…);
-        // the title's are `titleRef` and `titleSource`.
-        titleSource: f.source,
-        titleRef: f.mediaType && f.titleId !== null ? formatRef(targetRef({ source: f.source, mediaType: f.mediaType, titleId: f.titleId })) : null,
-        // TMDB's id, for TMDB titles (what the admin pages show and match by).
-        tmdbId: f.source === "tmdb" ? f.titleId : null,
+        // the title's is `titleRef`, its catalogue id.
+        titleRef: f.titleId,
+        // TMDB's id, for titles TMDB has (what the admin pages show).
+        tmdbId: (f.titleId && links.get(f.titleId)?.tmdb) || null,
         season: f.season,
         episode: f.episode,
         title,
@@ -313,19 +314,33 @@ export const adminRoutes = new Hono<Env>()
     });
   })
 
-  // A title by its ref ("anilist:show:154587"), or a TMDB id and type (older dashboards).
+  // A title by its catalogue id, an AniList entry ("anilist:show:154587", from the AniList
+  // search below: its episode as AniList numbers it), or a TMDB id and type.
   .post("/files/:id/match", async (c) => {
     const episodeFields = { season: z.number().int().min(0).optional(), episode: z.number().int().min(0).optional() };
     const input = await body(c, z.union([
-      z.object({ ref: z.string().max(64), ...episodeFields }),
+      z.object({ ref: z.string().max(100), ...episodeFields }),
       z.object({ type: z.enum(["movie", "show"]), tmdbId: z.number().int(), ...episodeFields }),
     ]));
-    const ref = "ref" in input ? parseRef(input.ref) : tmdbRef(input.type, input.tmdbId);
-    if (!ref) throw new HTTPException(400, { message: "Not a title ref" });
+    const h = c.var.household;
     const id = intParam(c, "id");
-    if (!await c.var.household.library.get(id)) throw new HTTPException(404, { message: "No such file" });
+    if (!await h.library.get(id)) throw new HTTPException(404, { message: "No such file" });
+    let ref;
+    let { season, episode } = input;
+    if ("ref" in input) {
+      const title = await titleOf(h, input.ref);
+      ref = title.ref;
+      // An AniList entry is a season (or part of one): its episode, placed in the show.
+      if (title.legacy?.source === "anilist" && ref.type === "show" && episode !== undefined) {
+        const at = await h.ids.anilist(h.tmdb, title.legacy.id);
+        ref = { ...ref, id: at.titleId };
+        ({ season, episode } = await h.ids.placeEpisode(at, episode));
+      }
+    } else {
+      ref = await tmdbTitle(h, input.type, input.tmdbId);
+    }
     try {
-      await c.var.household.library.setManualMatch(id, ref, input.season, input.episode);
+      await h.library.setManualMatch(id, ref, season, episode);
     } catch (err) {
       throw new HTTPException(400, { message: err instanceof Error ? err.message : String(err) });
     }
@@ -382,7 +397,7 @@ export const adminRoutes = new Hono<Env>()
       items: results.filter((m) => !m.isAdult).map((m) => {
         const ref = { source: "anilist" as const, type: m.format === "MOVIE" ? ("movie" as const) : ("show" as const), id: m.id };
         return {
-          ref: formatRef(ref),
+          ref: formatLegacyRef(ref),
           anilistId: m.id,
           title: m.title.english?.trim() || m.title.romaji?.trim() || "",
           year: m.seasonYear ?? null,
@@ -412,16 +427,15 @@ export const adminRoutes = new Hono<Env>()
     const titles = new Map<string, string | null>();
     const items = [];
     for (const r of rows) {
-      const ref = targetRef({ source: r.source, mediaType: r.mediaType, titleId: r.titleId });
-      const key = formatRef(ref);
-      if (!titles.has(key)) titles.set(key, await h.library.titleOf(ref));
+      const ref = targetRef({ mediaType: r.mediaType, titleId: r.titleId });
+      if (!titles.has(ref.id)) titles.set(ref.id, await h.library.titleOf(ref));
       items.push({
         id: r.id,
         at: r.createdAt,
         outcome: r.outcome,
         message: r.message,
-        title: titles.get(key) ?? null,
-        ref: key,
+        title: titles.get(ref.id) ?? null,
+        ref: ref.id,
         mediaType: r.mediaType,
         season: r.season,
         episode: r.episode,
@@ -475,12 +489,10 @@ async function sessionDtoFor(services: Services, h: Household) {
     userName: names.get(s.userId) ?? null,
     fileId: s.fileId,
     title: await h.library.titleOf(targetRef(s.target)),
-    // As before sources (the web admin reads tmdbId: TMDB titles only), with source and ref.
     target: {
-      source: s.target.source,
-      ref: formatRef(targetRef(s.target)),
+      ref: s.target.titleId,
       mediaType: s.target.mediaType,
-      tmdbId: s.target.source === "tmdb" ? s.target.titleId : null,
+      tmdbId: (await h.ids.links([s.target.titleId])).get(s.target.titleId)?.tmdb ?? null,
       season: s.target.season,
       episode: s.target.episode,
     },

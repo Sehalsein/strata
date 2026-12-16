@@ -66,7 +66,6 @@ export async function syncTorbox(client: TorboxClient, library: Library, report:
   let missing = 0;
   for (const kind of listed) missing += await library.markMissing("torbox", seen, `${kind}:`);
   const { matched, unmatched } = await library.matchPending((done, total) => report(done, total, "Matching titles"));
-  await library.pruneOrphans();
   log.info(`Synced ${items} TorBox item(s): ${seen.length} video files`);
   return { items, files: seen.length, missing, matched, unmatched };
 }

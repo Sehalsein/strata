@@ -7,9 +7,10 @@ import { capsSchema } from "../../playback/decide";
 import { describeDevice } from "../deviceInfo";
 import { NeedsProbeError } from "../../playback/service";
 import { mediaInfoSchema } from "../../media/probe";
-import { parseRef, tmdbRef, type TitleRef, type TitleTarget } from "../../catalog/ref";
-import { entryTarget } from "../../catalog/anime/ids";
-import { legacyCards, type Shelf } from "../../catalog/service";
+import type { TitleRef, TitleTarget } from "../../catalog/ref";
+import type { Shelf } from "../../catalog/service";
+import type { WatchItem } from "../../progress";
+import { legacyAnswers, legacySeason, targetOf, titleOf, tmdbTitle } from "../legacyRefs";
 import { logger } from "../../log";
 import { collapseDuplicates, withFilters } from "../../sources/sourceFilters";
 import { PAGE_IDS, type PageId } from "../../catalog/pageLayouts";
@@ -34,19 +35,17 @@ function languageNamer(language: string): (code: string) => string {
 
 const log = logger("catalog-routes");
 
-/** A title by its ref ("tmdb:show:1399"), for path and query params; 400 when it isn't one. */
-function refParam(text: string | undefined): TitleRef {
-  const ref = parseRef(text ?? "");
-  if (!ref) throw new HTTPException(400, { message: "Invalid title ref" });
-  return ref;
+/** A title by its catalogue id (or legacy ref, see legacyRefs.ts), for path and query params. */
+async function titleParam(c: Context<Env>, text: string | undefined): Promise<TitleRef> {
+  return (await titleOf(c.var.household, text ?? "")).ref;
 }
 
 /**
- * A movie or episode in a request body: `{ ref, season?, episode? }`, or as older apps send
- * it, `{ mediaType, tmdbId, season?, episode? }` (TMDB's). See `toTarget`.
+ * A movie or episode in a request body: `{ ref, season?, episode? }`, or as the oldest apps
+ * send it, `{ mediaType, tmdbId, season?, episode? }` (TMDB's). See `toTarget`.
  */
 const targetFields = {
-  ref: z.string().optional(),
+  ref: z.string().max(100).optional(),
   mediaType: z.enum(["movie", "episode"]).optional(),
   tmdbId: z.number().int().optional(),
   season: z.number().int().min(0).optional(),
@@ -55,66 +54,34 @@ const targetFields = {
 
 type TargetInput = { ref?: string; mediaType?: "movie" | "episode"; tmdbId?: number; season?: number; episode?: number };
 
-/** The title a body with `targetFields` names, with the rest of the body; 400 when it names none. */
+/** The movie or episode a body with `targetFields` names, with the rest of the body; 400 when it names none. */
 async function toTarget<T extends TargetInput>(c: Context<Env>, input: T): Promise<Omit<T, keyof TargetInput> & TitleTarget> {
   const { ref: text, mediaType, tmdbId, season, episode, ...rest } = input;
-  let title: Pick<TitleTarget, "source" | "mediaType" | "titleId">;
-  if (text !== undefined) {
-    const ref = refParam(text);
-    title = { source: ref.source, mediaType: ref.type === "movie" ? "movie" : "episode", titleId: ref.id };
-  } else if (mediaType !== undefined && tmdbId !== undefined) {
-    title = { source: "tmdb", mediaType, titleId: tmdbId };
-  } else {
-    throw new HTTPException(400, { message: "ref, or mediaType and tmdbId, is required" });
-  }
-  if (title.mediaType === "episode" && (season === undefined || episode === undefined)) throw new HTTPException(400, { message: "season and episode are required for episodes" });
-  return storedTarget(c, { ...rest, ...title, season, episode });
+  const h = c.var.household;
+  let title: Awaited<ReturnType<typeof titleOf>>;
+  if (text !== undefined) title = await titleOf(h, text);
+  else if (mediaType !== undefined && tmdbId !== undefined) title = { ref: await tmdbTitle(h, mediaType === "movie" ? "movie" : "show", tmdbId) };
+  else throw new HTTPException(400, { message: "ref, or mediaType and tmdbId, is required" });
+  return { ...rest, ...(await targetOf(h, title, season, episode)) };
 }
 
-/**
- * A target as the library and progress keep it: an AniList show's later season is its own
- * AniList entry there (see `entryTarget`), while the apps see one show with seasons.
- */
-async function storedTarget<T extends TitleTarget>(c: Context<Env>, target: T): Promise<T> {
-  return target.source === "anilist" ? entryTarget(await c.var.household.animeIds(), target) : target;
+/** The catalogue's movie or episode a target names, for progress; 404 when it has no such episode. */
+async function itemOf(c: Context<Env>, target: TitleTarget): Promise<WatchItem> {
+  const item = await c.var.household.itemOf(target);
+  if (!item) throw new HTTPException(404, { message: "That episode isn't in the catalogue." });
+  return item;
 }
 
-/**
- * Every ref an AniList show is kept under: the show and each of its seasons' entries (My
- * List, reminders and hidden rows from before seasons were one show are under those).
- */
-async function storedRefs(c: Context<Env>, ref: TitleRef): Promise<TitleRef[]> {
-  if (ref.source !== "anilist" || ref.type !== "show") return [ref];
-  return (await c.var.household.animeIds()).seasons(ref.id).map((id) => ({ ...ref, id }));
-}
-
-/** An AniList show by its first season (the show), whichever season's ref was given. */
-async function showRef(c: Context<Env>, ref: TitleRef): Promise<TitleRef> {
-  if (ref.source !== "anilist" || ref.type !== "show") return ref;
-  return { ...ref, id: (await c.var.household.animeIds()).showOf(ref.id).id };
-}
-
-/** A title on its own (My List): `{ ref }`, or as older apps send it, `{ type, tmdbId }`. */
-function toTitle(input: { ref?: string; type?: "movie" | "show"; tmdbId?: number }): TitleRef {
-  if (input.ref !== undefined) return refParam(input.ref);
-  if (input.type !== undefined && input.tmdbId !== undefined) return tmdbRef(input.type, input.tmdbId);
+/** A title on its own (My List): `{ ref }`, or as the oldest apps send it, `{ type, tmdbId }`. */
+async function toTitle(c: Context<Env>, input: { ref?: string; type?: "movie" | "show"; tmdbId?: number }): Promise<TitleRef> {
+  if (input.ref !== undefined) return titleParam(c, input.ref);
+  if (input.type !== undefined && input.tmdbId !== undefined) return tmdbTitle(c.var.household, input.type, input.tmdbId);
   throw new HTTPException(400, { message: "ref, or type and tmdbId, is required" });
 }
 
-/**
- * Cards as the asking app can use them. Apps that key titles by ref say so with
- * `X-Strata-Refs: 1`; older ones key them by TMDB id, so they get only titles TMDB has,
- * once each (two AniList seasons of one TMDB show would be the same card to them).
- */
-function forApp<T extends { type: string; tmdbId?: number }>(c: Context<Env>, cards: T[]): T[] {
-  c.header("Vary", "X-Strata-Refs");
-  return c.req.header("X-Strata-Refs") === "1" ? cards : legacyCards(cards);
-}
-
-function shelvesForApp(c: Context<Env>, shelves: Shelf[], page?: PageId): Shelf[] {
-  return shelves
-    .map((shelf) => ({ ...shelf, items: forApp(c, shelf.items), ...(page ? seeAllOf(page, shelf) : {}) }))
-    .filter((shelf) => shelf.items.length > 0);
+/** Rows with their "See all", empty ones left out. */
+function withSeeAll(shelves: Shelf[], page?: PageId): Shelf[] {
+  return shelves.filter((shelf) => shelf.items.length > 0).map((shelf) => ({ ...shelf, ...(page ? seeAllOf(page, shelf) : {}) }));
 }
 
 /**
@@ -155,19 +122,19 @@ const viewer = (c: Context<Env>) => c.var.household.viewer(userOf(c));
 const TTL = { catalog: DAY, page: 10 * 60, title: DAY, calendar: 6 * HOUR, search: HOUR } as const;
 
 export const catalogRoutes = new Hono<Env>()
-  .use(requireAuth, requireHousehold)
+  .use(requireAuth, requireHousehold, legacyAnswers())
 
   // Both parts at once, for apps that don't ask for them separately.
-  .get("/home", async (c) => c.json({ shelves: shelvesForApp(c, await viewer(c).home(), "home") }))
+  .get("/home", async (c) => c.json({ shelves: withSeeAll(await viewer(c).home(), "home") }))
   .get("/home/catalog", cacheFor(TTL.page), async (c) => {
-    const shelves = shelvesForApp(c, await viewer(c).homeCatalog(), "home");
+    const shelves = withSeeAll(await viewer(c).homeCatalog(), "home");
     // An empty Home isn't kept: whatever made it empty, the next look should ask again.
     if (!shelves.length) c.header("Cache-Control", "no-store");
     return c.json({ shelves });
   })
   .get("/home/profile", async (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json({ shelves: shelvesForApp(c, await viewer(c).homeProfile(), "home") });
+    return c.json({ shelves: withSeeAll(await viewer(c).homeProfile(), "home") });
   })
 
   .get("/genres/:type", cacheFor(TTL.catalog), async (c) => {
@@ -187,8 +154,8 @@ export const catalogRoutes = new Hono<Env>()
     return c.json({ items: episodes, entries });
   })
 
-  .get("/shows", cacheFor(TTL.page), async (c) => c.json({ shelves: shelvesForApp(c, await viewer(c).showsPage(), "shows") }))
-  .get("/movies", cacheFor(TTL.page), async (c) => c.json({ shelves: shelvesForApp(c, await viewer(c).moviesPage(), "movies") }))
+  .get("/shows", cacheFor(TTL.page), async (c) => c.json({ shelves: withSeeAll(await viewer(c).showsPage(), "shows") }))
+  .get("/movies", cacheFor(TTL.page), async (c) => c.json({ shelves: withSeeAll(await viewer(c).moviesPage(), "movies") }))
 
   // A row of a page in full, for its rail's "See all" (the rail shows only so many).
   .get("/rows/:page/:row", cacheFor(TTL.page), async (c) => {
@@ -209,21 +176,21 @@ export const catalogRoutes = new Hono<Env>()
       if (decoded && decoded !== row) shelf = await viewer(c).rowList(page, decoded);
     }
     if (!shelf) throw new HTTPException(404, { message: "That row isn't on this page any more." });
-    return c.json({ title: shelf.title, items: forApp(c, shelf.items) });
+    return c.json({ title: shelf.title, items: shelf.items });
   })
   .get("/anime/categories", cacheFor(TTL.catalog), (c) => c.json({ items: viewer(c).animeCategories() }))
 
   .get("/anime", cacheFor(TTL.page), async (c) => {
     const category = c.req.query("category") || undefined;
     if (category && !viewer(c).animeCategories().some((x) => x.id === category)) throw new HTTPException(400, { message: "Unknown anime category" });
-    return c.json({ shelves: shelvesForApp(c, await viewer(c).animePage(category), category ? undefined : "anime") });
+    return c.json({ shelves: withSeeAll(await viewer(c).animePage(category), category ? undefined : "anime") });
   })
 
   // One of the Anime tab's lists in full, for its rail's "›".
   .get("/anime/list/:id", cacheFor(TTL.catalog), async (c) => {
     const list = await viewer(c).animeList(c.req.param("id"));
     if (!list) throw new HTTPException(404, { message: "Unknown anime list" });
-    return c.json({ ...list, items: forApp(c, list.items) });
+    return c.json(list);
   })
 
   .get("/person/:id", cacheFor(TTL.catalog), async (c) => c.json(await viewer(c).person(intParam(c, "id"))))
@@ -240,32 +207,29 @@ export const catalogRoutes = new Hono<Env>()
     return c.json({ items: await viewer(c).search(q) });
   })
 
-  .get("/titles/movie/:id", cacheFor(TTL.title), async (c) => c.json(await viewer(c).movie(intParam(c, "id"))))
-  .get("/titles/show/:id", cacheFor(TTL.title), async (c) => c.json(await viewer(c).show(intParam(c, "id"))))
-  .get("/titles/show/:id/seasons/:season", cacheFor(TTL.title), async (c) => c.json(await viewer(c).season(intParam(c, "id"), intParam(c, "season"))))
-  // The same pages by ref ("tmdb:show:1399"); one segment fewer, so they never clash with the above.
-  .get("/titles/:ref", cacheFor(TTL.title), async (c) => c.json(await viewer(c).title(refParam(c.req.param("ref")))))
-  .get("/titles/:ref/seasons/:season", cacheFor(TTL.title), async (c) => c.json(await viewer(c).titleSeason(refParam(c.req.param("ref")), intParam(c, "season"))))
+  // A title's page by its catalogue id (or legacy ref).
+  .get("/titles/:ref", cacheFor(TTL.title), async (c) => c.json(await viewer(c).title(await titleParam(c, c.req.param("ref")))))
+  .get("/titles/:ref/seasons/:season", cacheFor(TTL.title), async (c) => {
+    const at = await legacySeason(c.var.household, await titleOf(c.var.household, c.req.param("ref")), intParam(c, "season"));
+    return c.json(await viewer(c).titleSeason(at.ref, at.season));
+  })
+  // The same, as the oldest apps ask (TMDB's ids); one segment more, so they never clash with the above.
+  .get("/titles/movie/:id", cacheFor(TTL.title), async (c) => c.json(await viewer(c).movie(await tmdbTitle(c.var.household, "movie", intParam(c, "id")))))
+  .get("/titles/show/:id", cacheFor(TTL.title), async (c) => c.json(await viewer(c).show(await tmdbTitle(c.var.household, "show", intParam(c, "id")))))
+  .get("/titles/show/:id/seasons/:season", cacheFor(TTL.title), async (c) => c.json(await viewer(c).titleSeason(await tmdbTitle(c.var.household, "show", intParam(c, "id")), intParam(c, "season"))))
 
   // Library sources are instant; `discover=1` adds releases from scrapers (a few seconds),
   // remembered a while; `refresh=1` with it searches again instead (Choose Source's Refresh).
-  // The title is `ref`, or as older apps send it, `mediaType` and `tmdbId`.
+  // The title is `ref`, or as the oldest apps send it, `mediaType` and `tmdbId`.
   .get("/sources", async (c) => {
-    const refText = c.req.query("ref");
-    let title: Pick<TitleTarget, "source" | "mediaType" | "titleId">;
-    if (refText !== undefined) {
-      const ref = refParam(refText);
-      title = { source: ref.source, mediaType: ref.type === "movie" ? "movie" : "episode", titleId: ref.id };
-    } else {
-      const mediaType = z.enum(["movie", "episode"]).parse(c.req.query("mediaType"));
-      const tmdbId = optionalInt(c.req.query("tmdbId"));
-      if (tmdbId === undefined) throw new HTTPException(400, { message: "tmdbId is required" });
-      title = { source: "tmdb", mediaType, titleId: tmdbId };
-    }
-    const season = optionalInt(c.req.query("season"));
-    const episode = optionalInt(c.req.query("episode"));
-    if (title.mediaType === "episode" && (season === undefined || episode === undefined)) throw new HTTPException(400, { message: "season and episode are required for episodes" });
-    const target = await storedTarget(c, { ...title, season, episode } as TitleTarget);
+    const tmdbId = optionalInt(c.req.query("tmdbId"));
+    const target = await toTarget(c, {
+      ref: c.req.query("ref"),
+      mediaType: c.req.query("mediaType") === undefined ? undefined : z.enum(["movie", "episode"]).parse(c.req.query("mediaType")),
+      tmdbId,
+      season: optionalInt(c.req.query("season")),
+      episode: optionalInt(c.req.query("episode")),
+    });
     let items = await viewer(c).sources(target);
     if (c.req.query("discover") === "1") {
       items.push(...(await viewer(c).discover(target, { refresh: c.req.query("refresh") === "1" })));
@@ -358,9 +322,9 @@ export const catalogRoutes = new Hono<Env>()
       attempts: z.array(attempt).max(10).default([]),
       appVersion: text(40).optional(),
     })));
-    const { source, mediaType, titleId, season, episode, ...report } = input;
+    const { mediaType, titleId, season, episode, ...report } = input;
     const device = describeDevice(c);
-    await viewer(c).reportPlay({ ...report, target: { source, mediaType, titleId, season, episode } },
+    await viewer(c).reportPlay({ ...report, target: { mediaType, titleId, season, episode } },
       { deviceName: device.deviceName, deviceModel: device.deviceModel, location: device.location });
     return c.json({ ok: true });
   })
@@ -373,50 +337,45 @@ export const catalogRoutes = new Hono<Env>()
   .post("/progress", async (c) => {
     const input = await toTarget(c, await body(c, z.object({ ...targetFields, positionMs: z.number().min(0), durationMs: z.number().min(0), sessionId: z.string().optional() })));
     if (input.sessionId) await viewer(c).touchPlay(input.sessionId);
-    const row = await c.var.services.progress.record(userOf(c), input, input.positionMs, input.durationMs);
+    const row = await c.var.services.progress.record(userOf(c), await itemOf(c, input), input.positionMs, input.durationMs);
     return c.json({ positionMs: row.positionMs, durationMs: row.durationMs, completed: row.completed });
   })
 
   .post("/watched", async (c) => {
     const input = await toTarget(c, await body(c, z.object({ ...targetFields, watched: z.boolean() })));
-    await c.var.services.progress.setWatched(userOf(c), input, input.watched);
+    await c.var.services.progress.setWatched(userOf(c), await itemOf(c, input), input.watched);
     return c.json({ ok: true });
   })
 
   // Off Continue Watching / Next Up until it's watched again; progress is kept.
   .delete("/continue/:ref", async (c) => {
-    for (const ref of await storedRefs(c, refParam(c.req.param("ref")))) await c.var.services.progress.hideFromContinue(userOf(c), ref);
+    await c.var.services.progress.hideFromContinue(userOf(c), await titleParam(c, c.req.param("ref")));
     return c.json({ ok: true });
   })
   // The same, as older apps ask (TMDB's id).
   .delete("/continue/:type/:tmdbId", async (c) => {
     const type = z.enum(["movie", "show"]).parse(c.req.param("type"));
-    await c.var.services.progress.hideFromContinue(userOf(c), tmdbRef(type, intParam(c, "tmdbId")));
+    await c.var.services.progress.hideFromContinue(userOf(c), await tmdbTitle(c.var.household, type, intParam(c, "tmdbId")));
     return c.json({ ok: true });
   })
 
   // My List on its own (it's also a shelf on /home).
-  .get("/watchlist", async (c) => c.json({ items: forApp(c, await viewer(c).watchlist()) }))
+  .get("/watchlist", async (c) => c.json({ items: await viewer(c).watchlist() }))
 
   .put("/watchlist", async (c) => {
-    const input = await body(c, z.object({ ref: z.string().optional(), type: z.enum(["movie", "show"]).optional(), tmdbId: z.number().int().optional(), on: z.boolean() }));
-    const ref = await showRef(c, toTitle(input));
+    const input = await body(c, z.object({ ref: z.string().max(100).optional(), type: z.enum(["movie", "show"]).optional(), tmdbId: z.number().int().optional(), on: z.boolean() }));
+    const ref = await toTitle(c, input);
     // Nothing above the profile's content limit goes on its list (taking it off is fine).
     await viewer(c).assertMayList(ref, input.on);
-    // On: the show. Off: the show, and any season of it listed on its own before.
-    for (const r of input.on ? [ref] : await storedRefs(c, ref)) await c.var.services.progress.setWatchlist(userOf(c), r, input.on);
+    await c.var.services.progress.setWatchlist(userOf(c), ref, input.on);
     return c.json({ ok: true });
   })
 
   // Thumbs down, up or love on a title (null takes it away). The title's page carries it as
   // `myRating`; For you leans on it.
   .put("/ratings", async (c) => {
-    const input = await body(c, z.object({ ref: z.string(), rating: z.enum(["down", "up", "love"]).nullable() }));
-    // An AniList show is rated as the show, whichever season's ref names it. Ratings its
-    // seasons had from before go, so clearing the show's doesn't bring one of theirs back.
-    const show = await showRef(c, toTitle(input));
-    await viewer(c).rate(show, input.rating);
-    for (const r of await storedRefs(c, show)) if (r.id !== show.id) await viewer(c).rate(r, null);
+    const input = await body(c, z.object({ ref: z.string().max(100), rating: z.enum(["down", "up", "love"]).nullable() }));
+    await viewer(c).rate(await toTitle(c, input), input.rating);
     return c.json({ ok: true, rating: input.rating });
   })
 
@@ -425,21 +384,20 @@ export const catalogRoutes = new Hono<Env>()
     const before = optionalInt(c.req.query("before"));
     const limit = optionalInt(c.req.query("limit"));
     const page = await viewer(c).history({ before, limit });
-    return c.json({ items: forApp(c, page.items), next: page.next });
+    return c.json({ items: page.items, next: page.next });
   })
 
   // Their watching in numbers: time, films and episodes, by month, top shows and genres.
   .get("/stats", async (c) => {
-    const stats = await viewer(c).stats();
-    return c.json({ ...stats, topShows: forApp(c, stats.topShows) });
+    return c.json(await viewer(c).stats());
   })
 
   // "Remind me" when a title comes out: the calendar then lists it up to a year ahead, and
   // the apps notify on the day.
   .put("/reminders", async (c) => {
-    const input = await body(c, z.object({ ref: z.string(), on: z.boolean() }));
-    const ref = await showRef(c, toTitle(input));
+    const input = await body(c, z.object({ ref: z.string().max(100), on: z.boolean() }));
+    const ref = await toTitle(c, input);
     await viewer(c).assertMayList(ref, input.on);
-    for (const r of input.on ? [ref] : await storedRefs(c, ref)) await c.var.services.progress.setReminder(userOf(c), r, input.on);
+    await c.var.services.progress.setReminder(userOf(c), ref, input.on);
     return c.json({ ok: true });
   });

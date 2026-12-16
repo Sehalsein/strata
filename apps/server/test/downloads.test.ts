@@ -30,7 +30,7 @@ function service() {
 }
 
 const caps = capsSchema.parse({ deviceRemux: true });
-const movie = { source: "tmdb" as const, mediaType: "movie" as const, titleId: 42, caps };
+const movie = { mediaType: "movie" as const, titleId: "film-42", caps };
 
 describe("downloads", () => {
   test("hand over the TorBox link and the device plan, with the embedded subtitles the app reads", async () => {

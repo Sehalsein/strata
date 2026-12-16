@@ -6,6 +6,7 @@ import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
 import { TmdbError } from "../catalog/tmdb";
+import { CatalogueError } from "../catalog/store/errors";
 import { PlaybackError } from "../playback/service";
 import { TorboxError } from "../sources/torbox/client";
 import { NotReadyError } from "../sources/discovery";
@@ -92,7 +93,7 @@ export function createApp(services: Services) {
     if (err instanceof NotReadyError) return c.json({ ...err.info, title: "Getting it ready", message: err.message, error: err.message }, 202);
     if (err instanceof ZodError) return c.json({ error: "Invalid request", issues: err.issues }, 400);
     if (err instanceof RateLimitError) return c.json({ error: err.message }, 429, { "Retry-After": String(Math.ceil(err.retryAfterMs / 1000)) });
-    if (err instanceof TmdbError || err instanceof PlaybackError || err instanceof TorboxError) {
+    if (err instanceof TmdbError || err instanceof PlaybackError || err instanceof TorboxError || err instanceof CatalogueError) {
       return c.json({ error: err.message }, err.status as 400);
     }
     log.error(`${c.req.method} ${c.req.path}`, err);

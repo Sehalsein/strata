@@ -108,7 +108,7 @@ describe("finding a title's subtitles", () => {
     const off = subsAddon({ id: "off", enabled: false });
     const streams = subsAddon({ id: "streams", resources: ["stream"] });
     const finder = new AddonSubtitleFinder(() => [subsAddon(), off, streams], ids, () => ["fr", "en"], fetchImpl);
-    const found = await finder.find({ source: "tmdb", mediaType: "episode", titleId: 1, season: 1, episode: 2 });
+    const found = await finder.find({ mediaType: "episode", titleId: "show-1", season: 1, episode: 2 });
     expect(found.map((s) => [s.language, s.rank, s.url])).toEqual([
       ["fr", 1, "https://dl.example/fr1"],
       ["en", 1, "https://dl.example/en1"],
@@ -122,14 +122,14 @@ describe("finding a title's subtitles", () => {
     const fetchImpl = (async () => new Response("down", { status: 500 })) as unknown as typeof fetch;
     const kitsuOnly = subsAddon({ id: "k", subtitleIdPrefixes: ["kitsu"] });
     const finder = new AddonSubtitleFinder(() => [subsAddon(), kitsuOnly], ids, () => ["en"], fetchImpl);
-    expect(await finder.find({ source: "tmdb", mediaType: "movie", titleId: 1 })).toEqual([]);
+    expect(await finder.find({ mediaType: "movie", titleId: "film-1" })).toEqual([]);
   });
 
   test("with no subtitle add-ons nothing is asked", async () => {
     let calls = 0;
     const finder = new AddonSubtitleFinder(() => [], async () => (calls++, { imdb: "tt1", kitsu: null }), () => ["en"]);
     expect(finder.active).toBe(false);
-    expect(await finder.find({ source: "tmdb", mediaType: "movie", titleId: 1 })).toEqual([]);
+    expect(await finder.find({ mediaType: "movie", titleId: "film-1" })).toEqual([]);
     expect(calls).toBe(0);
   });
 });

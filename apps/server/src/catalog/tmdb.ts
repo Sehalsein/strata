@@ -27,6 +27,8 @@ export class TmdbError extends Error {
 // Subsets of TMDB's response shapes — only fields Strata reads.
 export interface TmdbListItem {
   id: number;
+  /** The catalogue's id for it, on what the catalogue answers (never on TMDB's own). */
+  strata_id?: string;
   media_type?: "movie" | "tv" | "person";
   title?: string;
   name?: string;
@@ -128,6 +130,8 @@ export interface TmdbPerson {
 
 export interface TmdbEpisode {
   id: number;
+  /** The catalogue's id for it, on what the catalogue answers. */
+  strata_id?: string;
   season_number: number;
   episode_number: number;
   name: string;

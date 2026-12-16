@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
-import { episodes, episodeTranslations, images, people, personCredits, progress, seasonTranslations, titleLinks, titles, titleTranslations, user, watchlist } from "../src/db/schema";
+import { episodes, episodeTranslations, images, people, personCredits, seasonTranslations, titleLinks, titles, titleTranslations } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
 import { imageUrl, fullSize, logoUrl } from "../src/catalog/tmdb";
 import { CatalogueImporter } from "../src/catalog/store/importer";
@@ -13,8 +13,8 @@ import { FetchOnce } from "../src/fetchOnce";
 import { MemoryLeases } from "../src/leases";
 import { absoluteImages } from "../src/api/imageOrigin";
 import { AnimeIds, fileAnimeIdStore } from "../src/catalog/anime/ids";
-import { TrackingLinks } from "../src/catalog/store/tracking";
-import { ProgressStore } from "../src/progress";
+import { CatalogueIds } from "../src/catalog/store/ids";
+import type { AnilistTitle } from "../src/catalog/anime/anilist";
 
 // MARK: - A TMDB stand-in, counting what's asked of it
 
@@ -375,98 +375,63 @@ describe("picture addresses", () => {
   });
 });
 
-describe("tracking points at the catalogue", () => {
-  const ids = new AnimeIds(fileAnimeIdStore("/nonexistent"));
+describe("other sites' ids lead to the catalogue's", () => {
+  const anime = new AnimeIds(fileAnimeIdStore("/nonexistent"));
   // An AniList "season" that's TMDB's season 1 from its episode 2, and one TMDB's film.
-  ids.index([
+  anime.index([
     { anilist_id: 9001, type: "TV", themoviedb_id: { tv: 500 }, season: { tmdb: 1 }, episode_offset: { tmdb: 1 } },
     { anilist_id: 9002, type: "MOVIE", themoviedb_id: { movie: 600 } },
   ]);
-  let links: TrackingLinks;
-  let store: ProgressStore;
-  beforeAll(async () => {
-    links = new TrackingLinks(db, ids);
-    store = new ProgressStore(db, links);
-    await db.insert(user).values({ id: "viewer", name: "Viewer", email: "viewer@users.strata", createdAt: new Date(), updatedAt: new Date() });
+  const anilistAsked: number[] = [];
+  const anilist = {
+    title: async (id: number): Promise<AnilistTitle> => {
+      anilistAsked.push(id);
+      return { id, format: id === 9002 ? "MOVIE" : "TV", title: { romaji: `Entry ${id}` } } as AnilistTitle;
+    },
+  };
+  let ids: CatalogueIds;
+  beforeAll(() => {
+    const once = new FetchOnce(new MemoryLeases(), { shareInFlight: true });
+    const importer = new CatalogueImporter(db, new ImageCopies(db, null, once, tmdbFetch), { ids: anime, anilist: anilist as never, kitsu: {} as never });
+    ids = new CatalogueIds(db, reader, importer, anime);
   });
 
-  test("an AniList season's episode is the TMDB show's, and the AniList id is linked to that season", async () => {
-    const row = await store.record("viewer", { source: "anilist", mediaType: "episode", titleId: 9001, season: 1, episode: 1 }, 60_000, 1_400_000);
-    const [lighthouse] = await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, 7001));
-    expect(row.catalogueTitleId).toBe(await titleOf("tmdb_show", 500));
-    expect(row.catalogueEpisodeId).toBe(lighthouse!.id);
+  test("an AniList season is the TMDB show's season, from where it starts", async () => {
+    const show = await titleOf("tmdb_show", 500);
+    const place = await ids.anilist(tmdb, 9001);
+    expect(place).toEqual({ titleId: show, season: 1, offset: 1 });
     const [link] = await db.select().from(titleLinks).where(and(eq(titleLinks.provider, "anilist"), eq(titleLinks.externalId, "9001")));
-    expect(link).toMatchObject({ titleId: await titleOf("tmdb_show", 500), episodeOffset: 1 });
     expect(link!.seasonId).not.toBeNull();
+
+    // Its episode 1 is the show's S1 E2, and the other way; one past the season runs on into the next.
+    const [lighthouse] = await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, 7001));
+    expect(await ids.placeEpisode(place, 1)).toEqual({ season: 1, episode: 2 });
+    expect(await ids.episodeAt(show, 1, 2)).toBe(lighthouse!.id);
+    expect(await ids.placeEpisode(place, 2)).toEqual({ season: 2, episode: 1 });
+    expect(await ids.episodeOn(show, "anilist", 1, 2)).toEqual({ id: 9001, episode: 1 });
+    // The show's episode 1 is before the entry starts.
+    expect(await ids.episodeOn(show, "anilist", 1, 1)).toBeNull();
+
+    // Linked now: AniList isn't asked again.
+    const asked = anilistAsked.length;
+    expect(await ids.anilist(tmdb, 9001)).toEqual(place);
+    expect(anilistAsked).toHaveLength(asked);
   });
 
-  test("My List and the rest point at the title", async () => {
-    await store.setWatchlist("viewer", { source: "anilist", type: "movie", id: 9002 }, true);
-    await store.setWatchlist("viewer", { source: "tmdb", type: "show", id: 500 }, true);
-    const rows = await db.select({ id: watchlist.titleId, catalogue: watchlist.catalogueTitleId }).from(watchlist).where(eq(watchlist.userId, "viewer"));
-    expect(rows).toContainEqual({ id: 9002, catalogue: await titleOf("tmdb_movie", 600) });
-    expect(rows).toContainEqual({ id: 500, catalogue: await titleOf("tmdb_show", 500) });
+  test("an AniList film is the TMDB film's title, which lists both", async () => {
+    const film = await titleOf("tmdb_movie", 600);
+    expect(await ids.anilist(tmdb, 9002)).toEqual({ titleId: film, season: null, offset: 0 });
+    expect((await ids.links([film])).get(film)).toMatchObject({ type: "movie", tmdb: 600, anilist: 9002 });
+    // An AniList season isn't the show's own AniList id.
+    const show = await titleOf("tmdb_show", 500);
+    expect((await ids.links([show])).get(show)?.anilist).toBeUndefined();
   });
 
-  test("rows written before the catalogue had them are linked later", async () => {
-    // A season not opened yet: the title is known, the episode isn't.
-    const early = await store.record("viewer", { source: "tmdb", mediaType: "episode", titleId: 500, season: 2, episode: 1 }, 30_000, 2_000_000);
-    expect(early.catalogueTitleId).not.toBeNull();
-    const [next] = await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, 7101));
-    // The show's next episode is kept from the show's own answer, so it's found already.
-    expect(early.catalogueEpisodeId).toBe(next!.id);
-
-    // Progress from before the catalogue: no links at all.
-    await db.insert(progress).values({ userId: "viewer", mediaType: "episode", source: "tmdb", titleId: 500, season: 1, episode: 1, positionMs: 1, durationMs: 10 });
-    expect(await links.missingTmdb()).toEqual([]);
-    expect(await links.linkWaiting()).toBeGreaterThan(0);
-    const [fog] = await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, 7000));
-    const [row] = await db.select().from(progress).where(and(eq(progress.userId, "viewer"), eq(progress.source, "tmdb"), eq(progress.season, 1), eq(progress.episode, 1)));
-    expect(row).toMatchObject({ catalogueTitleId: await titleOf("tmdb_show", 500), catalogueEpisodeId: fog!.id });
-  });
-
-  test("a title's page counts what was tracked under its other ids, in its own numbering", async () => {
-    // Watched as AniList's 9001 episode 1: on the TMDB show, that's season 1 episode 2.
-    const tmdbShow = await store.forShow("viewer", { source: "tmdb", type: "show", id: 500 });
-    expect(tmdbShow.map((r) => [r.source, r.season, r.episode, r.positionMs]).sort()).toEqual([
-      ["tmdb", 1, 1, 1],
-      ["tmdb", 1, 2, 60_000],
-      ["tmdb", 2, 1, 30_000],
-    ]);
-    expect(await store.get("viewer", { source: "tmdb", mediaType: "episode", titleId: 500, season: 1, episode: 2 })).toMatchObject({ source: "tmdb", titleId: 500, positionMs: 60_000 });
-
-    // Finished later on the TMDB show: the AniList season reads it as its episode 1. TMDB's
-    // episode 1 is before that season starts, and season 2 isn't it: neither is counted.
-    await store.record("viewer", { source: "tmdb", mediaType: "episode", titleId: 500, season: 1, episode: 2 }, 1_400_000, 1_400_000);
-    const anilist = await store.forShow("viewer", { source: "anilist", type: "show", id: 9001 });
-    expect(anilist.map((r) => [r.source, r.titleId, r.season, r.episode, r.completed])).toEqual([["anilist", 9001, 1, 1, true]]);
-    expect((await store.get("viewer", { source: "anilist", mediaType: "episode", titleId: 9001, season: 1, episode: 1 }))?.completed).toBe(true);
-  });
-
-  test("Up Next and hiding count a show once, whichever id", async () => {
-    await store.record("viewer", { source: "anilist", mediaType: "episode", titleId: 9001, season: 1, episode: 1 }, 1_400_000, 1_400_000);
-    const done = await store.recentlyCompletedEpisodes("viewer");
-    expect(done).toHaveLength(1);
-    expect(done[0]).toMatchObject({ catalogueSeason: 1, catalogueEpisode: 2 });
-
-    // Hidden under the AniList id: the TMDB show's rows are hidden too.
-    await store.hideFromContinue("viewer", { source: "anilist", type: "show", id: 9001 });
-    const hidden = await store.hiddenFilter("viewer");
-    const [tmdbRow] = await db.select().from(progress).where(and(eq(progress.userId, "viewer"), eq(progress.source, "tmdb"), eq(progress.season, 2)));
-    expect(hidden(tmdbRow!)).toBe(true);
-  });
-
-  test("My List: a title listed under two ids is listed once, and comes off under either", async () => {
-    // The film was listed as AniList's 9002: it's on the list on TMDB's page too.
-    expect(await store.inWatchlist("viewer", { source: "tmdb", type: "movie", id: 600 })).toBe(true);
-    await store.setWatchlist("viewer", { source: "tmdb", type: "movie", id: 600 }, true);
-    const listed = await store.watchlist("viewer");
-    expect(listed.filter((r) => r.catalogueTitleId === listed.find((l) => l.titleId === 600)?.catalogueTitleId)).toHaveLength(1);
-    await store.setWatchlist("viewer", { source: "tmdb", type: "movie", id: 600 }, false);
-    expect(await store.inWatchlist("viewer", { source: "anilist", type: "movie", id: 9002 })).toBe(false);
-
-    // A rating under one id is the title's.
-    await store.setRating("viewer", { source: "anilist", type: "movie", id: 9002 }, "love");
-    expect(await store.rating("viewer", { source: "tmdb", type: "movie", id: 600 })).toBe("love");
+  test("an add-on's ids name the catalogue's titles", async () => {
+    const show = await titleOf("tmdb_show", 500);
+    expect(await ids.external(tmdb, "tmdb:500", "show")).toEqual({ id: show, type: "show" });
+    expect(await ids.external(tmdb, "anilist:9002", "movie")).toEqual({ id: await titleOf("tmdb_movie", 600), type: "movie" });
+    expect(await ids.external(tmdb, show, "show")).toEqual({ id: show, type: "show" });
+    expect(await ids.external(tmdb, "nonsense", "movie")).toBeNull();
   });
 });

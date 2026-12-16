@@ -38,7 +38,8 @@ import { FolderImages, type ImageStore } from "./images/store";
 import { CatalogueEditor } from "./catalog/store/editor";
 import { CatalogueImporter } from "./catalog/store/importer";
 import { CatalogueReader } from "./catalog/store/reader";
-import { TrackingLinks } from "./catalog/store/tracking";
+import { CatalogueIds } from "./catalog/store/ids";
+import { TrackingAdoption } from "./adoptTracking";
 
 const log = logger("server");
 const MINUTE = 60_000;
@@ -61,7 +62,7 @@ export interface Services {
   /** The server's copies of the catalogue's pictures. */
   images: ImageCopies;
   /** The catalogue tables: the backoffice's view of them, imports from TMDB and AniList, and what the apps read. */
-  catalogue: { editor: CatalogueEditor; importer: CatalogueImporter; reader: CatalogueReader };
+  catalogue: { editor: CatalogueEditor; importer: CatalogueImporter; reader: CatalogueReader; ids: CatalogueIds };
   progress: ProgressStore;
   sessions: SessionManager;
   subtitles: SubtitleService;
@@ -121,16 +122,16 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   };
   // Titles come from TMDB, AniList and Kitsu alike, each a source of what the catalogue shows.
   const importer = new CatalogueImporter(db, imageCopies, anime);
-  const catalogue = { editor: new CatalogueEditor(db, imageCopies), importer, reader: new CatalogueReader(db, importer, once) };
-  const trackingLinks = new TrackingLinks(db, anime.ids);
-  const progress = new ProgressStore(db, trackingLinks);
+  const reader = new CatalogueReader(db, importer, once);
+  const catalogue = { editor: new CatalogueEditor(db, imageCopies), importer, reader, ids: new CatalogueIds(db, reader, importer, anime.ids) };
+  const progress = new ProgressStore(db);
   const picks = new SourcePicks(db);
   const sessions = new SessionManager(
     db,
     !profile.localMedia ? null : { transcodeDir: paths.transcode, getFfmpeg: ffmpeg, keepAwake: new KeepAwake(), maxTranscodes: () => settings.get().maxTranscodes, hwAllowed: () => settings.get().hardwareAcceleration },
   );
   const subtitles = new SubtitleService(join(paths.root, "cache", "subtitles"), ffmpeg);
-  const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl });
+  const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, ids: catalogue.ids, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl });
 
   /** Runs `fn` for every household, one after another; a failing one doesn't stop the rest. */
   const eachHousehold = async (what: string, fn: (h: Household) => Promise<unknown>) => {
@@ -176,31 +177,24 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     await anime.ids.refresh();
     return { entries: anime.ids.size };
   });
-  // Anime matched to TMDB before titles had sources moves to AniList's titles, once per
-  // household (it needs the anime id list, so it's a job rather than a migration).
-  register("moveAnimeToAnilist", () => eachHousehold("Moving anime to AniList", (h) => h.moveAnimeToAnilist()));
   register("cleanTorbox", () => eachHousehold("TorBox cleanup", (h) => h.cleanTorbox()));
   // Catalog answers (TMDB, Kitsu, AniList) a month unused are only taking space.
   register("pruneCatalogCache", async () => ({ removed: await cache.prune(), ...(await catalogue.reader.prune()) }));
   // Copies of the pictures titles show, and of any asked for before there was a copy.
   register("copyImages", () => imageCopies.copyWaiting());
-  // Progress, My List and the rest written before the catalogue had their titles: the
-  // titles and seasons are brought in with the first household's key that works, a few
-  // a run, then every row that can be is linked to the catalogue's.
-  register("linkTracking", async () => {
-    let fetched = 0;
+  // Progress, My List, ratings, picked copies and library files from before titles were
+  // named by catalogue id: a few titles a run are placed in the catalogue (brought in with
+  // the first household's key that works) and their rows moved (see TrackingAdoption).
+  const adoption = new TrackingAdoption(db, catalogue.ids);
+  register("adoptTracking", async () => {
+    let first: Household | undefined;
     for (const id of await householdIds()) {
       const h = await households.get(id);
-      if (!h.tmdb.configured) continue;
-      for (const t of await trackingLinks.missingTmdb(10)) {
-        if (await (t.type === "movie" ? h.tmdb.movie(t.tmdbId) : h.tmdb.show(t.tmdbId)).then(() => true, () => false)) fetched++;
-      }
-      for (const s of await trackingLinks.unopenedSeasons(10)) {
-        if (await h.tmdb.season(s.tmdbId, s.season).then(() => true, () => false)) fetched++;
-      }
-      break;
+      first ??= h;
+      if (h.tmdb.configured) return adoption.run(h.tmdb);
     }
-    return { fetched, linked: await trackingLinks.linkWaiting() };
+    // No key anywhere: AniList's titles can still be placed.
+    return first ? adoption.run(first.tmdb) : { titles: 0, rows: 0, gone: 0 };
   });
   // Plays long over, old failed-attempt counts, and sign-ins and one-time links past their
   // expiry: a device's details (address, location) go with its sign-in, as /privacy says.

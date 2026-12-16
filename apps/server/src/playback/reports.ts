@@ -59,7 +59,6 @@ export class PlayReports {
     await this.db.insert(playReports).values({
       organizationId: this.organizationId,
       userId,
-      source: input.target.source,
       mediaType: input.target.mediaType,
       titleId: input.target.titleId,
       season: input.target.season ?? null,

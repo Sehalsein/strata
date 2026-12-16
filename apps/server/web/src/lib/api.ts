@@ -143,7 +143,7 @@ export const api = {
 
   files: (params: LibraryFilters) =>
     request<{ items: LibraryFile[]; total: number }>("GET", `/admin/files${q({ ...params })}`),
-  /** By the title's ref (AniList titles; an AniList show's season is 1), or TMDB's id and type. */
+  /** By the title's catalogue id, an AniList entry's ref (its episode as AniList numbers it), or TMDB's id and type. */
   matchFile: (fileId: number, input: { ref: string; season?: number; episode?: number } | { type: "movie" | "show"; tmdbId: number; season?: number; episode?: number }) =>
     request<{ ok: true }>("POST", `/admin/files/${fileId}/match`, input),
   /** A fresh link to play a file in the dashboard (a new TorBox link each time). */

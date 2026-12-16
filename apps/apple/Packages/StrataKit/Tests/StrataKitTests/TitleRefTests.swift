@@ -2,36 +2,49 @@ import XCTest
 @testable import StrataKit
 
 final class TitleRefTests: XCTestCase {
-    func testParseAndFormat() throws {
-        let ref = try XCTUnwrap(TitleRef(string: "anilist:show:154587"))
-        XCTAssertEqual(ref.source, .anilist)
-        XCTAssertEqual(ref.type, .show)
-        XCTAssertEqual(ref.id, 154_587)
+    private let frierenId = "01938c4e-7f6a-7c3e-9a10-5b2d8f0e4a11"
+
+    func testCatalogueIdKeepsItsType() throws {
+        let ref = TitleRef(id: frierenId, type: .show)
         XCTAssertNil(ref.tmdbId)
-        XCTAssertEqual(ref.description, "anilist:show:154587")
-        XCTAssertEqual(TitleRef(string: "tmdb:movie:603"), .tmdb(.movie, 603))
-        XCTAssertEqual(TitleRef.tmdb(.show, 1399).tmdbId, 1399)
-        XCTAssertEqual(TitleRef(string: "tmdb:movie:2147483647")?.id, 2_147_483_647)
-        for bad in ["", "tmdb:tv:1", "tmdb:episode:1", "tmdb:movie:0", "tmdb:movie:-1", "tmdb:movie:01", "tmdb:movie:1.5",
-                    "tmdb:movie:2147483648", "tmdb:movie:1:extra", "tmdb:movie", " tmdb:movie:1", "TMDB:movie:1", ":movie:1"] {
+        XCTAssertEqual(ref.description, "show:\(frierenId)")
+        XCTAssertEqual(TitleRef(string: ref.description), ref)
+        XCTAssertEqual(TitleRef(string: "movie:\(frierenId)")?.type, .movie)
+        for bad in ["", frierenId, "episode:\(frierenId)", "show:", "show:a/b", "show:a b"] {
             XCTAssertNil(TitleRef(string: bad), bad)
         }
     }
 
-    /// The app doesn't judge sources: a new one the server sends is kept and sent back as it came.
-    func testUnknownSourceIsKeptAsSent() throws {
-        let ref = try XCTUnwrap(TitleRef(string: "imdb:movie:1"))
-        XCTAssertEqual(ref.source.rawValue, "imdb")
-        XCTAssertEqual(ref.description, "imdb:movie:1")
+    func testOldRefsReadAsTheyCame() throws {
+        let ref = try XCTUnwrap(TitleRef(string: "anilist:show:154587"))
+        XCTAssertEqual(ref.type, .show)
+        XCTAssertEqual(ref.id, "anilist:show:154587")
         XCTAssertNil(ref.tmdbId)
+        XCTAssertEqual(ref.description, "anilist:show:154587")
+        XCTAssertEqual(TitleRef(string: "tmdb:movie:603"), .tmdb(.movie, 603))
+        XCTAssertEqual(TitleRef.tmdb(.show, 1399).tmdbId, 1399)
+        XCTAssertEqual(TitleRef(string: "tmdb:movie:2147483647")?.tmdbId, 2_147_483_647)
+        for bad in ["tmdb:tv:1", "tmdb:episode:1", "TMDB:movie:1", " tmdb:movie:1"] {
+            XCTAssertNil(TitleRef(string: bad), bad)
+        }
+        // Not an old ref's id: kept as an id, never read as TMDB's.
+        XCTAssertNil(TitleRef(string: "tmdb:movie:01")?.tmdbId)
     }
 
     func testCodableAsOneString() throws {
-        let ref = TitleRef(source: .anilist, type: .movie, id: 21519)
-        let data = try JSONEncoder().encode([ref])
-        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"["anilist:movie:21519"]"#)
-        XCTAssertEqual(try JSONDecoder().decode([TitleRef].self, from: data), [ref])
+        let refs = [TitleRef(id: frierenId, type: .movie), TitleRef(id: "anilist:movie:21519", type: .movie)]
+        let data = try JSONEncoder().encode(refs)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"["movie:\#(frierenId)","anilist:movie:21519"]"#)
+        XCTAssertEqual(try JSONDecoder().decode([TitleRef].self, from: data), refs)
         XCTAssertThrowsError(try JSONDecoder().decode([TitleRef].self, from: Data(#"["tmdb:tv:1"]"#.utf8)))
+    }
+
+    func testCardByCatalogueId() throws {
+        let items = try cards(#"{"items":[{"ref":"\#(frierenId)","type":"show","title":"Frieren","available":[]}]}"#)
+        let card = try XCTUnwrap(items.first)
+        XCTAssertEqual(card.ref, TitleRef(id: frierenId, type: .show))
+        XCTAssertNil(card.tmdbId)
+        XCTAssertEqual(card.id, "show:\(frierenId)")
     }
 
     // MARK: - Cards
@@ -43,7 +56,7 @@ final class TitleRefTests: XCTestCase {
     func testCardWithRefAndNoTmdbId() throws {
         let items = try cards(#"{"items":[{"ref":"anilist:show:154587","type":"show","title":"Frieren","available":[]}]}"#)
         let card = try XCTUnwrap(items.first)
-        XCTAssertEqual(card.ref, TitleRef(source: .anilist, type: .show, id: 154_587))
+        XCTAssertEqual(card.ref, TitleRef(id: "anilist:show:154587", type: .show))
         XCTAssertNil(card.tmdbId)
         XCTAssertEqual(card.id, "anilist:show:154587")
         XCTAssertEqual(card.playbackTarget, nil, "a show card without an episode opens its page")
@@ -60,15 +73,15 @@ final class TitleRefTests: XCTestCase {
         let json = #"{"items":[{"ref":"anilist:show:5","type":"show","title":"X","available":[],"episode":{"season":1,"episode":3,"name":"Three"}}]}"#
         let card = try XCTUnwrap(try cards(json).first)
         XCTAssertEqual(card.id, "anilist:show:5-s1e3")
-        XCTAssertEqual(card.playbackTarget, .episode(show: TitleRef(source: .anilist, type: .show, id: 5), season: 1, episode: 3))
+        XCTAssertEqual(card.playbackTarget, .episode(show: TitleRef(id: "anilist:show:5", type: .show), season: 1, episode: 3))
     }
 
-    /// Broken items are dropped; a title from any source is kept (the server decides what's a title).
+    /// Broken items are dropped; a title with any id is kept (the server decides what's a title).
     func testListsDropOnlyWhatIsntATitle() throws {
         let json = """
         {"items":[
           {"ref":"imdb:movie:1","type":"movie","title":"Unknown source","available":[]},
-          {"ref":"tmdb:tv:1","type":"show","title":"Bad ref","available":[]},
+          {"ref":"tmdb:tv:1","type":"show","title":"Any id","available":[]},
           {"type":"show","title":"No id at all","available":[]},
           {"title":"Not a card"},
           "nonsense",
@@ -76,7 +89,7 @@ final class TitleRefTests: XCTestCase {
           {"ref":"anilist:movie:21519","type":"movie","title":"Also kept","available":[]}
         ]}
         """
-        XCTAssertEqual(try cards(json).map(\.title), ["Unknown source", "Kept", "Also kept"])
+        XCTAssertEqual(try cards(json).map(\.title), ["Unknown source", "Any id", "Kept", "Also kept"])
 
         let shelves = try JSONDecoder().decode(ShelvesResponse.self, from: Data("""
         {"shelves":[{"id":"a","title":"A","kind":"titles","items":[
@@ -95,7 +108,7 @@ final class TitleRefTests: XCTestCase {
         ]}
         """
         let items = try JSONDecoder().decode(ItemsResponse<CalendarEpisode>.self, from: Data(json.utf8)).items
-        XCTAssertEqual(items.map(\.ref), [TitleRef(source: .anilist, type: .show, id: 154_587), .tmdb(.show, 2), TitleRef(source: .init(rawValue: "imdb"), type: .show, id: 3)])
+        XCTAssertEqual(items.map(\.ref), [TitleRef(id: "anilist:show:154587", type: .show), .tmdb(.show, 2), TitleRef(id: "imdb:show:3", type: .show)])
         XCTAssertNil(items[0].tmdbId)
         XCTAssertEqual(items[0].id, "anilist:show:154587-x-32-2026-11-07")
     }
@@ -107,7 +120,7 @@ final class TitleRefTests: XCTestCase {
         show["related"] = [["ref": "anilist:show:182255", "type": "show", "title": "Season 2", "available": []],
                            ["ref": "imdb:show:1", "type": "show", "title": "Unknown", "available": []]]
         let detail = try JSONDecoder().decode(ShowDetail.self, from: JSONSerialization.data(withJSONObject: show))
-        XCTAssertEqual(detail.ref, TitleRef(source: .anilist, type: .show, id: 154_587))
+        XCTAssertEqual(detail.ref, TitleRef(id: "anilist:show:154587", type: .show))
         XCTAssertNil(detail.tmdbId)
         XCTAssertEqual(detail.related.map(\.title), ["Season 2", "Unknown"])
         XCTAssertEqual(detail.upNextTarget?.title, detail.ref)
@@ -129,7 +142,7 @@ final class TitleRefTests: XCTestCase {
 
     func testTargetRoundTrips() throws {
         for target in [PlaybackTarget.movie(.tmdb(.movie, 603)),
-                       .episode(show: TitleRef(source: .anilist, type: .show, id: 154_587), season: 1, episode: 28)] {
+                       .episode(show: TitleRef(id: "anilist:show:154587", type: .show), season: 1, episode: 28)] {
             let data = try JSONEncoder().encode(target)
             XCTAssertEqual(try JSONDecoder().decode(PlaybackTarget.self, from: data), target)
         }
@@ -140,7 +153,7 @@ final class TitleRefTests: XCTestCase {
         let target = try JSONDecoder().decode(PlaybackTarget.self, from: Data(#"{"mediaType":"movie","tmdbId":42}"#.utf8))
         XCTAssertEqual(DownloadItem.id(signInID: "me", target: target), "me:movie:42::")
         XCTAssertEqual(DownloadItem.id(signInID: "me", target: .movie(.tmdb(.movie, 42))), "me:movie:42::")
-        XCTAssertEqual(DownloadItem.id(signInID: "me", target: .episode(show: TitleRef(source: .anilist, type: .show, id: 7), season: 1, episode: 2)),
+        XCTAssertEqual(DownloadItem.id(signInID: "me", target: .episode(show: TitleRef(id: "anilist:show:7", type: .show), season: 1, episode: 2)),
                        "me:episode:anilist:show:7:1:2")
     }
 
@@ -162,7 +175,7 @@ final class TitleRefTests: XCTestCase {
 
 final class TitleRefClientTests: XCTestCase {
     private let base = URL(string: "http://strata.test:8420")!
-    private let frieren = TitleRef(source: .anilist, type: .show, id: 154_587)
+    private let frieren = TitleRef(id: "anilist:show:154587", type: .show)
     private func client(ttl: TimeInterval = 0) -> StrataClient {
         StrataClient(baseURL: base, token: "tok", session: StubProtocol.session(), cacheTTL: ttl)
     }
@@ -172,7 +185,7 @@ final class TitleRefClientTests: XCTestCase {
         _ = try await client().info()
         _ = try await client().home()
         XCTAssertEqual(StubProtocol.recorded.count, 2)
-        for req in StubProtocol.recorded { XCTAssertEqual(req.value(forHTTPHeaderField: "X-Strata-Refs"), "1") }
+        for req in StubProtocol.recorded { XCTAssertEqual(req.value(forHTTPHeaderField: "X-Strata-Refs"), "2") }
     }
 
     func testTMDBTitlesSendTheFieldsEveryServerReads() async throws {

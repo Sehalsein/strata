@@ -1,4 +1,3 @@
-import type { AnilistDate, AnilistTitle } from "./anime/anilist";
 import type { TmdbMovie, TmdbShow } from "./tmdb";
 
 /**
@@ -60,21 +59,6 @@ export function showUpcoming(s: Pick<TmdbShow, "next_episode_to_air" | "first_ai
       : { date: n.air_date, airsAt: null, label: `Season ${n.season_number} premieres`, out: `season ${n.season_number} premieres today` };
   }
   if (s.first_air_date && s.first_air_date > today) return { date: s.first_air_date, airsAt: null, label: "Premieres", out: "premieres today" };
-  return null;
-}
-
-const fullDate = (d: AnilistDate | null | undefined) => (d?.year && d.month && d.day ? `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}` : null);
-
-export function anilistUpcoming(m: Pick<AnilistTitle, "nextAiringEpisode" | "startDate">, type: "movie" | "show", now: number): Upcoming | null {
-  const today = new Date(now).toISOString().slice(0, 10);
-  const next = m.nextAiringEpisode;
-  // An AniList entry is one season: its premiere is its first episode.
-  if (type === "show" && next && next.episode === 1 && next.airingAt * 1000 > now) {
-    const at = new Date(next.airingAt * 1000);
-    return { date: at.toISOString().slice(0, 10), airsAt: at.toISOString(), label: "Premieres", out: "premieres today" };
-  }
-  const start = fullDate(m.startDate);
-  if (start && start > today) return { date: start, airsAt: null, ...(type === "movie" ? { label: "Out", out: "is out today" } : { label: "Premieres", out: "premieres today" }) };
   return null;
 }
 

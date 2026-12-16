@@ -2,35 +2,28 @@ import type { ParsedName } from "../media/parse";
 import type { AnimeMatcher } from "./anime/match";
 import { type Tmdb, type TmdbListItem, yearOf } from "./tmdb";
 import { SharedWork } from "../inFlight";
-import type { TitleSource } from "./ref";
+import type { CatalogueIds } from "./store/ids";
 
+/** The catalogue's title a file is, and for an episode where it is in the show (as the catalogue numbers it). */
 export interface MatchResult {
-  /** TMDB for movies and TV, AniList for anime. */
-  source: TitleSource;
+  titleId: string;
   type: "movie" | "show";
-  /** The title's id at `source`. */
-  titleId: number;
-  title: string;
-  year: number | null;
-  /** TMDB's image path, or a full URL (AniList's cover). */
-  posterPath: string | null;
-  backdropPath: string | null;
-  /** TMDB's genre ids (TMDB titles only). */
-  genreIds?: number[] | null;
-  /** The source's numbering when it differs from the file's (anime: the AniList entry's own episode). */
+  /** The episode's place, where it differs from the file name's (anime numbered by its entry). */
   season?: number;
   episode?: number;
 }
 
 /**
- * Maps parsed file names to titles: anime to AniList, everything else to TMDB. TMDB
- * results are memoized per (kind, title, year).
+ * Maps parsed file names to catalogue titles: anime through AniList (its names are
+ * romaji, its episodes numbered by entry), everything else through a TMDB search. Searches
+ * are memoized per (kind, title, year).
  */
 export class Matcher {
   private memo = new SharedWork<string, MatchResult | null>({ remember: true, max: 5_000 });
 
   constructor(
     private readonly tmdb: Tmdb,
+    private readonly ids: CatalogueIds,
     private readonly anime?: AnimeMatcher,
   ) {}
 
@@ -74,16 +67,8 @@ export class Matcher {
       best = pickBest(r, shorter, year, true);
     }
     if (!best) return null;
-    return {
-      source: "tmdb",
-      type,
-      titleId: best.id,
-      title: best.title ?? best.name ?? title,
-      year: yearOf(best.release_date ?? best.first_air_date),
-      posterPath: best.poster_path ?? null,
-      backdropPath: best.backdrop_path ?? null,
-      genreIds: best.genre_ids ?? null,
-    };
+    // The catalogue's search answers with its own ids; TMDB's own (when it couldn't) is brought in.
+    return { titleId: best.strata_id ?? (await this.ids.tmdb(this.tmdb, type, best.id)), type };
   }
 }
 

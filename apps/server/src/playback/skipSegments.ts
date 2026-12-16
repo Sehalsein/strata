@@ -1,7 +1,7 @@
 import { logger } from "../log";
 import { globalFetch } from "../net";
 import type { ApiCache } from "../catalog/apiCache";
-import { entryEpisode, tmdbEpisodeOf, type AnimeIds } from "../catalog/anime/ids";
+import type { CatalogueIds } from "../catalog/store/ids";
 import type { TitleTarget } from "../catalog/ref";
 
 const log = logger("skip-segments");
@@ -62,14 +62,13 @@ class NotFound extends Error {}
 export class SkipSegments {
   constructor(
     private readonly cache: ApiCache,
-    private readonly anime?: AnimeIds,
-    /** A TMDB show's seasons and their episode counts (to place absolutely numbered anime). */
-    private readonly tmdbSeasons: (showId: number) => Promise<{ season: number; episodes: number }[]> = async () => [],
+    /** A title's TMDB and MyAnimeList ids (none: TheIntroDB and AniSkip aren't asked). */
+    private readonly ids?: Pick<CatalogueIds, "links" | "episodeOn">,
     private readonly fetchImpl: typeof fetch = globalFetch,
   ) {}
 
   async find(target: TitleTarget, durationMs: number): Promise<SkipSegment[]> {
-    if (!(durationMs > 0)) return [];
+    if (!(durationMs > 0) || !this.ids) return [];
     const [tmdb, mal] = await Promise.all([this.tmdbTarget(target).catch(() => null), this.malTarget(target).catch(() => null)]);
     const [fromAniSkip, fromIntroDb] = await Promise.all([
       mal ? this.aniSkip(mal.malId, mal.episode, durationMs) : Promise.resolve([]),
@@ -79,36 +78,21 @@ export class SkipSegments {
     return mergeSources([fitToFile(fromAniSkip, durationMs), fitToFile(fromIntroDb, durationMs)]);
   }
 
-  /** The target on TMDB (an AniList title through the anime id list), for TheIntroDB. */
+  /** The target on TMDB, for TheIntroDB: a title with a TMDB link numbers its seasons as TMDB does. */
   private async tmdbTarget(target: TitleTarget): Promise<{ id: number; season?: number; episode?: number } | null> {
-    if (target.source === "tmdb") return target.mediaType === "movie" ? { id: target.titleId } : { id: target.titleId, season: target.season, episode: target.episode };
-    if (!this.anime) return null;
-    await this.anime.ready();
-    const entry = this.anime.anilist(target.titleId);
-    if (target.mediaType === "movie") return entry?.tmdbMovie ? { id: entry.tmdbMovie } : null;
-    if (!entry?.tmdbTv || target.episode === undefined) return null;
-    const seasons = entry.tmdbSeason === undefined ? await this.tmdbSeasons(entry.tmdbTv) : [];
-    const at = tmdbEpisodeOf(entry, target.episode, seasons);
-    return at ? { id: entry.tmdbTv, ...at } : null;
+    const id = (await this.ids!.links([target.titleId])).get(target.titleId)?.tmdb;
+    if (!id) return null;
+    return target.mediaType === "movie" ? { id } : { id, season: target.season, episode: target.episode };
   }
 
   /** The MyAnimeList entry and its own episode number, for anime (AniSkip). */
   private async malTarget(target: TitleTarget): Promise<{ malId: number; episode: number } | null> {
-    if (!this.anime) return null;
-    await this.anime.ready();
-    if (target.source === "anilist") {
-      const malId = this.anime.anilist(target.titleId)?.malId;
-      // AniList, like MAL, has an entry per season or cour: the episode number carries over.
-      return malId ? { malId, episode: target.mediaType === "movie" ? 1 : target.episode! } : null;
-    }
     if (target.mediaType === "movie") {
-      const malId = this.anime.movie(target.titleId)?.malId;
+      const malId = (await this.ids!.links([target.titleId])).get(target.titleId)?.mal;
       return malId ? { malId, episode: 1 } : null;
     }
-    const entries = this.anime.show(target.titleId);
-    if (!entries.length || target.season === undefined || target.episode === undefined) return null;
-    const seasons = entries.some((e) => e.tmdbSeason === undefined) ? await this.tmdbSeasons(target.titleId) : [];
-    const at = entryEpisode(entries, "malId", target.season, target.episode, seasons);
+    if (target.season === undefined || target.episode === undefined) return null;
+    const at = await this.ids!.episodeOn(target.titleId, "mal", target.season, target.episode);
     return at && { malId: at.id, episode: at.episode };
   }
 

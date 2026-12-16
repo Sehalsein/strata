@@ -1,7 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
 import { ApiCache } from "../src/catalog/apiCache";
-import { AnimeIds, fileAnimeIdStore } from "../src/catalog/anime/ids";
 import { SkipSegments, fitToFile, mergeSources, type SkipSegment } from "../src/playback/skipSegments";
 
 const opened: Db[] = [];
@@ -45,16 +44,36 @@ const fakeFetch = (async (input: string | URL | Request) => {
   throw new Error(`unexpected ${url}`);
 }) as unknown as typeof fetch;
 
-const anime = () => {
-  const ids = new AnimeIds(fileAnimeIdStore("/nonexistent"));
-  ids.index([{ type: "TV", anilist_id: 16498, mal_id: 16498, kitsu_id: 7442, themoviedb_id: { tv: 1429 }, season: { tvdb: 1, tmdb: 1 } }]);
-  return ids;
-};
+/**
+ * The catalogue's links, as SkipSegments reads them: each title's TMDB id (and MAL's for a
+ * film), and the MyAnimeList entries a show's seasons are, by where each starts.
+ */
+type Title = { type: "movie" | "show"; tmdb?: number; mal?: number; malEntries?: { season: number; offset: number; id: number }[] };
+const catalogue = (titles: Record<string, Title>) => ({
+  links: async (ids: string[]) => new Map(ids.flatMap((id) => (titles[id] ? [[id, { type: titles[id]!.type, tmdb: titles[id]!.tmdb, mal: titles[id]!.mal }] as const] : []))),
+  episodeOn: async (titleId: string, provider: string, season: number, episode: number) => {
+    if (provider !== "mal") return null;
+    const own = (titles[titleId]?.malEntries ?? []).filter((e) => e.season === season && e.offset < episode).sort((a, b) => b.offset - a.offset)[0];
+    return own ? { id: own.id, episode: episode - own.offset } : null;
+  },
+});
+const ids = catalogue({
+  // Breaking Bad, Iron Man, and an anime TMDB has (MAL lists its first season on its own).
+  bb: { type: "show", tmdb: 1396 },
+  im: { type: "movie", tmdb: 1726 },
+  anime: { type: "show", tmdb: 1429, malEntries: [{ season: 1, offset: 0, id: 16498 }] },
+  // An anime only the anime sites list: no TMDB link.
+  animeOnly: { type: "show", malEntries: [{ season: 1, offset: 0, id: 16498 }] },
+  // The same anime as a title with no anime site linked: TheIntroDB alone.
+  plain: { type: "show", tmdb: 1429 },
+  unknown: { type: "show", tmdb: 42 },
+});
+const cache = async () => new ApiCache(keep(await openDatabase("memory")));
 
 test("TheIntroDB: an open end runs to the file's end, and answers are cached", async () => {
-  const skip = new SkipSegments(new ApiCache(keep(await openDatabase("memory"))), anime(), async () => [], fakeFetch);
+  const skip = new SkipSegments(await cache(), ids, fakeFetch);
   calls = [];
-  const target = { source: "tmdb" as const, mediaType: "episode" as const, titleId: 1396, season: 1, episode: 1 };
+  const target = { mediaType: "episode" as const, titleId: "bb", season: 1, episode: 1 };
   const expected: SkipSegment[] = [
     { kind: "intro", startMs: 228665, endMs: 246498 },
     { kind: "credits", startMs: 3432884, endMs: 3480000 },
@@ -65,45 +84,50 @@ test("TheIntroDB: an open end runs to the file's end, and answers are cached", a
 });
 
 test("TheIntroDB: a movie's credits keep the post-credits gap between them", async () => {
-  const skip = new SkipSegments(new ApiCache(keep(await openDatabase("memory"))), undefined, async () => [], fakeFetch);
-  expect(await skip.find({ source: "tmdb", mediaType: "movie", titleId: 1726 }, 7_563_000)).toEqual([
+  const skip = new SkipSegments(await cache(), ids, fakeFetch);
+  expect(await skip.find({ mediaType: "movie", titleId: "im" }, 7_563_000)).toEqual([
     { kind: "credits", startMs: 7039000, endMs: 7512000 },
     { kind: "credits", startMs: 7546000, endMs: 7561000 },
   ]);
 });
 
 test("Times for a longer cut than the file are dropped", async () => {
-  const skip = new SkipSegments(new ApiCache(keep(await openDatabase("memory"))), undefined, async () => [], fakeFetch);
+  const skip = new SkipSegments(await cache(), ids, fakeFetch);
   // A 50-minute copy of Iron Man (say, a sample): its credits don't line up with anything here.
-  expect(await skip.find({ source: "tmdb", mediaType: "movie", titleId: 1726 }, 3_000_000)).toEqual([]);
+  expect(await skip.find({ mediaType: "movie", titleId: "im" }, 3_000_000)).toEqual([]);
 });
 
 test("Anime: AniSkip, for a release of the file's length, wins over TheIntroDB for what it has", async () => {
-  const skip = new SkipSegments(new ApiCache(keep(await openDatabase("memory"))), anime(), async () => [], fakeFetch);
+  const skip = new SkipSegments(await cache(), ids, fakeFetch);
   calls = [];
-  const segments = await skip.find({ source: "tmdb", mediaType: "episode", titleId: 1429, season: 1, episode: 1 }, 1_447_000);
+  const segments = await skip.find({ mediaType: "episode", titleId: "anime", season: 1, episode: 1 }, 1_447_000);
   expect(segments).toEqual([
     { kind: "intro", startMs: 47365, endMs: 137365 },
     { kind: "credits", startMs: 1342795, endMs: 1430616 },
     { kind: "preview", startMs: 1432000, endMs: 1447000 },
   ]);
   expect(calls.some((c) => c.includes("episodeLength=1447"))).toBe(true);
-  // The same on AniList, numbered the same.
-  expect(await skip.find({ source: "anilist", mediaType: "episode", titleId: 16498, episode: 1 }, 1_447_000)).toEqual(segments);
+  // An anime TMDB doesn't have: AniSkip alone, by its MAL entry.
+  expect(await skip.find({ mediaType: "episode", titleId: "animeOnly", season: 1, episode: 1 }, 1_447_000)).toEqual(segments.filter((s) => s.kind !== "preview"));
 });
 
 test("Nothing known, or the services down: no segments, no error", async () => {
-  const skip = new SkipSegments(new ApiCache(keep(await openDatabase("memory"))), anime(), async () => [], fakeFetch);
-  expect(await skip.find({ source: "tmdb", mediaType: "episode", titleId: 42, season: 1, episode: 1 }, 1_400_000)).toEqual([]);
-  const down = new SkipSegments(new ApiCache(keep(await openDatabase("memory"))), anime(), async () => [], (async () => new Response("down", { status: 503 })) as unknown as typeof fetch);
-  expect(await down.find({ source: "tmdb", mediaType: "episode", titleId: 1396, season: 1, episode: 1 }, 3_480_000)).toEqual([]);
-  expect(await skip.find({ source: "tmdb", mediaType: "movie", titleId: 1726 }, 0)).toEqual([]);
-});
+  const skip = new SkipSegments(await cache(), ids, fakeFetch);
+  expect(await skip.find({ mediaType: "episode", titleId: "unknown", season: 1, episode: 1 }, 1_400_000)).toEqual([]);
+  expect(await skip.find({ mediaType: "episode", titleId: "not-in-the-catalogue", season: 1, episode: 1 }, 1_400_000)).toEqual([]);
+  const down = new SkipSegments(await cache(), ids, (async () => new Response("down", { status: 503 })) as unknown as typeof fetch);
+  expect(await down.find({ mediaType: "episode", titleId: "bb", season: 1, episode: 1 }, 3_480_000)).toEqual([]);
+  expect(await skip.find({ mediaType: "movie", titleId: "im" }, 0)).toEqual([]);
+  // No catalogue links to go by: nothing is asked.
+  calls = [];
+  expect(await new SkipSegments(new ApiCache(opened.at(-1)!), undefined, fakeFetch).find({ mediaType: "movie", titleId: "im" }, 7_563_000)).toEqual([]);
+  expect(calls).toEqual([]);
+}, 20_000);
 
 test("TheIntroDB: an open start runs from the start of the file", async () => {
-  const skip = new SkipSegments(new ApiCache(keep(await openDatabase("memory"))), undefined, async () => [], fakeFetch);
-  // Not anime here (no id list): TheIntroDB's own intro, from 0.
-  expect((await skip.find({ source: "tmdb", mediaType: "episode", titleId: 1429, season: 1, episode: 1 }, 1_447_000))[0]).toEqual({ kind: "intro", startMs: 0, endMs: 215000 });
+  const skip = new SkipSegments(await cache(), ids, fakeFetch);
+  // No anime site linked: TheIntroDB's own intro, from 0.
+  expect((await skip.find({ mediaType: "episode", titleId: "plain", season: 1, episode: 1 }, 1_447_000))[0]).toEqual({ kind: "intro", startMs: 0, endMs: 215000 });
 });
 
 test("fitToFile and mergeSources", () => {
