@@ -10,7 +10,7 @@ import type { Library } from "../library";
 import { isResumable, type ProgressRow, type ProgressStore } from "../progress";
 import type { Settings } from "../settings";
 import { findCandidates, type Candidate } from "../sources/resolver";
-import { imageUrl, logoUrl, yearOf, type Tmdb, type TmdbCredits, type TmdbListItem, type TmdbMovie, type TmdbShow } from "./tmdb";
+import { fullSize, imageUrl, logoUrl, yearOf, type Tmdb, type TmdbCredits, type TmdbListItem, type TmdbMovie, type TmdbShow } from "./tmdb";
 import { logger } from "../log";
 import { seasonOf, type Anilist, type AnilistDate, type AnilistHomeItem, type AnilistRankedList, type AnilistSeason, type AnilistTitle } from "./anime/anilist";
 import { animeRating } from "./contentRating";
@@ -385,7 +385,7 @@ export class CatalogService {
         // The hero fills the screen: list cards carry a w780 backdrop, too soft at that size.
         return full
           .filter((c): c is TitleCard => !!c?.backdropUrl)
-          .map((c) => ({ ...c, backdropUrl: c.backdropUrl!.replace(/\/t\/p\/w\d+\//, "/t/p/original/"), eyebrow: src.label }));
+          .map((c) => ({ ...c, backdropUrl: fullSize(c.backdropUrl!), eyebrow: src.label }));
       }),
     );
     const seen = new Set<string>();
@@ -1215,7 +1215,7 @@ export class CatalogService {
     ]);
     const spotlight = (await this.withLogos(trending.filter((c) => c.backdropUrl && c.overview).slice(0, 8))).map((c, i) => ({
       ...c!,
-      backdropUrl: c!.backdropUrl!.replace(/\/t\/p\/w\d+\//, "/t/p/original/"),
+      backdropUrl: fullSize(c!.backdropUrl!),
       eyebrow: `#${i + 1} in Movies`,
     }));
     const shelves: Shelf[] = [

@@ -129,14 +129,17 @@ the data unless it is deleted explicitly. Media folders can be network shares.
 - `files` (local and TorBox files: parsed name, matched TMDB id/season/episode, probe)
 - `torbox_added` (what Strata added to TorBox, for cleanup)
 - `media_items`, `api_cache` (TMDB/OMDb answers shared by all households)
-- `progress`, `continue_hidden`, `watchlist`
+- `progress`, `continue_hidden`, `watchlist`, `ratings`, `reminders`, `source_picks`: keyed
+  as the apps name titles (TMDB or AniList id), each also pointing at the catalogue's
+  title (and episode) since migration 12 (see "Catalogue" below)
 - `play_sessions`, `auth_attempts`
-- The catalogue (migration 11; the apps' catalog code doesn't read it yet, the backoffice
-  does): `titles`, `seasons`, `episodes`, `collections`, `title_links` (other sites' ids,
-  an anime season AniList lists on its own pointing at that season), `season_numbering`,
-  translations, genres, `certifications`, `people`, `credits`, `videos`,
-  `recommendations`, `lists`/`list_items` (rails), `searches`/`search_results`,
-  `sync_state`. Ids are UUID v7 made by the app (`db/uuid7.ts`).
+- The catalogue (migrations 11 and 12; what the apps and the backoffice read): `titles`,
+  `seasons`, `episodes`, `collections`, `title_links` (other sites' ids, an anime season
+  AniList lists on its own pointing at that season), `season_numbering`, translations,
+  genres, `certifications`, `title_releases` (a film's releases by country and type),
+  `people`, `credits`, `videos`, `recommendations`, `lists`/`list_items` (rails),
+  `searches`/`search_results`, `sync_state`. Ids are UUID v7 made by the app
+  (`db/uuid7.ts`).
   - A title's `data_source` is where its details come from: `tmdb`, `anilist` (anime TMDB
     lacks) or `manual` (made in the backoffice, never refreshed). `title_locks` lists the
     fields someone changed on a TMDB or AniList title; refreshes leave those alone.
@@ -148,6 +151,49 @@ the data unless it is deleted explicitly. Media folders can be network shares.
 - `fetch_leases`: who's fetching what, so a title or rail many ask for at once is fetched
   once across every server on the database. `FetchOnce` (`src/fetchOnce.ts`) does the
   asking, over any `LeaseStore` (`src/leases.ts`: Postgres, or memory for one process).
+
+## Catalogue
+
+The server keeps its own catalogue in its database (Neon on cloud, PGlite or whatever
+`DATABASE_URL` names at home) and fills it from TMDB as people ask, with the asking
+household's own key. A household's `Tmdb` is a `CatalogueTmdb`
+(`src/catalog/store/reader.ts`), so the catalog code above it is unchanged:
+
+- **Titles**: the first request for a film or show imports it (`CatalogueImporter`), its
+  seasons listed but their episodes left for later, and its last and next episodes kept
+  so what's airing needs no season. After that it's read from the tables. One past its
+  `refresh_after` (a day for a show still airing, a week to a month for the rest) is sent
+  as it is while one request fetches it again behind it.
+- **Seasons**: a season's episodes come when someone first opens it, refreshed daily
+  while it airs, a fortnight otherwise.
+- **Lists and searches** (trending, popular, top rated, now playing, discover pages,
+  searches): kept per request and language for as long as TMDB's answer was cached
+  before (6 h to a day). Their titles are the catalogue's: stubs, with the list's few
+  fields, until someone opens one. A list in another language keeps its names as the
+  stubs' translations. `pruneCatalogCache` drops lists and searches two weeks unused.
+- **What's read** is the catalogue's own: backoffice edits, the picture picked (or the
+  best fit) for each place, translations in the household's language. Episode names and
+  genre names in languages other than English still come from TMDB's cached answers.
+- **Many at once**: `FetchOnce` makes one fetch of a title, season, list or search however
+  many ask at the same moment, across every server sharing the database.
+- **When it can't answer** (TMDB hasn't got the title, or an import failed), the cached
+  TMDB answer is tried instead (`api_cache`). People, genres and look-ups by other sites'
+  ids are still TMDB's, cached.
+
+Pictures the catalogue serves go out as `/api/images/<id>`. `imageUrl` sizes them, and
+`api/imageOrigin.ts` makes them absolute at the address each request came to, since the
+apps read every picture's address as a full URL. The backoffice keeps them relative.
+
+**Tracking**: watch progress, My List, hidden, ratings, reminders and source picks still
+use the ids the apps send, and also point at the catalogue's title and episode
+(`src/catalog/store/tracking.ts`). The pointers are set when a row is written and kept
+when TMDB renumbers an episode. An AniList entry for one season of a TMDB show resolves to
+that show's season through the anime id list, and the first time it does, it's written as
+a link (`title_links`: the AniList id, the TMDB show's season, an episode offset). Its
+progress then lands on the show's own episode. The `linkTracking` job links rows written
+before the catalogue had their title, bringing in a few titles and seasons a run with a
+household's key. Reads still go by the apps' ids, and titles made by hand aren't reachable
+from the apps yet: both wait on refs the apps can carry for catalogue titles.
 
 ## Catalogue artwork
 
@@ -370,6 +416,7 @@ the database, since any instance may run it.
 | `backupDatabase` | home, daily |
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds` | daily |
 | `copyImages` | every 15 min (nothing to do where no pictures are kept) |
+| `linkTracking` | every 6 h (daily on cloud) |
 
 ## Builds and updates
 

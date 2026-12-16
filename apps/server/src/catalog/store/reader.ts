@@ -1,0 +1,553 @@
+import { and, asc, eq, inArray, isNull, like, lt, or } from "drizzle-orm";
+import type { Db } from "../../db";
+import {
+  artworkPicks,
+  certifications,
+  collections,
+  credits,
+  episodes,
+  genres,
+  images,
+  listItems,
+  lists,
+  people,
+  recommendations,
+  searches,
+  searchResults,
+  seasons,
+  titleGenres,
+  titleLinks,
+  titleReleases,
+  titles,
+  titleTranslations,
+  videos,
+  type TitleKind,
+} from "../../db/schema";
+import type { FetchOnce } from "../../fetchOnce";
+import { logger } from "../../log";
+import type { ApiCache } from "../apiCache";
+import { Tmdb, TmdbError, type PageInfo, type SearchInfo, type TmdbListItem, type TmdbMovie, type TmdbPage, type TmdbSeason, type TmdbShow } from "../tmdb";
+import { bestFit, SLOT_RULES, type Slot } from "./artwork";
+import type { CatalogueImporter } from "./importer";
+
+const log = logger("catalogue");
+const DAY = 86_400_000;
+/** The catalogue's own pictures, as the TMDB-shaped answers carry them (catalog/tmdb.ts `imageUrl` sizes them). */
+const served = (imageId: string) => `/api/images/${imageId}`;
+const providerOf = (kind: TitleKind) => (kind === "movie" ? "tmdb_movie" : "tmdb_show");
+
+type Translation = { title: string | null; overview: string | null; tagline: string | null };
+type ListItem = TmdbListItem & { media_type: "movie" | "tv"; adult?: boolean };
+
+/**
+ * The catalogue's tables, read back in TMDB's shapes, and filled from TMDB the first time
+ * something is asked for: a title (with its seasons listed), a season's episodes, a page
+ * of a list, a search. Every request after that is the database's: one household's
+ * fetch, with its own key, is there for all of them. Old enough, it's still what's sent
+ * while one request fetches it again in the background (`FetchOnce`, which also makes
+ * many asking at once one fetch).
+ *
+ * What the backoffice changed is what's read: its fields, its seasons and episodes, and
+ * the picture picked (or the best fit, see artwork.ts) for each place.
+ */
+export class CatalogueReader {
+  /** TMDB ids TMDB doesn't have (a stale anime mapping, say), not asked about again for a day. */
+  private misses = new Map<string, number>();
+
+  constructor(
+    private readonly db: Db,
+    readonly importer: CatalogueImporter,
+    private readonly once: FetchOnce,
+  ) {}
+
+  // MARK: - Titles
+
+  async movie(tmdb: Tmdb, tmdbId: number, language: string): Promise<TmdbMovie & Partial<ListItem>> {
+    const id = await this.titleId("movie", tmdb, tmdbId);
+    return (await this.build(id, tmdbId, language)) as TmdbMovie & Partial<ListItem>;
+  }
+
+  async show(tmdb: Tmdb, tmdbId: number, language: string): Promise<TmdbShow & Partial<ListItem>> {
+    const id = await this.titleId("show", tmdb, tmdbId);
+    return (await this.build(id, tmdbId, language)) as TmdbShow & Partial<ListItem>;
+  }
+
+  /** The catalogue's id for a TMDB title, imported first if it isn't here, or is only a stub. */
+  private titleId(kind: TitleKind, tmdb: Tmdb, tmdbId: number): Promise<string> {
+    const key = `${providerOf(kind)}:${tmdbId}`;
+    return this.once.get(`title:${key}`, {
+      read: async () => {
+        const [row] = await this.db
+          .select({ id: titles.id, dataSource: titles.dataSource, detailLevel: titles.detailLevel, refreshAfter: titles.refreshAfter })
+          .from(titleLinks)
+          .innerJoin(titles, eq(titles.id, titleLinks.titleId))
+          .where(and(eq(titleLinks.provider, providerOf(kind)), eq(titleLinks.externalId, String(tmdbId))));
+        if (!row) return undefined;
+        // Kept by hand, or AniList's: never fetched from TMDB.
+        if (row.dataSource !== "tmdb") return { value: row.id, fresh: true };
+        if (row.detailLevel !== "full") return undefined;
+        return { value: row.id, fresh: (row.refreshAfter ?? 0) > Date.now() };
+      },
+      fetch: () => this.remembering(key, () => this.importer.fromTmdb(tmdb, kind, tmdbId, { seasons: "none" })),
+    });
+  }
+
+  /** Runs a fetch from TMDB, unless TMDB said lately it hasn't got `key`; a "not found" is remembered. */
+  private async remembering<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const until = this.misses.get(key);
+    if (until && until > Date.now()) throw new TmdbError("That title isn't in the catalog.", 404);
+    try {
+      return await run();
+    } catch (err) {
+      if (err instanceof TmdbError && err.status === 404) {
+        if (this.misses.size > 5_000) this.misses.clear();
+        this.misses.set(key, Date.now() + DAY);
+      }
+      throw err;
+    }
+  }
+
+  /** A film or show in TMDB's shape, as the catalogue has it now. */
+  private async build(titleId: string, tmdbId: number, language: string): Promise<TmdbMovie | TmdbShow> {
+    const [t] = await this.db.select().from(titles).where(eq(titles.id, titleId));
+    if (!t) throw new TmdbError("That title isn't in the catalog.", 404);
+    const [links, genreRows, creditRows, clips, releases, ratings, recommended, collection, local, art] = await Promise.all([
+      this.db.select({ provider: titleLinks.provider, externalId: titleLinks.externalId }).from(titleLinks).where(eq(titleLinks.titleId, titleId)),
+      this.db.select({ id: genres.tmdbId, name: genres.name }).from(titleGenres).innerJoin(genres, eq(genres.id, titleGenres.genreId)).where(eq(titleGenres.titleId, titleId)),
+      this.db
+        .select({ role: credits.role, ord: credits.ord, character: credits.character, job: credits.job, department: credits.department, tmdbId: people.tmdbId, name: people.name, profilePath: people.profilePath })
+        .from(credits)
+        .innerJoin(people, eq(people.id, credits.personId))
+        .where(eq(credits.titleId, titleId))
+        .orderBy(asc(credits.role), asc(credits.ord)),
+      this.db.select().from(videos).where(eq(videos.titleId, titleId)).orderBy(asc(videos.ord)),
+      t.kind === "movie" ? this.db.select().from(titleReleases).where(eq(titleReleases.titleId, titleId)) : Promise.resolve([]),
+      this.db.select({ country: certifications.country, rating: certifications.rating }).from(certifications).where(and(eq(certifications.titleId, titleId), isNull(certifications.seasonId))),
+      this.db.select({ id: recommendations.recommendedId }).from(recommendations).where(eq(recommendations.titleId, titleId)).orderBy(asc(recommendations.position)),
+      t.collectionId ? this.db.select().from(collections).where(eq(collections.id, t.collectionId)) : Promise.resolve([]),
+      this.translations([titleId], language),
+      this.artwork([titleId], ["poster", "cover_landscape", "logo"], language),
+    ]);
+    const tr = local.get(titleId);
+    const pics = art.get(titleId) ?? {};
+    const link = (provider: string) => links.find((l) => l.provider === provider)?.externalId ?? null;
+    const recs = await this.items(recommended.map((r) => r.id), language);
+    const common = {
+      id: tmdbId,
+      original_language: t.originalLanguage ?? undefined,
+      tagline: tr?.tagline || t.tagline || undefined,
+      overview: tr?.overview || t.overview || "",
+      genres: genreRows.map((g) => ({ id: g.id ?? 0, name: g.name })),
+      poster_path: pics.poster ? served(pics.poster) : t.posterPath,
+      backdrop_path: pics.cover_landscape ? served(pics.cover_landscape) : t.backdropPath,
+      vote_average: t.voteAverage ?? undefined,
+      vote_count: t.voteCount ?? undefined,
+      popularity: t.popularity ?? undefined,
+      adult: t.adult,
+      credits: {
+        cast: creditRows.filter((c) => c.role === "cast").map((c) => ({ id: c.tmdbId ?? 0, name: c.name, character: c.character ?? undefined, profile_path: c.profilePath, order: c.ord })),
+        crew: creditRows.filter((c) => c.role === "crew").map((c) => ({ id: c.tmdbId ?? 0, name: c.name, job: c.job ?? "", department: c.department ?? undefined, profile_path: c.profilePath })),
+      },
+      recommendations: { page: 1, results: recommended.map((r) => recs.get(r.id)).filter((i): i is ListItem => !!i), total_pages: 1, total_results: recommended.length },
+      videos: { results: clips.map((v) => ({ key: v.key, site: v.site, type: v.type, official: v.official ?? undefined, name: v.name ?? "", published_at: v.publishedAt ? new Date(v.publishedAt).toISOString() : undefined })) },
+      images: { logos: pics.logo ? [{ file_path: served(pics.logo), iso_639_1: language.split("-")[0]!.toLowerCase(), vote_average: 10 }] : [] },
+    };
+    if (t.kind === "movie") {
+      const movie: TmdbMovie & Partial<ListItem> = {
+        ...common,
+        media_type: "movie",
+        imdb_id: link("imdb"),
+        title: tr?.title || t.title,
+        original_title: t.originalTitle,
+        release_date: t.releaseDate ?? undefined,
+        runtime: t.runtimeMin,
+        belongs_to_collection: collection[0] ? { id: collection[0].tmdbId ?? 0, name: collection[0].name, poster_path: collection[0].posterPath } : null,
+        release_dates: { results: releaseDates(releases, ratings) },
+        external_ids: { imdb_id: link("imdb") },
+      };
+      return movie;
+    }
+    const [seasonRows, airing] = await Promise.all([
+      this.db.select().from(seasons).where(eq(seasons.titleId, titleId)).orderBy(asc(seasons.seasonNumber)),
+      this.episodesById([t.lastEpisodeId, t.nextEpisodeId].filter((id): id is string => !!id)),
+    ]);
+    const episodeAt = (id: string | null) => (id ? (airing.get(id) ?? null) : null);
+    const show: TmdbShow & Partial<ListItem> & { number_of_episodes?: number } = {
+      ...common,
+      media_type: "tv",
+      name: tr?.title || t.title,
+      original_name: t.originalTitle,
+      first_air_date: t.releaseDate ?? undefined,
+      last_air_date: t.lastAirDate ?? undefined,
+      status: t.status ?? undefined,
+      episode_run_time: t.runtimeMin ? [t.runtimeMin] : [],
+      number_of_seasons: seasonRows.filter((s) => s.seasonNumber > 0).length,
+      seasons: seasonRows.map((s) => ({
+        season_number: s.seasonNumber,
+        name: s.name || seasonName(s.seasonNumber),
+        episode_count: s.episodeCount ?? 0,
+        air_date: s.airDate,
+        poster_path: s.posterPath,
+        overview: s.overview ?? undefined,
+      })),
+      last_episode_to_air: episodeAt(t.lastEpisodeId),
+      next_episode_to_air: episodeAt(t.nextEpisodeId),
+      content_ratings: { results: ratings.map((r) => ({ iso_3166_1: r.country, rating: r.rating })) },
+      external_ids: { imdb_id: link("imdb"), tvdb_id: link("tvdb") ? Number(link("tvdb")) : null },
+    };
+    return show;
+  }
+
+  private async episodesById(ids: string[]) {
+    if (!ids.length) return new Map<string, NonNullable<TmdbShow["last_episode_to_air"]>>();
+    const rows = await this.db
+      .select({ id: episodes.id, tmdbId: episodes.tmdbId, seasonNumber: seasons.seasonNumber, episodeNumber: episodes.episodeNumber, name: episodes.name, airDate: episodes.airDate, stillPath: episodes.stillPath, runtimeMin: episodes.runtimeMin })
+      .from(episodes)
+      .innerJoin(seasons, eq(seasons.id, episodes.seasonId))
+      .where(inArray(episodes.id, ids));
+    return new Map(
+      rows.map((e) => [
+        e.id,
+        { id: e.tmdbId ?? 0, season_number: e.seasonNumber, episode_number: e.episodeNumber, name: e.name ?? `Episode ${e.episodeNumber}`, air_date: e.airDate ?? undefined, still_path: e.stillPath, runtime: e.runtimeMin },
+      ]),
+    );
+  }
+
+  // MARK: - Seasons
+
+  /** A season's episodes, fetched from TMDB the first time someone opens it (and the show with it, if it isn't here). */
+  async season(tmdb: Tmdb, showTmdbId: number, seasonNumber: number): Promise<TmdbSeason> {
+    const key = `tmdb_show:${showTmdbId}:${seasonNumber}`;
+    const seasonId = await this.once.get(`season:${key}`, {
+      read: async () => {
+        const [row] = await this.db
+          .select({ id: seasons.id, detailsAt: seasons.detailsAt, refreshAfter: seasons.refreshAfter, dataSource: titles.dataSource })
+          .from(titleLinks)
+          .innerJoin(titles, eq(titles.id, titleLinks.titleId))
+          .innerJoin(seasons, and(eq(seasons.titleId, titles.id), eq(seasons.seasonNumber, seasonNumber)))
+          .where(and(eq(titleLinks.provider, "tmdb_show"), eq(titleLinks.externalId, String(showTmdbId))));
+        if (!row) return undefined;
+        if (row.dataSource !== "tmdb") return { value: row.id, fresh: true };
+        if (row.detailsAt === null) return undefined;
+        return { value: row.id, fresh: (row.refreshAfter ?? 0) > Date.now() };
+      },
+      fetch: () => this.remembering(key, () => this.importer.fromTmdbSeason(tmdb, showTmdbId, seasonNumber)),
+    });
+    const [[season], rows, pictures] = await Promise.all([
+      this.db.select().from(seasons).where(eq(seasons.id, seasonId)),
+      this.db.select().from(episodes).where(eq(episodes.seasonId, seasonId)).orderBy(asc(episodes.episodeNumber)),
+      // Pictures uploaded in the backoffice for the season or its episodes.
+      this.db
+        .select({ id: images.id, kind: images.kind, episodeId: images.episodeId })
+        .from(images)
+        .where(and(eq(images.seasonId, seasonId), eq(images.source, "upload"), eq(images.hidden, false)))
+        .orderBy(asc(images.addedAt)),
+    ]);
+    if (!season) throw new TmdbError("That season isn't in the catalog.", 404);
+    const uploaded = (kind: "poster" | "still", episodeId: string | null) => [...pictures].reverse().find((p) => p.kind === kind && p.episodeId === episodeId)?.id;
+    const poster = uploaded("poster", null);
+    return {
+      id: 0,
+      season_number: season.seasonNumber,
+      name: season.name || seasonName(season.seasonNumber),
+      overview: season.overview ?? undefined,
+      air_date: season.airDate,
+      poster_path: poster ? served(poster) : season.posterPath,
+      episodes: rows.map((e) => {
+        const still = uploaded("still", e.id);
+        return {
+          id: e.tmdbId ?? 0,
+          season_number: season.seasonNumber,
+          episode_number: e.episodeNumber,
+          name: e.name || `Episode ${e.episodeNumber}`,
+          overview: e.overview ?? undefined,
+          air_date: e.airDate,
+          runtime: e.runtimeMin,
+          still_path: still ? served(still) : e.stillPath,
+          vote_average: e.voteAverage ?? undefined,
+        };
+      }),
+    };
+  }
+
+  // MARK: - Lists and searches
+
+  /**
+   * A page of a list, kept under `key` (its request, with the language) for `ttl`.
+   * Its titles are the catalogue's: stubs until someone opens one.
+   */
+  async list(key: string, info: PageInfo, ttl: number, language: string, fetchPage: () => Promise<TmdbPage>, page: number): Promise<TmdbPage> {
+    await this.once.get(`list:${key}`, {
+      read: async () => {
+        const [row] = await this.db.select({ fetchedAt: lists.fetchedAt, expiresAt: lists.expiresAt }).from(lists).where(eq(lists.key, key));
+        return row?.fetchedAt ? { value: true, fresh: (row.expiresAt ?? 0) > Date.now() } : undefined;
+      },
+      fetch: async () => {
+        try {
+          const fetched = await fetchPage();
+          await this.importer.keepList(key, info.type, Date.now() + ttl, entriesOf(fetched, info.type === "movie" ? "movie" : "show"), language);
+          return true;
+        } catch (err) {
+          await this.importer.listFailed(key, err).catch(() => {});
+          throw err;
+        }
+      },
+    });
+    const rows = await this.db.select({ id: listItems.titleId }).from(listItems).where(eq(listItems.listKey, key)).orderBy(asc(listItems.position));
+    return this.pageOf(rows.map((r) => r.id), language, page);
+  }
+
+  /** What a search found, kept for `ttl`; its titles are the catalogue's, as for a list. */
+  async search(info: SearchInfo, ttl: number, language: string, fetchPage: () => Promise<TmdbPage>): Promise<TmdbPage> {
+    const search = { kind: info.kind, query: info.query, year: info.year ?? 0, language };
+    const find = () =>
+      this.db
+        .select({ id: searches.id, fetchedAt: searches.fetchedAt })
+        .from(searches)
+        .where(and(eq(searches.kind, search.kind), eq(searches.query, search.query), eq(searches.year, search.year), eq(searches.language, language)));
+    const searchId = await this.once.get(`search:${search.kind}:${search.year}:${language}:${search.query}`, {
+      read: async () => {
+        const [row] = await find();
+        return row ? { value: row.id, fresh: row.fetchedAt + ttl > Date.now() } : undefined;
+      },
+      fetch: async () => {
+        const fetched = await fetchPage();
+        await this.importer.keepSearch(search, entriesOf(fetched, info.kind === "movie" ? "movie" : "show"));
+        const [row] = await find();
+        return row!.id;
+      },
+    });
+    const rows = await this.db.select({ id: searchResults.titleId }).from(searchResults).where(eq(searchResults.searchId, searchId)).orderBy(asc(searchResults.position));
+    return this.pageOf(rows.map((r) => r.id).filter((id): id is string => !!id), language, 1);
+  }
+
+  private async pageOf(ids: string[], language: string, page: number): Promise<TmdbPage> {
+    const items = await this.items(ids, language);
+    const results = ids.map((id) => items.get(id)).filter((i): i is ListItem => !!i);
+    // TMDB's pages are 20 long: a full one may have another after it.
+    return { page, results, total_pages: results.length >= 20 ? page + 1 : page, total_results: results.length };
+  }
+
+  /** Titles as a list's items: a few statements for any number of them. One TMDB doesn't know (a stub has a TMDB id; one kept by hand may not) is left out. */
+  private async items(ids: string[], language: string): Promise<Map<string, ListItem>> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return new Map();
+    const [rows, links, genreRows, local, art] = await Promise.all([
+      this.db.select().from(titles).where(inArray(titles.id, unique)),
+      this.db
+        .select({ titleId: titleLinks.titleId, provider: titleLinks.provider, externalId: titleLinks.externalId })
+        .from(titleLinks)
+        .where(and(inArray(titleLinks.titleId, unique), or(eq(titleLinks.provider, "tmdb_movie"), eq(titleLinks.provider, "tmdb_show")))),
+      this.db.select({ titleId: titleGenres.titleId, id: genres.tmdbId }).from(titleGenres).innerJoin(genres, eq(genres.id, titleGenres.genreId)).where(inArray(titleGenres.titleId, unique)),
+      this.translations(unique, language),
+      this.artwork(unique, ["poster", "cover_landscape"], language),
+    ]);
+    const tmdbIdOf = new Map(links.filter((l) => l.provider === providerOf(rows.find((r) => r.id === l.titleId)?.kind ?? "movie")).map((l) => [l.titleId, Number(l.externalId)]));
+    const out = new Map<string, ListItem>();
+    for (const t of rows) {
+      const tmdbId = tmdbIdOf.get(t.id);
+      if (!tmdbId) continue;
+      const tr = local.get(t.id);
+      const pics = art.get(t.id) ?? {};
+      const name = tr?.title || t.title;
+      const date = t.releaseDate ?? undefined;
+      out.set(t.id, {
+        id: tmdbId,
+        media_type: t.kind === "movie" ? "movie" : "tv",
+        ...(t.kind === "movie" ? { title: name, original_title: t.originalTitle, release_date: date } : { name, original_name: t.originalTitle, first_air_date: date }),
+        original_language: t.originalLanguage ?? undefined,
+        overview: tr?.overview || t.overview || "",
+        poster_path: pics.poster ? served(pics.poster) : t.posterPath,
+        backdrop_path: pics.cover_landscape ? served(pics.cover_landscape) : t.backdropPath,
+        vote_average: t.voteAverage ?? undefined,
+        vote_count: t.voteCount ?? undefined,
+        popularity: t.popularity ?? undefined,
+        genre_ids: genreRows.filter((g) => g.titleId === t.id && g.id !== null).map((g) => g.id!),
+        adult: t.adult,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Lists and searches nobody has asked for in a while (a discover page's dates move on
+   * every day). The titles stay: they're the catalogue.
+   */
+  async prune(maxAge = 14 * DAY): Promise<{ lists: number; searches: number }> {
+    const before = Date.now() - maxAge;
+    const [goneLists, goneSearches] = await Promise.all([
+      this.db.delete(lists).where(lt(lists.expiresAt, before)).returning({ key: lists.key }),
+      this.db.delete(searches).where(lt(searches.fetchedAt, before)).returning({ id: searches.id }),
+    ]);
+    return { lists: goneLists.length, searches: goneSearches.length };
+  }
+
+  // MARK: - Shared
+
+  /** Titles' name, overview and tagline in `language` ("fr-FR", else any French), where it isn't the catalogue's own en-US. */
+  private async translations(ids: string[], language: string): Promise<Map<string, Translation>> {
+    if (!ids.length || language === "en-US") return new Map();
+    const lang = language.split("-")[0]!.toLowerCase();
+    const rows = await this.db.select().from(titleTranslations).where(and(inArray(titleTranslations.titleId, ids), lang === "en" ? eq(titleTranslations.language, language) : or(eq(titleTranslations.language, language), eq(titleTranslations.language, lang), like(titleTranslations.language, `${lang}-%`))));
+    const out = new Map<string, Translation>();
+    // The household's own region's first, then any other of its language's.
+    for (const r of [...rows].sort((a, b) => Number(b.language === language) - Number(a.language === language))) {
+      const had = out.get(r.titleId);
+      if (!had) out.set(r.titleId, { title: r.title, overview: r.overview, tagline: r.tagline });
+      else out.set(r.titleId, { title: had.title || r.title, overview: had.overview || r.overview, tagline: had.tagline || r.tagline });
+    }
+    return out;
+  }
+
+  /** Each title's picture for each of `slots`: the one picked in the backoffice, else the best fit for `language`. */
+  private async artwork(ids: string[], slots: Slot[], language: string): Promise<Map<string, Partial<Record<Slot, string>>>> {
+    const kinds = [...new Set(slots.flatMap((s) => SLOT_RULES[s].kinds))];
+    const [pictures, picks] = await Promise.all([
+      this.db
+        .select({
+          id: images.id,
+          titleId: images.titleId,
+          kind: images.kind,
+          source: images.source,
+          sourceRef: images.sourceRef,
+          width: images.width,
+          height: images.height,
+          language: images.language,
+          voteAverage: images.voteAverage,
+          voteCount: images.voteCount,
+          hidden: images.hidden,
+        })
+        .from(images)
+        .where(and(inArray(images.titleId, ids), isNull(images.seasonId), isNull(images.episodeId), inArray(images.kind, kinds), eq(images.hidden, false))),
+      this.db.select().from(artworkPicks).where(and(inArray(artworkPicks.titleId, ids), inArray(artworkPicks.slot, slots))),
+    ]);
+    const byTitle = new Map<string, typeof pictures>();
+    for (const p of pictures) byTitle.set(p.titleId!, [...(byTitle.get(p.titleId!) ?? []), p]);
+    const out = new Map<string, Partial<Record<Slot, string>>>();
+    for (const id of ids) {
+      const own = byTitle.get(id) ?? [];
+      const chosen: Partial<Record<Slot, string>> = {};
+      for (const slot of slots) {
+        const picked = picks.find((p) => p.titleId === id && p.slot === slot)?.imageId;
+        const pick = picked ?? bestFit(own, slot, language)?.id;
+        if (pick) chosen[slot] = pick;
+      }
+      out.set(id, chosen);
+    }
+    return out;
+  }
+}
+
+/** A page's titles, people left out; one TMDB doesn't say the kind of is `kind`. */
+function entriesOf(page: TmdbPage, kind: TitleKind): { kind: TitleKind; item: TmdbListItem }[] {
+  return page.results
+    .filter((i) => i.media_type !== "person" && Number.isInteger(i.id) && i.id > 0)
+    .map((item) => ({ kind: item.media_type === "tv" ? "show" : item.media_type === "movie" ? "movie" : kind, item }));
+}
+
+const seasonName = (n: number) => (n === 0 ? "Specials" : `Season ${n}`);
+
+/** A film's releases as TMDB lists them, by country; where only its ratings are known (one kept by hand), those. */
+function releaseDates(rows: (typeof titleReleases.$inferSelect)[], ratings: { country: string; rating: string }[]): NonNullable<TmdbMovie["release_dates"]>["results"] {
+  if (!rows.length) return ratings.map((r) => ({ iso_3166_1: r.country, release_dates: [{ certification: r.rating, type: 3 }] }));
+  const byCountry = new Map<string, NonNullable<TmdbMovie["release_dates"]>["results"][number]>();
+  for (const r of rows) {
+    const entry = byCountry.get(r.country) ?? { iso_3166_1: r.country, release_dates: [] };
+    entry.release_dates.push({ certification: r.certification ?? "", type: r.type, ...(r.releaseDate ? { release_date: `${r.releaseDate}T00:00:00.000Z` } : {}), ...(r.note ? { note: r.note } : {}) });
+    byCountry.set(r.country, entry);
+  }
+  return [...byCountry.values()];
+}
+
+/**
+ * The TMDB client households use: films, shows, seasons, lists and searches come from the
+ * catalogue's tables (`CatalogueReader`), filled with the household's own key. What the
+ * catalogue doesn't keep (people, genres, look-ups by other sites' ids) is TMDB's, cached
+ * as before. If the catalogue can't answer (TMDB doesn't have the title, or the import
+ * failed), the cached TMDB answer is tried instead.
+ */
+export class CatalogueTmdb extends Tmdb {
+  constructor(
+    private readonly reader: CatalogueReader,
+    cache: ApiCache,
+    getKey: () => string | undefined,
+    getLanguage: () => string,
+    fetchImpl?: typeof fetch,
+  ) {
+    super(cache, getKey, getLanguage, fetchImpl);
+  }
+
+  override async movie(id: number): Promise<TmdbMovie> {
+    if (!Number.isInteger(id) || id < 1) return super.movie(id);
+    try {
+      return await this.localGenres("movie", await this.reader.movie(this, id, this.language));
+    } catch (err) {
+      return this.instead(err, `film ${id}`, () => super.movie(id));
+    }
+  }
+
+  override async show(id: number): Promise<TmdbShow> {
+    if (!Number.isInteger(id) || id < 1) return super.show(id);
+    try {
+      return await this.localGenres("tv", await this.reader.show(this, id, this.language));
+    } catch (err) {
+      return this.instead(err, `show ${id}`, () => super.show(id));
+    }
+  }
+
+  override async season(showId: number, season: number): Promise<TmdbSeason> {
+    if (!Number.isInteger(showId) || showId < 1 || !Number.isInteger(season) || season < 0) return super.season(showId, season);
+    let kept: TmdbSeason;
+    try {
+      kept = await this.reader.season(this, showId, season);
+    } catch (err) {
+      return this.instead(err, `show ${showId} season ${season}`, () => super.season(showId, season));
+    }
+    if (this.language.toLowerCase().startsWith("en")) return kept;
+    // Episodes' names are kept in English only: TMDB's in the household's language
+    // (cached) go over them where it has them.
+    const local = await super.season(showId, season).catch(() => null);
+    if (!local) return kept;
+    const byNumber = new Map(local.episodes.map((e) => [e.episode_number, e]));
+    return {
+      ...kept,
+      name: local.name || kept.name,
+      overview: local.overview || kept.overview,
+      episodes: kept.episodes.map((e) => {
+        const l = byNumber.get(e.episode_number);
+        return l ? { ...e, name: l.name || e.name, overview: l.overview || e.overview } : e;
+      }),
+    };
+  }
+
+  protected override async page(info: PageInfo, path: string, params: Record<string, string>, ttl: number): Promise<TmdbPage> {
+    const key = `${path}?${new URLSearchParams(Object.entries(params).sort())}#${this.language}`;
+    try {
+      return await this.reader.list(key, info, ttl, this.language, () => this.fresh<TmdbPage>(path, params), Number(params.page ?? 1));
+    } catch (err) {
+      return this.instead(err, `list ${path}`, () => super.page(info, path, params, ttl));
+    }
+  }
+
+  protected override async searchPage(info: SearchInfo, path: string, params: Record<string, string>, ttl: number): Promise<TmdbPage> {
+    try {
+      return await this.reader.search(info, ttl, this.language, () => this.fresh<TmdbPage>(path, params));
+    } catch (err) {
+      return this.instead(err, `search ${path}`, () => super.searchPage(info, path, params, ttl));
+    }
+  }
+
+  /** Genre names in the household's language (TMDB's list of them, cached); the catalogue's are English. */
+  private async localGenres<T extends { genres: { id: number; name: string }[] }>(type: "movie" | "tv", title: T): Promise<T> {
+    if (this.language === "en-US" || !title.genres.length) return title;
+    const names = new Map((await this.genres(type).catch(() => ({ genres: [] }))).genres.map((g) => [g.id, g.name]));
+    return { ...title, genres: title.genres.map((g) => ({ ...g, name: names.get(g.id) ?? g.name })) };
+  }
+
+  /** What to send when the catalogue can't answer: TMDB's cached answer (which remembers what TMDB hasn't got). */
+  private instead<T>(err: unknown, what: string, fallback: () => Promise<T>): Promise<T> {
+    if (!(err instanceof TmdbError)) log.warn(`The catalogue couldn't give the ${what}: asking TMDB`, err);
+    else if (err.status !== 404 && err.status !== 503) log.debug(`The catalogue couldn't fetch the ${what}: ${err.message}`);
+    return fallback();
+  }
+}

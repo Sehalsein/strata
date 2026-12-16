@@ -1,4 +1,5 @@
 import { etagJson } from "./etag";
+import { absoluteImages } from "./imageOrigin";
 import { requestTiming } from "./timing";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -40,6 +41,8 @@ export function createApp(services: Services) {
   app.use("/api/*", gzipJson());
   // After gzip (so it sees the plain JSON): unchanged answers go back as 304s.
   app.use("/api/*", etagJson());
+  // Inside the two above, so they see the JSON as it goes out.
+  app.use("/api/*", absoluteImages());
   // Nothing the apps or dashboard send is near this, but for a picture uploaded in the
   // backoffice; a bigger body is refused before it's read.
   const onError = (c: Context) => c.json({ error: "Request too large" }, 413);

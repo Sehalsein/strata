@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, date, index, integer, pgTable, primaryKey, real, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, date, index, integer, pgTable, primaryKey, real, smallint, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { TitleSource } from "../catalog/ref";
 import { uuidv7 } from "./uuid7";
 
@@ -344,8 +344,16 @@ export const progress = pgTable(
     durationMs: integer("duration_ms").notNull(),
     completed: boolean("completed").notNull().default(false),
     updatedAt: ms("updated_at").notNull().$defaultFn(now),
+    /** The catalogue's title (an AniList season's: the TMDB show it's a season of). Null until it's in the catalogue. */
+    catalogueTitleId: uuid("catalogue_title_id").references((): AnyPgColumn => titles.id, { onDelete: "set null" }),
+    /** The catalogue's episode, for an episode: the show's own numbering, whatever `source` numbers it as. */
+    catalogueEpisodeId: uuid("catalogue_episode_id").references((): AnyPgColumn => episodes.id, { onDelete: "set null" }),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.source, t.mediaType, t.titleId, t.season, t.episode] })],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.source, t.mediaType, t.titleId, t.season, t.episode] }),
+    index("progress_catalogue_title").on(t.catalogueTitleId),
+    index("progress_catalogue_episode").on(t.catalogueEpisodeId),
+  ],
 );
 
 /**
@@ -376,9 +384,13 @@ export const sourcePicks = pgTable(
     hdr: text("hdr"),
     videoCodec: text("video_codec"),
     updatedAt: ms("updated_at").notNull().$defaultFn(now),
+    catalogueTitleId: uuid("catalogue_title_id").references((): AnyPgColumn => titles.id, { onDelete: "set null" }),
+    catalogueEpisodeId: uuid("catalogue_episode_id").references((): AnyPgColumn => episodes.id, { onDelete: "set null" }),
   },
   (t) => [
     primaryKey({ columns: [t.userId, t.organizationId, t.source, t.mediaType, t.titleId, t.season, t.episode] }),
+    index("source_picks_catalogue_title").on(t.catalogueTitleId),
+    index("source_picks_catalogue_episode").on(t.catalogueEpisodeId),
     index("source_picks_show").on(t.userId, t.organizationId, t.source, t.mediaType, t.titleId, t.updatedAt),
   ],
 );
@@ -394,8 +406,9 @@ export const continueHidden = pgTable(
     source: text("source").$type<TitleSource>().notNull().default("tmdb"),
     titleId: integer("title_id").notNull(),
     hiddenAt: ms("hidden_at").notNull().$defaultFn(now),
+    catalogueTitleId: uuid("catalogue_title_id").references((): AnyPgColumn => titles.id, { onDelete: "set null" }),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] })],
+  (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] }), index("continue_hidden_catalogue_title").on(t.catalogueTitleId)],
 );
 
 export const watchlist = pgTable(
@@ -408,8 +421,9 @@ export const watchlist = pgTable(
     source: text("source").$type<TitleSource>().notNull().default("tmdb"),
     titleId: integer("title_id").notNull(),
     addedAt: ms("added_at").notNull().$defaultFn(now),
+    catalogueTitleId: uuid("catalogue_title_id").references((): AnyPgColumn => titles.id, { onDelete: "set null" }),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] })],
+  (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] }), index("watchlist_catalogue_title").on(t.catalogueTitleId)],
 );
 
 export type Rating = "down" | "up" | "love";
@@ -426,8 +440,9 @@ export const ratings = pgTable(
     titleId: integer("title_id").notNull(),
     rating: text("rating").$type<Rating>().notNull(),
     ratedAt: ms("rated_at").notNull().$defaultFn(now),
+    catalogueTitleId: uuid("catalogue_title_id").references((): AnyPgColumn => titles.id, { onDelete: "set null" }),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] })],
+  (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] }), index("ratings_catalogue_title").on(t.catalogueTitleId)],
 );
 
 /** Titles someone asked to be reminded of when they come out (the calendar notifies them). */
@@ -441,8 +456,9 @@ export const reminders = pgTable(
     type: text("type").$type<"movie" | "show">().notNull(),
     titleId: integer("title_id").notNull(),
     createdAt: ms("created_at").notNull().$defaultFn(now),
+    catalogueTitleId: uuid("catalogue_title_id").references((): AnyPgColumn => titles.id, { onDelete: "set null" }),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] })],
+  (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] }), index("reminders_catalogue_title").on(t.catalogueTitleId)],
 );
 
 /**
@@ -805,8 +821,29 @@ export const videos = pgTable(
     name: text("name"),
     official: boolean("official"),
     publishedAt: ms("published_at"),
+    /** TMDB's order. */
+    ord: integer("ord").notNull().default(0),
   },
   (t) => [primaryKey({ columns: [t.titleId, t.site, t.key] })],
+);
+
+/**
+ * A film's releases per country, as TMDB lists them: type 1 premiere, 2 limited, 3 in
+ * cinemas, 4 digital, 5 physical, 6 TV. What's coming out when, and its rating there.
+ */
+export const titleReleases = pgTable(
+  "title_releases",
+  {
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    country: text("country").notNull(),
+    type: smallint("type").notNull(),
+    releaseDate: day("release_date"),
+    certification: text("certification"),
+    note: text("note"),
+  },
+  (t) => [index("title_releases_title").on(t.titleId)],
 );
 
 export type ImageKind = "poster" | "backdrop" | "logo" | "still" | "banner" | "profile";

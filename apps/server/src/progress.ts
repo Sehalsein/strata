@@ -2,6 +2,7 @@ import { and, asc, desc, eq, lt, sql } from "drizzle-orm";
 import type { Db } from "./db";
 import { continueHidden, progress, ratings, reminders, watchlist, type Rating } from "./db/schema";
 import { formatRef, targetRef, type TitleRef, type TitleTarget } from "./catalog/ref";
+import type { CatalogueRows, TrackingLinks } from "./catalog/store/tracking";
 
 export type ProgressRow = typeof progress.$inferSelect;
 
@@ -32,11 +33,27 @@ export function isResumable(row: Pick<ProgressRow, "positionMs" | "durationMs" |
 /** A movie, or an episode of a show, at its source. */
 export type ProgressKey = TitleTarget;
 
+/**
+ * Watch progress, My List, reminders, ratings and what's hidden from Continue Watching.
+ * Rows are named as the apps name titles (TMDB or AniList id), and each also points at the
+ * catalogue's title and episode (`links`), set as it's written; rows written before the
+ * catalogue had the title are linked later by the `linkTracking` job.
+ */
 export class ProgressStore {
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly links?: TrackingLinks,
+  ) {}
+
+  /** The catalogue's rows for a title or episode, as columns; none if they aren't known. */
+  private async catalogue(t: { source: TitleRef["source"]; type: "movie" | "show"; titleId: number; season?: number; episode?: number }): Promise<Partial<{ catalogueTitleId: string; catalogueEpisodeId: string }>> {
+    const rows: CatalogueRows = this.links ? await this.links.resolve(t) : { titleId: null, episodeId: null };
+    return { ...(rows.titleId ? { catalogueTitleId: rows.titleId } : {}), ...(rows.episodeId ? { catalogueEpisodeId: rows.episodeId } : {}) };
+  }
 
   async record(userId: string, key: ProgressKey, positionMs: number, durationMs: number): Promise<ProgressRow> {
     const completed = isComplete(positionMs, durationMs);
+    const linked = await this.catalogue({ source: key.source, type: key.mediaType === "movie" ? "movie" : "show", titleId: key.titleId, season: key.season ?? undefined, episode: key.episode ?? undefined });
     const values = {
       userId,
       mediaType: key.mediaType,
@@ -48,13 +65,14 @@ export class ProgressStore {
       durationMs: Math.round(durationMs),
       completed,
       updatedAt: Date.now(),
+      ...linked,
     };
     const [row] = await this.db
       .insert(progress)
       .values(values)
       .onConflictDoUpdate({
         target: [progress.userId, progress.source, progress.mediaType, progress.titleId, progress.season, progress.episode],
-        set: { positionMs: values.positionMs, durationMs: values.durationMs, completed, updatedAt: values.updatedAt },
+        set: { positionMs: values.positionMs, durationMs: values.durationMs, completed, updatedAt: values.updatedAt, ...linked },
       })
       .returning();
     return row!;
@@ -86,10 +104,11 @@ export class ProgressStore {
   /** Takes a title off Continue Watching and Next Up, keeping its progress. */
   async hideFromContinue(userId: string, ref: TitleRef) {
     const hiddenAt = Date.now();
+    const linked = await this.catalogue({ source: ref.source, type: ref.type, titleId: ref.id });
     await this.db
       .insert(continueHidden)
-      .values({ userId, source: ref.source, type: ref.type, titleId: ref.id, hiddenAt })
-      .onConflictDoUpdate({ target: [continueHidden.userId, continueHidden.source, continueHidden.type, continueHidden.titleId], set: { hiddenAt } });
+      .values({ userId, source: ref.source, type: ref.type, titleId: ref.id, hiddenAt, ...linked })
+      .onConflictDoUpdate({ target: [continueHidden.userId, continueHidden.source, continueHidden.type, continueHidden.titleId], set: { hiddenAt, ...linked } });
   }
 
   /** Whether a progress row was hidden (and not watched since). */
@@ -189,7 +208,7 @@ export class ProgressStore {
   }
 
   async setWatchlist(userId: string, ref: TitleRef, on: boolean) {
-    if (on) await this.db.insert(watchlist).values({ userId, source: ref.source, type: ref.type, titleId: ref.id }).onConflictDoNothing();
+    if (on) await this.db.insert(watchlist).values({ userId, source: ref.source, type: ref.type, titleId: ref.id, ...(await this.catalogue({ source: ref.source, type: ref.type, titleId: ref.id })) }).onConflictDoNothing();
     else await this.db.delete(watchlist).where(this.listed(userId, ref));
   }
 
@@ -203,7 +222,7 @@ export class ProgressStore {
   }
 
   async setReminder(userId: string, ref: TitleRef, on: boolean) {
-    if (on) await this.db.insert(reminders).values({ userId, source: ref.source, type: ref.type, titleId: ref.id }).onConflictDoNothing();
+    if (on) await this.db.insert(reminders).values({ userId, source: ref.source, type: ref.type, titleId: ref.id, ...(await this.catalogue({ source: ref.source, type: ref.type, titleId: ref.id })) }).onConflictDoNothing();
     else await this.db.delete(reminders).where(this.reminder(userId, ref));
   }
 
@@ -223,10 +242,11 @@ export class ProgressStore {
       return;
     }
     const ratedAt = Date.now();
+    const linked = await this.catalogue({ source: ref.source, type: ref.type, titleId: ref.id });
     await this.db
       .insert(ratings)
-      .values({ userId, source: ref.source, type: ref.type, titleId: ref.id, rating, ratedAt })
-      .onConflictDoUpdate({ target: [ratings.userId, ratings.source, ratings.type, ratings.titleId], set: { rating, ratedAt } });
+      .values({ userId, source: ref.source, type: ref.type, titleId: ref.id, rating, ratedAt, ...linked })
+      .onConflictDoUpdate({ target: [ratings.userId, ratings.source, ratings.type, ratings.titleId], set: { rating, ratedAt, ...linked } });
   }
 
   private rated(userId: string, ref: TitleRef) {

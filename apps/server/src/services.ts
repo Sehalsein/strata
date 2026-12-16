@@ -37,6 +37,8 @@ import { ImageCopies } from "./images/copies";
 import { FolderImages, type ImageStore } from "./images/store";
 import { CatalogueEditor } from "./catalog/store/editor";
 import { CatalogueImporter } from "./catalog/store/importer";
+import { CatalogueReader } from "./catalog/store/reader";
+import { TrackingLinks } from "./catalog/store/tracking";
 
 const log = logger("server");
 const MINUTE = 60_000;
@@ -58,8 +60,8 @@ export interface Services {
   once: FetchOnce;
   /** The server's copies of the catalogue's pictures. */
   images: ImageCopies;
-  /** The catalogue tables: the backoffice's view of them, and imports from TMDB and AniList. */
-  catalogue: { editor: CatalogueEditor; importer: CatalogueImporter };
+  /** The catalogue tables: the backoffice's view of them, imports from TMDB and AniList, and what the apps read. */
+  catalogue: { editor: CatalogueEditor; importer: CatalogueImporter; reader: CatalogueReader };
   progress: ProgressStore;
   sessions: SessionManager;
   subtitles: SubtitleService;
@@ -101,7 +103,8 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   const once = new FetchOnce(new PostgresLeases(db));
   const imageStore = overrides.imageStore !== undefined ? overrides.imageStore : profile.localState ? new FolderImages(join(paths.root, "images")) : null;
   const imageCopies = new ImageCopies(db, imageStore, once, fetchImpl);
-  const catalogue = { editor: new CatalogueEditor(db, imageCopies), importer: new CatalogueImporter(db, imageCopies) };
+  const importer = new CatalogueImporter(db, imageCopies);
+  const catalogue = { editor: new CatalogueEditor(db, imageCopies), importer, reader: new CatalogueReader(db, importer, once) };
   const throttle = new Throttle(db);
   const auth = createAuth({ db, profile, secretKey: box.signingKey(), baseURL: process.env.STRATA_PUBLIC_URL || undefined, port: config.port });
   const hasAccounts = async () => (await db.select({ id: user.id }).from(user).limit(1)).length > 0;
@@ -118,14 +121,15 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     anilist: new Anilist(cache, fetchImpl, anilistRelayFromEnv()),
     kitsu: new Kitsu(cache, fetchImpl),
   };
-  const progress = new ProgressStore(db);
+  const trackingLinks = new TrackingLinks(db, anime.ids);
+  const progress = new ProgressStore(db, trackingLinks);
   const picks = new SourcePicks(db);
   const sessions = new SessionManager(
     db,
     !profile.localMedia ? null : { transcodeDir: paths.transcode, getFfmpeg: ffmpeg, keepAwake: new KeepAwake(), maxTranscodes: () => settings.get().maxTranscodes, hwAllowed: () => settings.get().hardwareAcceleration },
   );
   const subtitles = new SubtitleService(join(paths.root, "cache", "subtitles"), ffmpeg);
-  const households = new Households({ db, box, serverSettings: settings, cache, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl });
+  const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl });
 
   /** Runs `fn` for every household, one after another; a failing one doesn't stop the rest. */
   const eachHousehold = async (what: string, fn: (h: Household) => Promise<unknown>) => {
@@ -176,9 +180,27 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   register("moveAnimeToAnilist", () => eachHousehold("Moving anime to AniList", (h) => h.moveAnimeToAnilist()));
   register("cleanTorbox", () => eachHousehold("TorBox cleanup", (h) => h.cleanTorbox()));
   // Catalog answers (TMDB, Kitsu, AniList) a month unused are only taking space.
-  register("pruneCatalogCache", async () => ({ removed: await cache.prune() }));
+  register("pruneCatalogCache", async () => ({ removed: await cache.prune(), ...(await catalogue.reader.prune()) }));
   // Copies of the pictures titles show, and of any asked for before there was a copy.
   register("copyImages", () => imageCopies.copyWaiting());
+  // Progress, My List and the rest written before the catalogue had their titles: the
+  // titles and seasons are brought in with the first household's key that works, a few
+  // a run, then every row that can be is linked to the catalogue's.
+  register("linkTracking", async () => {
+    let fetched = 0;
+    for (const id of await householdIds()) {
+      const h = await households.get(id);
+      if (!h.tmdb.configured) continue;
+      for (const t of await trackingLinks.missingTmdb(10)) {
+        if (await (t.type === "movie" ? h.tmdb.movie(t.tmdbId) : h.tmdb.show(t.tmdbId)).then(() => true, () => false)) fetched++;
+      }
+      for (const s of await trackingLinks.unopenedSeasons(10)) {
+        if (await h.tmdb.season(s.tmdbId, s.season).then(() => true, () => false)) fetched++;
+      }
+      break;
+    }
+    return { fetched, linked: await trackingLinks.linkWaiting() };
+  });
   // Plays long over, old failed-attempt counts, and sign-ins and one-time links past their
   // expiry: a device's details (address, location) go with its sign-in, as /privacy says.
   register("pruneAuth", async () => {

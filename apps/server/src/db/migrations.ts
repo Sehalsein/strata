@@ -591,4 +591,36 @@ export const migrations: string[] = [
     last_run BIGINT
   );
   `,
+  // 12: what the apps read comes from the catalogue: a film's releases by type (what's out
+  // where, and when), trailers in TMDB's order, and the tracking tables pointing at the
+  // catalogue's rows (an AniList season's progress at the TMDB show's episode). The old
+  // (source, title id) keys stay: they're what the apps send.
+  `
+  CREATE TABLE title_releases (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    country TEXT NOT NULL,
+    type SMALLINT NOT NULL,
+    release_date DATE,
+    certification TEXT,
+    note TEXT
+  );
+  CREATE INDEX title_releases_title ON title_releases(title_id);
+  ALTER TABLE videos ADD COLUMN ord INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE progress ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  ALTER TABLE progress ADD COLUMN catalogue_episode_id UUID REFERENCES episodes(id) ON DELETE SET NULL;
+  CREATE INDEX progress_catalogue_title ON progress(catalogue_title_id);
+  CREATE INDEX progress_catalogue_episode ON progress(catalogue_episode_id);
+  ALTER TABLE source_picks ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  ALTER TABLE source_picks ADD COLUMN catalogue_episode_id UUID REFERENCES episodes(id) ON DELETE SET NULL;
+  CREATE INDEX source_picks_catalogue_title ON source_picks(catalogue_title_id);
+  CREATE INDEX source_picks_catalogue_episode ON source_picks(catalogue_episode_id);
+  ALTER TABLE watchlist ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  CREATE INDEX watchlist_catalogue_title ON watchlist(catalogue_title_id);
+  ALTER TABLE continue_hidden ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  CREATE INDEX continue_hidden_catalogue_title ON continue_hidden(catalogue_title_id);
+  ALTER TABLE ratings ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  CREATE INDEX ratings_catalogue_title ON ratings(catalogue_title_id);
+  ALTER TABLE reminders ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  CREATE INDEX reminders_catalogue_title ON reminders(catalogue_title_id);
+  `,
 ];

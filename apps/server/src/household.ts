@@ -10,7 +10,8 @@ import type { Anilist } from "./catalog/anime/anilist";
 import type { AnimeIds } from "./catalog/anime/ids";
 import type { Kitsu } from "./catalog/anime/kitsu";
 import { Omdb } from "./catalog/omdb";
-import { Tmdb } from "./catalog/tmdb";
+import type { Tmdb } from "./catalog/tmdb";
+import { CatalogueTmdb, type CatalogueReader } from "./catalog/store/reader";
 import type { ApiCache } from "./catalog/apiCache";
 import { ADDS_PER_HOUSEHOLD, PLAY_REPORTS_PER_USER, SEARCHES_PER_HOUSEHOLD, type Throttle } from "./throttle";
 import type { Db } from "./db";
@@ -64,6 +65,8 @@ export interface Shared {
   serverSettings: ServerSettingsStore;
   /** TMDB and OMDb answers, cached for every household (they don't depend on whose key asked). */
   cache: ApiCache;
+  /** The catalogue's tables, which a household's TMDB reads and fills (catalog/store/reader.ts). */
+  catalogue: CatalogueReader;
   /** Usage limits per household (release searches, TorBox additions). */
   throttle: Throttle;
   anime: { ids: AnimeIds; anilist: Anilist; kitsu: Kitsu };
@@ -120,7 +123,7 @@ export class Household {
     const { db } = shared;
     this.settingsStore = settingsStore;
     const settings = () => this.settings();
-    this.tmdb = new Tmdb(shared.cache, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch);
+    this.tmdb = new CatalogueTmdb(shared.catalogue, shared.cache, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch);
     this.omdb = new Omdb(shared.cache, () => settingsStore.getSecret("omdbApiKey"), shared.fetch);
     const tmdb = this.tmdb;
     this.library = new Library(db, organizationId, tmdb, new Matcher(tmdb, new AnimeMatcher(shared.anime.anilist, shared.anime.ids, tmdb, shared.anime.kitsu)), shared.anime.anilist);
