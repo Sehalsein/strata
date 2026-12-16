@@ -1,5 +1,7 @@
-import { bigint, boolean, index, integer, pgTable, primaryKey, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { bigint, boolean, date, index, integer, pgTable, primaryKey, real, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { TitleSource } from "../catalog/ref";
+import { uuidv7 } from "./uuid7";
 
 // Postgres: bundled (PGlite) on a home server, Neon or any Postgres in the cloud. Keep in
 // lockstep with migrations.ts — the SQL there is the source of truth for the shape on
@@ -11,11 +13,17 @@ import type { TitleSource } from "../catalog/ref";
 // - Strata's. A household (`organization`) owns its library, TorBox records, plays
 //   and settings; progress and lists belong to each person's account; `api_cache` and
 //   the server `settings` are shared by every household.
+// - The catalogue's: titles, seasons, episodes and what hangs off them, filled from TMDB
+//   as people ask for them, shared by every household (see the end of this file).
 
 /** Milliseconds since 1970. Kept as bigint (int4 runs out in 1970 + 25 days). */
 const ms = (name: string) => bigint(name, { mode: "number" });
 const now = () => Date.now();
 const at = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
+/** A catalogue id: a UUID v7, made by the app. */
+const id = () => uuid("id").primaryKey().$defaultFn(uuidv7);
+/** A calendar date as TMDB gives it ("2024-03-01"). */
+const day = (name: string) => date(name, { mode: "string" });
 
 // MARK: - Better Auth
 
@@ -497,3 +505,385 @@ export const playReports = pgTable(
   },
   (t) => [index("play_reports_recent").on(t.organizationId, t.createdAt)],
 );
+
+// MARK: - Catalogue
+
+// What Strata knows of films and shows, kept in the server's own database and filled from
+// TMDB as people ask for them: a title fetched once is there for every household after.
+// Nothing is kept as JSON: every list in a TMDB answer is a table of its own. Other
+// sites' ids for a title are links to it (`titleLinks`), so a show AniList lists season
+// by season is still one show here.
+
+export type TitleKind = "movie" | "show";
+/** Where a title's details come from: TMDB, or AniList for anime TMDB doesn't have. */
+export type TitleDataSource = "tmdb" | "anilist";
+
+/** A film series (TMDB's collections): "The Lord of the Rings Collection". */
+export const collections = pgTable("collections", {
+  id: id(),
+  tmdbId: integer("tmdb_id").notNull().unique(),
+  name: text("name").notNull(),
+  posterPath: text("poster_path"),
+  backdropPath: text("backdrop_path"),
+});
+
+/**
+ * A film or a show. Text is in en-US, other languages in `titleTranslations`. A title
+ * first comes in a list or a search with a few fields (`stub`), and gets the rest when
+ * someone opens it (`full`).
+ */
+export const titles = pgTable(
+  "titles",
+  {
+    id: id(),
+    kind: text("kind").$type<TitleKind>().notNull(),
+    dataSource: text("data_source").$type<TitleDataSource>().notNull(),
+    isAnime: boolean("is_anime").notNull().default(false),
+    title: text("title").notNull(),
+    originalTitle: text("original_title").notNull(),
+    originalLanguage: text("original_language"),
+    overview: text("overview"),
+    tagline: text("tagline"),
+    /** A film's release, a show's first air date. */
+    releaseDate: day("release_date"),
+    lastAirDate: day("last_air_date"),
+    /** TMDB's: Released, Returning Series, Ended… */
+    status: text("status"),
+    runtimeMin: integer("runtime_min"),
+    posterPath: text("poster_path"),
+    backdropPath: text("backdrop_path"),
+    popularity: real("popularity"),
+    voteAverage: real("vote_average"),
+    voteCount: integer("vote_count"),
+    adult: boolean("adult").notNull().default(false),
+    collectionId: uuid("collection_id").references(() => collections.id, { onDelete: "set null" }),
+    lastEpisodeId: uuid("last_episode_id").references((): AnyPgColumn => episodes.id, { onDelete: "set null" }),
+    nextEpisodeId: uuid("next_episode_id").references((): AnyPgColumn => episodes.id, { onDelete: "set null" }),
+    detailLevel: text("detail_level").$type<"stub" | "full">().notNull().default("stub"),
+    /** When the full details were last fetched; null for a stub. */
+    detailsAt: ms("details_at"),
+    /** When they're old enough to fetch again (sooner for a show still airing). */
+    refreshAfter: ms("refresh_after"),
+    updatedAt: ms("updated_at").notNull().$defaultFn(now),
+  },
+  (t) => [index("titles_due").on(t.refreshAfter)],
+);
+
+/** A show's seasons; 0 holds the specials. */
+export const seasons = pgTable(
+  "seasons",
+  {
+    id: id(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    seasonNumber: integer("season_number").notNull(),
+    name: text("name"),
+    overview: text("overview"),
+    airDate: day("air_date"),
+    episodeCount: integer("episode_count"),
+    posterPath: text("poster_path"),
+    /** When its episodes were last fetched; null if they haven't been yet. */
+    detailsAt: ms("details_at"),
+    refreshAfter: ms("refresh_after"),
+  },
+  (t) => [unique().on(t.titleId, t.seasonNumber)],
+);
+
+/**
+ * A show's episodes. A refresh updates them by `tmdbId`, so an episode TMDB moves to
+ * another season or number keeps its id, and whatever points at it.
+ */
+export const episodes = pgTable(
+  "episodes",
+  {
+    id: id(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    seasonId: uuid("season_id")
+      .notNull()
+      .references(() => seasons.id, { onDelete: "cascade" }),
+    episodeNumber: integer("episode_number").notNull(),
+    /** For shows released numbered straight through (much anime). */
+    absoluteNumber: integer("absolute_number"),
+    tmdbId: integer("tmdb_id").unique(),
+    name: text("name"),
+    overview: text("overview"),
+    airDate: day("air_date"),
+    runtimeMin: integer("runtime_min"),
+    stillPath: text("still_path"),
+    voteAverage: real("vote_average"),
+  },
+  (t) => [unique().on(t.seasonId, t.episodeNumber), index("episodes_title").on(t.titleId), index("episodes_air_date").on(t.airDate)],
+);
+
+/**
+ * Other sites' ids for a title: tmdb_movie, tmdb_show, imdb, tvdb, anilist, kitsu, mal,
+ * anidb… A site that lists one season as a title of its own (AniList, Kitsu, MAL, add-on
+ * catalogs) points at that season, its episode 1 being our episode `episodeOffset + 1`.
+ */
+export const titleLinks = pgTable(
+  "title_links",
+  {
+    provider: text("provider").notNull(),
+    externalId: text("external_id").notNull(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    seasonId: uuid("season_id").references(() => seasons.id, { onDelete: "cascade" }),
+    episodeOffset: integer("episode_offset").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.provider, t.externalId] }), index("title_links_title").on(t.titleId)],
+);
+
+/**
+ * Where one of our seasons sits in another numbering (tmdb, tvdb, absolute), when it
+ * isn't the same: Frieren's season 2 is TMDB's season 1 from episode 29. No row: the
+ * same numbers as ours.
+ */
+export const seasonNumbering = pgTable(
+  "season_numbering",
+  {
+    seasonId: uuid("season_id")
+      .notNull()
+      .references(() => seasons.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    /** Null for absolute numbering. */
+    extSeason: integer("ext_season"),
+    episodeOffset: integer("episode_offset").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.seasonId, t.provider] })],
+);
+
+/** A title's name, overview and tagline in languages other than en-US ("fr-FR"). */
+export const titleTranslations = pgTable(
+  "title_translations",
+  {
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    language: text("language").notNull(),
+    title: text("title"),
+    overview: text("overview"),
+    tagline: text("tagline"),
+  },
+  (t) => [primaryKey({ columns: [t.titleId, t.language] })],
+);
+
+/** TMDB's genres, one row each, saying whether it's listed for films, shows or both. */
+export const genres = pgTable("genres", {
+  id: id(),
+  tmdbId: integer("tmdb_id").notNull().unique(),
+  name: text("name").notNull(),
+  movie: boolean("movie").notNull().default(false),
+  show: boolean("show").notNull().default(false),
+});
+
+export const genreTranslations = pgTable(
+  "genre_translations",
+  {
+    genreId: uuid("genre_id")
+      .notNull()
+      .references(() => genres.id, { onDelete: "cascade" }),
+    language: text("language").notNull(),
+    name: text("name").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.genreId, t.language] })],
+);
+
+export const titleGenres = pgTable(
+  "title_genres",
+  {
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    genreId: uuid("genre_id")
+      .notNull()
+      .references(() => genres.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.titleId, t.genreId] }), index("title_genres_genre").on(t.genreId)],
+);
+
+/**
+ * Age ratings by country ("US", "PG-13"): for films the theatrical one. A season can have
+ * its own (each anime season AniList lists is rated): one rating per title and country,
+ * and one per season and country.
+ */
+export const certifications = pgTable(
+  "certifications",
+  {
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    seasonId: uuid("season_id").references(() => seasons.id, { onDelete: "cascade" }),
+    country: text("country").notNull(),
+    rating: text("rating").notNull(),
+  },
+  (t) => [
+    uniqueIndex("certifications_title").on(t.titleId, t.country).where(sql`season_id IS NULL`),
+    uniqueIndex("certifications_season").on(t.seasonId, t.country).where(sql`season_id IS NOT NULL`),
+  ],
+);
+
+/** Cast and crew. Known from a credit at first; the rest when someone opens them. */
+export const people = pgTable("people", {
+  id: id(),
+  tmdbId: integer("tmdb_id").notNull().unique(),
+  name: text("name").notNull(),
+  biography: text("biography"),
+  birthday: day("birthday"),
+  deathday: day("deathday"),
+  placeOfBirth: text("place_of_birth"),
+  profilePath: text("profile_path"),
+  knownForDepartment: text("known_for_department"),
+  popularity: real("popularity"),
+  /** Null: known only from a credit. */
+  detailsAt: ms("details_at"),
+  refreshAfter: ms("refresh_after"),
+});
+
+/** Who's in a title and who made it, in billing order. */
+export const credits = pgTable(
+  "credits",
+  {
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    role: text("role").$type<"cast" | "crew">().notNull(),
+    ord: integer("ord").notNull(),
+    personId: uuid("person_id")
+      .notNull()
+      .references(() => people.id, { onDelete: "cascade" }),
+    character: text("character"),
+    /** Director, Creator, Writer… */
+    job: text("job"),
+    department: text("department"),
+  },
+  (t) => [primaryKey({ columns: [t.titleId, t.role, t.ord] }), index("credits_person").on(t.personId)],
+);
+
+/** Trailers, teasers and clips. */
+export const videos = pgTable(
+  "videos",
+  {
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    /** YouTube, Vimeo… */
+    site: text("site").notNull(),
+    key: text("key").notNull(),
+    /** Trailer, Teaser, Clip… */
+    type: text("type").notNull(),
+    name: text("name"),
+    official: boolean("official"),
+    publishedAt: ms("published_at"),
+  },
+  (t) => [primaryKey({ columns: [t.titleId, t.site, t.key] })],
+);
+
+/** Logos and other posters and backdrops; `language` null: no words in it. */
+export const titleImages = pgTable(
+  "title_images",
+  {
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<"logo" | "poster" | "backdrop">().notNull(),
+    path: text("path").notNull(),
+    language: text("language"),
+    voteAverage: real("vote_average"),
+  },
+  (t) => [primaryKey({ columns: [t.titleId, t.kind, t.path] })],
+);
+
+/** TMDB's "more like this", in its order. */
+export const recommendations = pgTable(
+  "recommendations",
+  {
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    recommendedId: uuid("recommended_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.titleId, t.position] }), index("recommendations_recommended").on(t.recommendedId)],
+);
+
+/**
+ * Rails fetched from TMDB ("trending:movie", "now_playing:movie:GB"), each kept until it
+ * expires. A failed refresh keeps the old items and notes the error.
+ */
+export const lists = pgTable("lists", {
+  key: text("key").primaryKey(),
+  kind: text("kind").notNull(),
+  fetchedAt: ms("fetched_at"),
+  expiresAt: ms("expires_at"),
+  lastError: text("last_error"),
+  lastErrorAt: ms("last_error_at"),
+});
+
+export const listItems = pgTable(
+  "list_items",
+  {
+    listKey: text("list_key")
+      .notNull()
+      .references(() => lists.key, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    /** Latest Episodes: the episode that aired. */
+    episodeId: uuid("episode_id").references(() => episodes.id, { onDelete: "set null" }),
+  },
+  (t) => [primaryKey({ columns: [t.listKey, t.position] }), index("list_items_title").on(t.titleId)],
+);
+
+/** Searches asked of TMDB, the query trimmed, spaces single, lower case. */
+export const searches = pgTable(
+  "searches",
+  {
+    id: id(),
+    /** multi, movie, show, imdb, tvdb */
+    kind: text("kind").notNull(),
+    query: text("query").notNull(),
+    /** 0: any year. */
+    year: integer("year").notNull().default(0),
+    language: text("language").notNull().default("en-US"),
+    fetchedAt: ms("fetched_at").notNull().$defaultFn(now),
+  },
+  (t) => [unique().on(t.kind, t.query, t.year, t.language)],
+);
+
+/** What a search found, in TMDB's order: a title or a person in each. */
+export const searchResults = pgTable(
+  "search_results",
+  {
+    searchId: uuid("search_id")
+      .notNull()
+      .references(() => searches.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    titleId: uuid("title_id").references(() => titles.id, { onDelete: "cascade" }),
+    personId: uuid("person_id").references(() => people.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.searchId, t.position] })],
+);
+
+/**
+ * Who's fetching what, so a title or list asked for by many at once is fetched once,
+ * across every server sharing the database (leases.ts). `until` is the database's clock.
+ */
+export const fetchLeases = pgTable("fetch_leases", {
+  key: text("key").primaryKey(),
+  holder: text("holder").notNull(),
+  until: at("until").notNull(),
+});
+
+/** How far the catalogue has caught up with TMDB's changes ("changes:movie"…). */
+export const syncState = pgTable("sync_state", {
+  name: text("name").primaryKey(),
+  coveredUntil: ms("covered_until"),
+  lastRun: ms("last_run"),
+});

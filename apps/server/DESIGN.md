@@ -130,6 +130,15 @@ the data unless it is deleted explicitly. Media folders can be network shares.
 - `media_items`, `api_cache` (TMDB/OMDb answers shared by all households)
 - `progress`, `continue_hidden`, `watchlist`
 - `play_sessions`, `auth_attempts`
+- The catalogue (migration 11; the catalog code doesn't read it yet): `titles`, `seasons`,
+  `episodes`, `collections`, `title_links` (other sites' ids, an anime season AniList
+  lists on its own pointing at that season), `season_numbering`, translations, genres,
+  `certifications`, `people`, `credits`, `videos`, `title_images`, `recommendations`,
+  `lists`/`list_items` (rails), `searches`/`search_results`, `sync_state`. Ids are UUID v7
+  made by the app (`db/uuid7.ts`).
+- `fetch_leases`: who's fetching what, so a title or rail many ask for at once is fetched
+  once across every server on the database. `FetchOnce` (`src/fetchOnce.ts`) does the
+  asking, over any `LeaseStore` (`src/leases.ts`: Postgres, or memory for one process).
 
 ## Source resolution
 

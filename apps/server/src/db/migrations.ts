@@ -324,4 +324,223 @@ export const migrations: string[] = [
   );
   ALTER TABLE "user" ADD COLUMN profile_pin TEXT;
   `,
+  /* 11: the catalogue — titles, their seasons and episodes, other sites' ids for them, and
+     the lists and searches that name them — filled from TMDB as people ask for them. Ids
+     are UUID v7, made by the app (uuid7.ts). Dates of release and airing are DATE. Times
+     are milliseconds, except fetch_leases.until: that's the database's clock, the one
+     every server sharing it agrees on. */ `
+  CREATE TABLE collections (
+    id UUID PRIMARY KEY,
+    tmdb_id INTEGER NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    poster_path TEXT,
+    backdrop_path TEXT
+  );
+  CREATE TABLE titles (
+    id UUID PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('movie', 'show')),
+    data_source TEXT NOT NULL CHECK (data_source IN ('tmdb', 'anilist')),
+    is_anime BOOLEAN NOT NULL DEFAULT FALSE,
+    title TEXT NOT NULL,
+    original_title TEXT NOT NULL,
+    original_language TEXT,
+    overview TEXT,
+    tagline TEXT,
+    release_date DATE,
+    last_air_date DATE,
+    status TEXT,
+    runtime_min INTEGER,
+    poster_path TEXT,
+    backdrop_path TEXT,
+    popularity REAL,
+    vote_average REAL,
+    vote_count INTEGER,
+    adult BOOLEAN NOT NULL DEFAULT FALSE,
+    collection_id UUID REFERENCES collections(id) ON DELETE SET NULL,
+    last_episode_id UUID,
+    next_episode_id UUID,
+    detail_level TEXT NOT NULL DEFAULT 'stub' CHECK (detail_level IN ('stub', 'full')),
+    details_at BIGINT,
+    refresh_after BIGINT,
+    updated_at BIGINT NOT NULL
+  );
+  CREATE INDEX titles_due ON titles(refresh_after);
+  CREATE TABLE seasons (
+    id UUID PRIMARY KEY,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    season_number INTEGER NOT NULL,
+    name TEXT,
+    overview TEXT,
+    air_date DATE,
+    episode_count INTEGER,
+    poster_path TEXT,
+    details_at BIGINT,
+    refresh_after BIGINT,
+    UNIQUE (title_id, season_number)
+  );
+  CREATE TABLE episodes (
+    id UUID PRIMARY KEY,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+    episode_number INTEGER NOT NULL,
+    absolute_number INTEGER,
+    tmdb_id INTEGER UNIQUE,
+    name TEXT,
+    overview TEXT,
+    air_date DATE,
+    runtime_min INTEGER,
+    still_path TEXT,
+    vote_average REAL,
+    UNIQUE (season_id, episode_number)
+  );
+  CREATE INDEX episodes_title ON episodes(title_id);
+  CREATE INDEX episodes_air_date ON episodes(air_date);
+  ALTER TABLE titles
+    ADD CONSTRAINT titles_last_episode FOREIGN KEY (last_episode_id) REFERENCES episodes(id) ON DELETE SET NULL,
+    ADD CONSTRAINT titles_next_episode FOREIGN KEY (next_episode_id) REFERENCES episodes(id) ON DELETE SET NULL;
+  CREATE TABLE title_links (
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    season_id UUID REFERENCES seasons(id) ON DELETE CASCADE,
+    episode_offset INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, external_id)
+  );
+  CREATE INDEX title_links_title ON title_links(title_id);
+  CREATE TABLE season_numbering (
+    season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    ext_season INTEGER,
+    episode_offset INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (season_id, provider)
+  );
+  CREATE TABLE title_translations (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    title TEXT,
+    overview TEXT,
+    tagline TEXT,
+    PRIMARY KEY (title_id, language)
+  );
+  CREATE TABLE genres (
+    id UUID PRIMARY KEY,
+    tmdb_id INTEGER NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    movie BOOLEAN NOT NULL DEFAULT FALSE,
+    show BOOLEAN NOT NULL DEFAULT FALSE
+  );
+  CREATE TABLE genre_translations (
+    genre_id UUID NOT NULL REFERENCES genres(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (genre_id, language)
+  );
+  CREATE TABLE title_genres (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    genre_id UUID NOT NULL REFERENCES genres(id) ON DELETE CASCADE,
+    PRIMARY KEY (title_id, genre_id)
+  );
+  CREATE INDEX title_genres_genre ON title_genres(genre_id);
+  CREATE TABLE certifications (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    season_id UUID REFERENCES seasons(id) ON DELETE CASCADE,
+    country TEXT NOT NULL,
+    rating TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX certifications_title ON certifications(title_id, country) WHERE season_id IS NULL;
+  CREATE UNIQUE INDEX certifications_season ON certifications(season_id, country) WHERE season_id IS NOT NULL;
+  CREATE TABLE people (
+    id UUID PRIMARY KEY,
+    tmdb_id INTEGER NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    biography TEXT,
+    birthday DATE,
+    deathday DATE,
+    place_of_birth TEXT,
+    profile_path TEXT,
+    known_for_department TEXT,
+    popularity REAL,
+    details_at BIGINT,
+    refresh_after BIGINT
+  );
+  CREATE TABLE credits (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('cast', 'crew')),
+    ord INTEGER NOT NULL,
+    person_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    character TEXT,
+    job TEXT,
+    department TEXT,
+    PRIMARY KEY (title_id, role, ord)
+  );
+  CREATE INDEX credits_person ON credits(person_id);
+  CREATE TABLE videos (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    site TEXT NOT NULL,
+    key TEXT NOT NULL,
+    type TEXT NOT NULL,
+    name TEXT,
+    official BOOLEAN,
+    published_at BIGINT,
+    PRIMARY KEY (title_id, site, key)
+  );
+  CREATE TABLE title_images (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('logo', 'poster', 'backdrop')),
+    path TEXT NOT NULL,
+    language TEXT,
+    vote_average REAL,
+    PRIMARY KEY (title_id, kind, path)
+  );
+  CREATE TABLE recommendations (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    recommended_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    PRIMARY KEY (title_id, position)
+  );
+  CREATE INDEX recommendations_recommended ON recommendations(recommended_id);
+  CREATE TABLE lists (
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    fetched_at BIGINT,
+    expires_at BIGINT,
+    last_error TEXT,
+    last_error_at BIGINT
+  );
+  CREATE TABLE list_items (
+    list_key TEXT NOT NULL REFERENCES lists(key) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE SET NULL,
+    PRIMARY KEY (list_key, position)
+  );
+  CREATE INDEX list_items_title ON list_items(title_id);
+  CREATE TABLE searches (
+    id UUID PRIMARY KEY,
+    kind TEXT NOT NULL,
+    query TEXT NOT NULL,
+    year INTEGER NOT NULL DEFAULT 0,
+    language TEXT NOT NULL DEFAULT 'en-US',
+    fetched_at BIGINT NOT NULL,
+    UNIQUE (kind, query, year, language)
+  );
+  CREATE TABLE search_results (
+    search_id UUID NOT NULL REFERENCES searches(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    title_id UUID REFERENCES titles(id) ON DELETE CASCADE,
+    person_id UUID REFERENCES people(id) ON DELETE CASCADE,
+    PRIMARY KEY (search_id, position),
+    CHECK ((title_id IS NULL) <> (person_id IS NULL))
+  );
+  CREATE TABLE fetch_leases (
+    key TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    until TIMESTAMPTZ NOT NULL
+  );
+  CREATE TABLE sync_state (
+    name TEXT PRIMARY KEY,
+    covered_until BIGINT,
+    last_run BIGINT
+  );
+  `,
 ];
