@@ -59,7 +59,9 @@ export class ApiCache {
 
   /** The answer for `key`: cached when fresh enough, else from `fetch` (stored as returned). */
   async get<T>(key: string, options: CacheOptions, fetch: () => Promise<T>): Promise<T> {
-    const entry = await this.read(key, { freshFor: options.ttl });
+    // A "doesn't exist" answer expires sooner than a found one: the stricter bound decides
+    // when a data center's copy is checked against the database.
+    const entry = await this.read(key, { freshFor: Math.min(options.ttl, options.missingTtl ?? Infinity) });
     const age = entry ? Date.now() - entry.fetchedAt : Infinity;
     if (entry && isMissing(entry.value)) {
       if (age < (options.missingTtl ?? 0)) throw new CachedMissing(entry.value.message);
@@ -77,25 +79,26 @@ export class ApiCache {
 
   /**
    * Reads a cached answer, if any: from memory, then the data center's copy (Workers),
-   * then the database. A data-center copy older than `freshFor` is checked against the
-   * database, which another data center may have refreshed. `edge: false` skips the
-   * data-center copy, for values changed in place (a counter) that it would hold back.
+   * then the database. A data-center copy is checked against the database (its
+   * `fetched_at` only, a few bytes) unless it's younger than `freshFor`, since another data
+   * center may have refreshed it. `edge: false` skips the data-center copy, for values
+   * changed in place (a counter) that it would hold back.
    */
   async read(key: string, opts: { freshFor?: number; edge?: boolean } = {}): Promise<Entry | null> {
-    const hit = this.memo.get(key);
-    if (hit) {
-      this.memo.delete(key);
-      this.memo.set(key, hit);
-      return hit;
-    }
     const edge = opts.edge === false ? null : this.edge;
-    const near = edge ? await edge.get(key).catch(() => null) : null;
+    const fresh = (entry: Entry) => opts.freshFor !== undefined && Date.now() - entry.fetchedAt < opts.freshFor;
+    let near = this.memo.get(key) ?? null;
+    // This instance's memory is used as it is, unless it may hold a data center's old copy
+    // and the caller needs a fresh answer.
+    if (near && (!edge || opts.freshFor === undefined || fresh(near))) return this.remember(key, near);
+    if (!near && edge) {
+      const copy = await edge.get(key).catch(() => null);
+      if (copy) near = { fetchedAt: copy.fetchedAt, value: JSON.parse(copy.json) };
+    }
     if (near) {
-      const fresh = opts.freshFor === undefined || Date.now() - near.fetchedAt < opts.freshFor;
-      // Too old for this caller: the database's copy is used only if it's newer, which
-      // asking costs a few bytes rather than the whole answer.
-      const newer = fresh ? undefined : (await this.db.select({ fetchedAt: apiCache.fetchedAt }).from(apiCache).where(eq(apiCache.key, key)))[0];
-      if (!newer || newer.fetchedAt <= near.fetchedAt) return this.remember(key, { fetchedAt: near.fetchedAt, value: JSON.parse(near.json) });
+      if (fresh(near)) return this.remember(key, near);
+      const [newer] = await this.db.select({ fetchedAt: apiCache.fetchedAt }).from(apiCache).where(eq(apiCache.key, key));
+      if (!newer || newer.fetchedAt <= near.fetchedAt) return this.remember(key, near);
     }
     const [row] = await this.db.select().from(apiCache).where(eq(apiCache.key, key));
     if (!row) return null;

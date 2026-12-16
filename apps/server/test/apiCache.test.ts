@@ -86,3 +86,45 @@ test("API cache: values changed in place skip the data center's copy", async () 
   entries.set("counter", { fetchedAt: Date.now(), json: JSON.stringify({ used: 0 }) });
   expect((await new ApiCache(db, edge).read("counter", { edge: false }))?.value).toEqual({ used: 1 });
 });
+
+test("API cache: without a freshness limit, a data center's copy still defers to a newer database row", async () => {
+  const db = keep(await openDatabase("memory"));
+  const { edge, entries } = fakeEdge();
+  const now = Date.now();
+  // The anime id list: refreshed in another data center, this one still has the old copy.
+  entries.set("anime-ids:list", { fetchedAt: now - 3 * 24 * 60 * 60_000, json: JSON.stringify(["old"]) });
+  await db.insert(apiCache).values({ key: "anime-ids:list", json: JSON.stringify(["new"]), fetchedAt: now - 60_000 });
+  expect((await new ApiCache(db, edge).read("anime-ids:list"))?.value).toEqual(["new"]);
+  await settle();
+  expect(entries.get("anime-ids:list")?.json).toBe(JSON.stringify(["new"]));
+});
+
+test("API cache: an old copy already in memory is checked against the database when the caller needs a fresh one", async () => {
+  const db = keep(await openDatabase("memory"));
+  const { edge, entries } = fakeEdge();
+  const now = Date.now();
+  entries.set("anilist:show", { fetchedAt: now - 2 * 60 * 60_000, json: JSON.stringify("old") });
+  await db.insert(apiCache).values({ key: "anilist:show", json: JSON.stringify("old"), fetchedAt: now - 2 * 60 * 60_000 });
+  const cache = new ApiCache(db, edge);
+  expect((await cache.read("anilist:show"))?.value).toBe("old"); // now in memory
+
+  // Another data center refreshes it; a fresh answer is wanted, so the database's wins.
+  await db.update(apiCache).set({ json: JSON.stringify("new"), fetchedAt: now }).where(eq(apiCache.key, "anilist:show"));
+  let asked = 0;
+  expect(await cache.get("anilist:show", { ttl: 60 * 60_000 }, async () => (asked++, "from AniList"))).toBe("new");
+  expect(asked).toBe(0);
+});
+
+test("API cache: an expired \"doesn't exist\" copy gives way to a found answer in the database", async () => {
+  const db = keep(await openDatabase("memory"));
+  const { edge, entries } = fakeEdge();
+  const now = Date.now();
+  const day = 24 * 60 * 60_000;
+  // Skip segments: found answers last 7 days, "none found" 1 day. This copy is 2 days old.
+  entries.set("segments", { fetchedAt: now - 2 * day, json: JSON.stringify({ __missing: true, message: "none" }) });
+  await db.insert(apiCache).values({ key: "segments", json: JSON.stringify({ intro: [0, 90] }), fetchedAt: now - day / 2 });
+  let asked = 0;
+  const value = await new ApiCache(db, edge).get<unknown>("segments", { ttl: 7 * day, missingTtl: day, missing: () => true }, async () => (asked++, null));
+  expect(value).toEqual({ intro: [0, 90] });
+  expect(asked).toBe(0);
+});
