@@ -57,16 +57,17 @@ struct PlayerIcon: View {
     }
 }
 
-/// Player buttons kept together, as the TV app's player groups them on iPhone and iPad
-/// (Picture in Picture with AirPlay; speed, audio and subtitles): each keeps its own Liquid
-/// Glass, close enough that the glass runs together.
+/// Player buttons kept together (Picture in Picture with AirPlay; speed, audio, subtitles
+/// and picture), each its own round Liquid Glass. They sit as far apart as the player's other
+/// buttons, and the container only lets glass that's nearly touching run together, so each
+/// stays a separate circle rather than melting into its neighbour.
 public struct PlayerControlGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
     public init(@ViewBuilder content: @escaping () -> Content) { self.content = content }
 
     public var body: some View {
-        GlassEffectContainer(spacing: Metrics.space3) {
-            HStack(spacing: Metrics.space1) { content() }
+        GlassEffectContainer(spacing: Metrics.space1) {
+            HStack(spacing: Metrics.space3) { content() }
         }
     }
 }
@@ -83,8 +84,8 @@ struct GroupedIconButtonStyle: ButtonStyle {
 }
 
 extension View {
-    /// A player button's own round Liquid Glass.
-    func playerIconStyle() -> some View { buttonStyle(.strataGlass).buttonBorderShape(.circle) }
+    /// A player button's own round Liquid Glass: the clear variant, made for controls over video.
+    func playerIconStyle() -> some View { buttonStyle(.mediaGlass).buttonBorderShape(.circle) }
 }
 
 /// Audio track picker. Switching re-plans the stream at the current position.
@@ -120,7 +121,7 @@ public struct AudioMenu: View {
 /// from the file on the device).
 public struct SubtitleMenu: View {
     @Bindable var engine: PlayerEngine
-    @AppStorage(CaptionStyle.sizeScaleKey) private var sizeScale = 1.0
+    @AppStorage(SubtitleSize.storageKey) private var sizeScale = SubtitleSize.standard.rawValue
 
     private var delayText: String {
         let d = engine.subtitleDelay
@@ -152,10 +153,7 @@ public struct SubtitleMenu: View {
                 Text("Some picture subtitle tracks only show when the file plays directly on this device.", bundle: .module)
             }
             Picker(String(localized: "Subtitle Size", bundle: .module), selection: $sizeScale) {
-                Text("Small", bundle: .module).tag(0.8)
-                Text("Default", bundle: .module).tag(1.0)
-                Text("Large", bundle: .module).tag(1.25)
-                Text("Extra Large", bundle: .module).tag(1.5)
+                ForEach(SubtitleSize.allCases) { Text($0.title).tag($0.rawValue) }
             }
             .pickerStyle(.menu)
             Menu {

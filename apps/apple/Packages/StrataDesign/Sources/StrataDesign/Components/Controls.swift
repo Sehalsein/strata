@@ -11,6 +11,11 @@ public extension PrimitiveButtonStyle where Self == GlassButtonStyle {
         .glass
         #endif
     }
+
+    /// Liquid Glass's clear variant, for controls over video (the player), as Apple's own
+    /// players use it: it shows the picture through it and bends the light at its edge,
+    /// where the regular variant reads as a grey disc over a dark scene.
+    static var mediaGlass: GlassButtonStyle { .glass(.clear) }
 }
 
 public extension Font {

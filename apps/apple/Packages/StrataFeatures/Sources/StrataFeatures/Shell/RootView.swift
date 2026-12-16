@@ -220,7 +220,7 @@ struct MainShell: View {
                 }
                 .tabPlacement(.sidebarOnly)
                 Tab(value: AppTab.profile) {
-                    SettingsView(embedded: true)
+                    SettingsView(embedded: true).tint(Theme.ink)
                 } label: {
                     Label(services.store.active?.name ?? "Profile", systemImage: "person.crop.circle")
                 }
@@ -255,12 +255,14 @@ struct MainShell: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if !services.isOnline {
-                OfflineBanner(showDownloads: offlineDownloadsShortcut)
+                OfflineBanner(showDownloads: offlineDownloadsShortcut).tint(Theme.ink)
             }
         }
-        // Not on tvOS: there the tint also colors focused labels, which sit on white.
-        .tint(Theme.ink)
-        .sheet(isPresented: $showSettings) { SettingsView() }
+        // The tab bar's and the sidebar's: the pages set ink for themselves (StackHost). The
+        // sidebar fills the selected row with the tint under a white label, so in dark mode
+        // ink (near white) would leave that label unreadable; the phone's tab bar keeps ink.
+        .tint(showsSidebar ? Theme.sidebarTint : Theme.ink)
+        .sheet(isPresented: $showSettings) { SettingsView().tint(Theme.ink) }
         #endif
         .environment(\.selectedTab, tab)
         // A link (strata://movie/…, a notification) opens in the tab on screen, or Home
@@ -340,6 +342,10 @@ struct StackHost<Root: View>: View {
         NavigationStack(path: Binding(get: { paths[tab] }, set: { paths[tab] = $0 })) {
             root().routeDestinations()
         }
+        #if os(iOS)
+        // Not on tvOS: there the tint also colors focused labels, which sit on white.
+        .tint(Theme.ink)
+        #endif
         // A second tap while the page is pushing doesn't push it twice.
         .environment(\.pushRoute, PushRouteAction { route in if path.last != route { path.append(route) } })
         .onChange(of: services.coordinator.pendingRoute) { openPending() }
@@ -365,6 +371,8 @@ extension EnvironmentValues {
     @Entry var pushRoute = PushRouteAction { _ in }
     /// The iPad sidebar is showing (it has My List, Downloads and the profile).
     @Entry var showsSidebar = false
+    /// A button drawn in a toolbar: plain, as the bar is glass already (iPad title pages' Download).
+    @Entry var inToolbar = false
     /// The main tab on screen, for `StackHost`.
     @Entry var selectedTab: AppTab = .home
 }

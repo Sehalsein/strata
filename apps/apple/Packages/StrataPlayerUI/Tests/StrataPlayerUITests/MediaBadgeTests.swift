@@ -80,6 +80,21 @@ final class MediaBadgeTests: XCTestCase {
         XCTAssertEqual(texts(MediaBadge.badges(for: web)), ["1080p", "Dolby Digital Plus", "5.1", "WEB", "H.264"])
     }
 
+    /// A title page's: the rating, then the picture and sound of the copy Play picks; no
+    /// release or codec, and nothing of the stream (subtitles, audio description).
+    func testTitlePageBadges() throws {
+        let remux = try session(name: "Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR10.TrueHD.Atmos.7.1.mkv",
+                                resolution: 2160, hdr: "dv", codec: "truehd", channels: 8,
+                                subtitleTitles: ["English", "English SDH"]).candidate
+        XCTAssertEqual(texts(MediaBadge.titleBadges(certification: "PG-13", file: remux)), ["PG-13", "4K", "Dolby Vision", "Dolby Atmos"])
+        let web = try session(name: "The.Simpsons.S01E05.1080p.WEB-DL.DD+5.1.H.264.mkv", resolution: 1080,
+                              release: "web", videoCodec: "h264", codec: "eac3", channels: 6).candidate
+        XCTAssertEqual(texts(MediaBadge.titleBadges(certification: nil, file: web)), ["1080p", "Dolby Digital Plus", "5.1"])
+        // Nothing plays yet: the rating alone, or nothing.
+        XCTAssertEqual(texts(MediaBadge.titleBadges(certification: "TV-MA", file: nil)), ["TV-MA"])
+        XCTAssertTrue(MediaBadge.titleBadges(certification: nil, file: nil).isEmpty)
+    }
+
     func testOnlyTheRatingBeforeTheStreamLoads() {
         XCTAssertEqual(texts(MediaBadge.badges(certification: "TV-14", session: nil)), ["TV-14"])
         XCTAssertTrue(MediaBadge.badges(certification: "  ", session: nil).isEmpty)

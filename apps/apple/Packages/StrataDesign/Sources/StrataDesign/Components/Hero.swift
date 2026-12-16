@@ -17,6 +17,9 @@ public struct HeroBillboard<Actions: View>: View {
     let badges: [String]
     /// IMDb / Rotten Tomatoes, after the metadata line.
     let ratings: [ExternalRating]
+    /// Badges drawn by the caller after the ratings (a title page's rating, 4K, Dolby
+    /// Vision, Atmos…), in the hero's text colour.
+    let specs: AnyView?
     let overview: String?
     /// A page of a horizontal pager: the art slides at a slower pace than the page.
     let paged: Bool
@@ -39,7 +42,7 @@ public struct HeroBillboard<Actions: View>: View {
     @ScaledMetric(relativeTo: .largeTitle) private var featuredTitleSize: CGFloat = 52
     #endif
 
-    public init(id: String, backdropURL: URL?, fallbackURL: URL? = nil, title: String, logoURL: URL? = nil, meta: [String] = [], badges: [String] = [], ratings: [ExternalRating] = [], overview: String? = nil, paged: Bool = false, featured: Bool = false, credits: [HeroCredit] = [], @ViewBuilder actions: @escaping () -> Actions) {
+    public init(id: String, backdropURL: URL?, fallbackURL: URL? = nil, title: String, logoURL: URL? = nil, meta: [String] = [], badges: [String] = [], ratings: [ExternalRating] = [], specs: AnyView? = nil, overview: String? = nil, paged: Bool = false, featured: Bool = false, credits: [HeroCredit] = [], @ViewBuilder actions: @escaping () -> Actions) {
         self.id = id
         self.backdropURL = backdropURL.map(HeroArt.backdrop)
         self.paged = paged
@@ -51,6 +54,7 @@ public struct HeroBillboard<Actions: View>: View {
         self.meta = meta
         self.badges = badges
         self.ratings = ratings
+        self.specs = specs
         self.overview = overview
         self.actions = actions
     }
@@ -251,7 +255,7 @@ public struct HeroBillboard<Actions: View>: View {
                     .lineLimit(2)
                     .minimumScaleFactor(0.6)
             }
-            if !meta.isEmpty || !badges.isEmpty || !ratings.isEmpty {
+            if !meta.isEmpty || hasBadges {
                 // One line when it fits; on a phone the badges wrap under the metadata.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Metrics.space2) {
@@ -273,11 +277,14 @@ public struct HeroBillboard<Actions: View>: View {
         }
     }
 
+    private var hasBadges: Bool { !ratings.isEmpty || !badges.isEmpty || specs != nil }
+
     @ViewBuilder private var badgeRow: some View {
-        if !ratings.isEmpty || !badges.isEmpty {
+        if hasBadges {
             HStack(spacing: Metrics.space2) {
                 ForEach(ratings, id: \.self) { RatingBadge($0) }
                 ForEach(badges, id: \.self) { SpecBadge($0) }
+                specs?.foregroundStyle(heroText.opacity(0.85))
             }
         }
     }
@@ -302,13 +309,11 @@ public struct HeroBillboard<Actions: View>: View {
         }
     }
 
+    /// A title page's synopsis, with "MORE" when it runs past its lines.
     @ViewBuilder private var overviewText: some View {
         if let overview, !overview.isEmpty {
-            Text(overview)
-                .font(.stCallout)
-                .foregroundStyle(heroText.opacity(0.8))
-                .multilineTextAlignment(centered ? .center : .leading)
-                .lineLimit(overviewLines)
+            ExpandableText(overview, title: title, lineLimit: overviewLines, font: .stCallout,
+                           color: heroText.opacity(0.8), alignment: centered ? .center : .leading)
         }
     }
 
@@ -345,11 +350,18 @@ public struct HeroBillboard<Actions: View>: View {
                     .lineLimit(1)
             }
             if let overview, !overview.isEmpty {
-                Text(overview)
-                    .font(.stCallout)
-                    .foregroundStyle(heroText.opacity(0.85))
-                    .lineLimit(3)
-                    .frame(maxWidth: featuredOverviewWidth, alignment: .leading)
+                Group {
+                    // Home's carousel moves on by itself: no MORE there. A title page's can be read in full.
+                    if paged {
+                        Text(overview)
+                            .font(.stCallout)
+                            .foregroundStyle(heroText.opacity(0.85))
+                            .lineLimit(3)
+                    } else {
+                        ExpandableText(overview, title: title, lineLimit: 3, font: .stCallout, color: heroText.opacity(0.85))
+                    }
+                }
+                .frame(maxWidth: featuredOverviewWidth, alignment: .leading)
             }
             badgeRow
             // A clear break between what it is and what you can do with it.

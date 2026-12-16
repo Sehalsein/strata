@@ -25,10 +25,7 @@ public struct MediaBadge: Hashable, Identifiable, Sendable {
     /// The player's Info card, in the TV app's order: the rating, the picture, the sound, then
     /// captions and audio description.
     static func badges(certification: String?, session: PlayResponse?) -> [MediaBadge] {
-        var badges: [MediaBadge] = []
-        if let rating = certification?.trimmingCharacters(in: .whitespaces), !rating.isEmpty {
-            badges.append(MediaBadge(text: rating, style: .outline, spoken: String(localized: "Rated \(rating)", bundle: .module)))
-        }
+        var badges = rated(certification)
         guard let session else { return badges }
         let file = session.candidate
         badges += picture(file, stripped: session.remux?.stripDolbyVision == true)
@@ -47,6 +44,24 @@ public struct MediaBadge: Hashable, Identifiable, Sendable {
             badges.append(MediaBadge(text: "AD", style: .outline, spoken: String(localized: "Audio description", bundle: .module)))
         }
         return badges
+    }
+
+    /// A title page's, under its facts as in the TV app: the rating, then the picture and
+    /// sound of the copy Play would pick (`file`; none when nothing plays yet).
+    public static func titleBadges(certification: String?, file: Candidate?) -> [MediaBadge] {
+        var badges = rated(certification)
+        guard let file else { return badges }
+        badges += picture(file, stripped: false)
+        if let audio = file.audio?.first {
+            badges += sound(codec: audio.codec, channels: audio.channels, names: [file.name])
+        }
+        return badges
+    }
+
+    /// The age rating ("PG-13", "TV-MA") in an outline.
+    private static func rated(_ certification: String?) -> [MediaBadge] {
+        guard let rating = certification?.trimmingCharacters(in: .whitespaces), !rating.isEmpty else { return [] }
+        return [MediaBadge(text: rating, style: .outline, spoken: String(localized: "Rated \(rating)", bundle: .module))]
     }
 
     /// A copy in Choose Source: its picture and sound, then the release ("Remux", "WEB") and

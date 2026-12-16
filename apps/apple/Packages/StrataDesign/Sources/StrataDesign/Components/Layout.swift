@@ -24,9 +24,7 @@ public struct Rail<Content: View>: View {
             AnyView(NavigationLink(value: link) {
                 HStack(spacing: 4) {
                     Text(title).railHeaderStyle()
-                    Image(systemName: "chevron.right")
-                        .font(.stCallout.weight(.bold))
-                        .foregroundStyle(Theme.ink3)
+                    Image(systemName: "chevron.right").railChevronStyle()
                 }
                 .contentShape(Rectangle())
             }
@@ -80,9 +78,7 @@ extension Rail {
             Button(action: seeAll) {
                 HStack(spacing: 4) {
                     Text(title).railHeaderStyle()
-                    Image(systemName: "chevron.right")
-                        .font(.stCallout.weight(.bold))
-                        .foregroundStyle(Theme.ink3)
+                    Image(systemName: "chevron.right").railChevronStyle()
                 }
                 .contentShape(Rectangle())
             }

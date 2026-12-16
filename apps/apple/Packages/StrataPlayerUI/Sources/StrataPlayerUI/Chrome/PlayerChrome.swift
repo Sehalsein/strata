@@ -25,11 +25,18 @@ public struct PlayerChrome: View {
     let onEpisodes: (() -> Void)?
     /// Plays the next episode, when there is one to play now.
     let onNext: (() -> Void)?
+    /// iPhone and iPad: the Info panel, while it's open, in place of the play buttons and the
+    /// bar below (the top bar stays).
+    let info: PlayerInfoPanel?
+    /// iPhone and iPad: a link to what's playing, for Share beside AirPlay, as the TV app's.
+    let shareURL: URL?
+    let shareTitle: String
 
     /// `onInteraction` fires on any touch inside the controls, so the caller can keep
     /// them visible while someone is using them (e.g. a track menu is open).
     public init(engine: PlayerEngine, onClose: @escaping () -> Void, onDetails: @escaping () -> Void, onPiP: (() -> Void)? = nil, onSources: (() -> Void)? = nil, onInteraction: @escaping () -> Void = {}, onScrubbing: @escaping (Bool) -> Void = { _ in }, onMenu: @escaping (Bool) -> Void = { _ in },
-                focusTracks: Bool = false, focusInfo: Bool = false, onEpisodes: (() -> Void)? = nil, onNext: (() -> Void)? = nil) {
+                focusTracks: Bool = false, focusInfo: Bool = false, onEpisodes: (() -> Void)? = nil, onNext: (() -> Void)? = nil,
+                info: PlayerInfoPanel? = nil, shareURL: URL? = nil, shareTitle: String = "") {
         self.engine = engine
         self.onClose = onClose
         self.onDetails = onDetails
@@ -42,6 +49,9 @@ public struct PlayerChrome: View {
         self.focusInfo = focusInfo
         self.onEpisodes = onEpisodes
         self.onNext = onNext
+        self.info = info
+        self.shareURL = shareURL
+        self.shareTitle = shareTitle
     }
 
     private var isPlaying: Bool { engine.status == .playing }
@@ -185,20 +195,36 @@ public struct PlayerChrome: View {
             ], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea()
             .allowsHitTesting(false)
+            if info != nil {
+                // Info's text reads over any picture, as in Apple's player.
+                Color.black.opacity(0.45)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
 
             ZStack {
                 VStack(spacing: 0) {
                     topBar
                     Spacer(minLength: 0)
-                    bottomBar
+                    if let info {
+                        info
+                            .padding(.bottom, Metrics.space2)
+                            .transition(.opacity)
+                    } else {
+                        bottomBar.transition(.opacity)
+                    }
                 }
                 .padding(.horizontal, Metrics.gutter)
                 .padding(.vertical, Metrics.space4)
                 // In the middle of the screen, where the picture's middle is, whatever the
                 // bars above and below hold (a chapter line, a long title, the scrubber).
-                centerControls
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
+                if info == nil {
+                    centerControls
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                }
             }
             .simultaneousGesture(TapGesture().onEnded { onInteraction() })
         }
@@ -213,7 +239,14 @@ public struct PlayerChrome: View {
                 AirPlayRoutePicker()
                     .frame(width: 30, height: 30)
                     .padding(7)
-                    .glassEffect(.regular.interactive(), in: .circle)
+                    .glassEffect(.clear.interactive(), in: .circle)
+                if let shareURL {
+                    ShareLink(item: shareURL, subject: Text(shareTitle), message: Text(shareTitle)) {
+                        PlayerIcon(systemImage: "square.and.arrow.up", size: .regular)
+                    }
+                    .playerIconStyle()
+                    .accessibilityLabel(Text("Share", bundle: .module))
+                }
             }
             Spacer(minLength: Metrics.space2)
             #if os(iOS)
@@ -232,7 +265,7 @@ public struct PlayerChrome: View {
                         .controlSize(.large)
                         .tint(.white)
                         .frame(width: 90, height: 90)
-                        .glassEffect(.regular, in: .circle)
+                        .glassEffect(.clear, in: .circle)
                         .accessibilityLabel(Text("Loading", bundle: .module))
                 } else {
                     PlayerIconButton(isPlaying ? String(localized: "Pause", bundle: .module) : String(localized: "Play", bundle: .module), systemImage: isPlaying ? "pause.fill" : "play.fill", size: .large) { engine.togglePlay() }
@@ -309,7 +342,7 @@ public struct PlayerChrome: View {
                 .padding(.horizontal, Metrics.space1)
                 .frame(minHeight: 30)
         }
-        .buttonStyle(.strataGlass)
+        .buttonStyle(.mediaGlass)
     }
     #endif
 }

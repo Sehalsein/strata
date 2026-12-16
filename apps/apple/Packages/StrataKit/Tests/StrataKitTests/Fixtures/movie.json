@@ -44,5 +44,21 @@
     "completed": true
   },
   "inWatchlist": true,
-  "myRating": null
+  "myRating": null,
+  "crew": [
+    {
+      "id": 7,
+      "name": "Director Name",
+      "character": "Director",
+      "profileUrl": null
+    }
+  ],
+  "originalLanguage": "en",
+  "spokenLanguages": [
+    "en",
+    "fr"
+  ],
+  "regions": [
+    "US"
+  ]
 }

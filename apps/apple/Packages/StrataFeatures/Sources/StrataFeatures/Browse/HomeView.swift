@@ -65,6 +65,9 @@ struct HomeView: View {
         .navigationTitle(Text("Home", bundle: .module))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        // With the sidebar (iPad), the sidebar says where you are: no small "Home" over the
+        // hero's art. Pages pushed from here still go back to "Home".
+        .toolbar(removing: showsSidebar ? .title : nil)
         #endif
         .toolbar {
             // With the iPad sidebar, My List and the profile are there.
@@ -201,10 +204,18 @@ struct ShelfRail: View {
         #endif
     }
 
+    /// A server that sends `seeAll` has cut the rail to the household's length already.
+    private var shown: [TitleCard] {
+        shelf.kind == .continue || shelf.seeAll != nil ? shelf.items : Array(shelf.items.prefix(Metrics.railLimit))
+    }
+
+    /// What's trending, ranked: the first ten carry their place, like the TV app's Top 10.
+    private var ranked: Bool { shelf.kind == .titles && Self.rankedShelves.contains(shelf.id) }
+    private static let rankedShelves: Set<String> = ["trending", "trendingMovies", "trendingShows", "trendingAnime"]
+
     private var rail: some View {
         Rail(shelf.title, link: seeAll) {
-            // A server that sends `seeAll` has cut the rail to the household's length already.
-            ForEach(shelf.kind == .continue || shelf.seeAll != nil ? shelf.items : Array(shelf.items.prefix(Metrics.railLimit))) { card in
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, card in
                 if shelf.kind == .continue {
                     // The title's own art and logo, not the episode's still: the line says which episode.
                     ContinueCard(id: card.id,
@@ -232,7 +243,11 @@ struct ShelfRail: View {
                     .contextMenu { actions(for: card) }
                 } else {
                     NavigationLink(value: card.route) {
-                        PosterCardLabel(card: card)
+                        if ranked && index < 10 {
+                            RankedPosterLabel(card: card, rank: index + 1)
+                        } else {
+                            PosterCardLabel(card: card)
+                        }
                     }
                     .cardButtonStyle()
                 }
@@ -320,6 +335,30 @@ struct PosterCardLabel: View {
         .accessibilityLabel(card.title)
         .accessibilityValue([card.role, card.yearText, card.badge, card.providerKinds.first.map { String(localized: "on \($0.label)", bundle: .module) }]
             .compactMap { $0 }.joined(separator: ", "))
+    }
+}
+
+/// A poster in a ranked rail: its place in big numerals on the art's top left, as the TV
+/// app's Top 10.
+struct RankedPosterLabel: View {
+    let card: TitleCard
+    let rank: Int
+
+    private var size: CGFloat { Metrics.posterWidth * 0.34 }
+
+    var body: some View {
+        PosterCardLabel(card: card)
+            .overlay(alignment: .topLeading) {
+                Text(rank, format: .number)
+                    .font(.system(size: size, weight: .heavy))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.onArtwork)
+                    .shadow(color: .black.opacity(0.55), radius: size * 0.15, y: size * 0.04)
+                    .padding(.leading, size * 0.2)
+                    .padding(.top, size * 0.06)
+                    .accessibilityHidden(true)
+            }
+            .accessibilityLabel(Text("Number \(rank), \(card.title)", bundle: .module))
     }
 }
 
@@ -461,7 +500,7 @@ struct HeroCarousel: View {
                 // Play is the button to start on; until it's known, "+" holds focus for it.
                 if focus == nil {
                     chosen = .play
-                    place(hasPlay(cards[min(index, cards.count - 1)]) ? .play : .add)
+                    place(available(.play, on: cards[min(index, cards.count - 1)]))
                 }
             }
             #endif
@@ -514,7 +553,7 @@ struct HeroCarousel: View {
         let want = focus == nil ? nil : (chosen ?? focus)
         withAnimation(.easeInOut(duration: 0.4)) { index = (index + by + cards.count) % cards.count }
         // The new title's buttons replace the old ones: focus the same kind.
-        DispatchQueue.main.async { if let want { place(want == .play && !hasPlay(cards[index]) ? .add : want) } }
+        DispatchQueue.main.async { if let want { place(available(want, on: cards[index])) } }
     }
 
     private func place(_ button: HeroButton) {
@@ -531,7 +570,7 @@ struct HeroCarousel: View {
                 if new == placed { placed = nil } else { chosen = new }
             }
             .onChange(of: plays) {
-                if chosen == .play, focus == .add, hasPlay(cards[min(index, cards.count - 1)]) { place(.play) }
+                if chosen == .play, focus == .add, hasPrimary(cards[min(index, cards.count - 1)]) { place(.play) }
             }
     }
     #elseif os(iOS)
@@ -578,6 +617,33 @@ struct HeroCarousel: View {
 
     private func hasPlay(_ card: TitleCard) -> Bool { playChoice(card) != nil }
 
+    /// Whether we know what Play does for the title: the library said, or the server answered.
+    private func isResolved(_ card: TitleCard) -> Bool { plays[card.id] != nil || hasPlay(card) }
+
+    /// The hero's wide button where there's nothing to play: "Go to Movie ›".
+    private func goToLabel(_ card: TitleCard) -> some View {
+        Label(card.type == .movie ? "Go to Movie" : "Go to Show", systemImage: "chevron.right")
+            .labelStyle(TrailingIconLabelStyle())
+            .font(.stHeadline)
+            .padding(.horizontal, Metrics.space2)
+            .frame(minWidth: primaryWidth, minHeight: 30)
+    }
+
+    #if os(tvOS)
+    /// The wide button is there: Play, or Go to Movie for a title with nothing to play.
+    private func hasPrimary(_ card: TitleCard) -> Bool { hasPlay(card) || isResolved(card) }
+
+    /// Where focus goes on a title for the kind of button you were on: the same, when the
+    /// title has it.
+    private func available(_ button: HeroButton, on card: TitleCard) -> HeroButton {
+        switch button {
+        case .play: hasPrimary(card) ? .play : .add
+        case .info: hasPlay(card) ? .info : (hasPrimary(card) ? .play : .add)
+        case .add, .next: button
+        }
+    }
+    #endif
+
     /// Asks the server what Play does for the title on screen, unless the library already said.
     private func resolvePlay(_ card: TitleCard) async {
         guard plays[card.id] == nil, TitleActions.libraryPlay(card).choice == nil else { return }
@@ -621,18 +687,23 @@ struct HeroCarousel: View {
                 .focused($focus, equals: .play)
                 #endif
             } else {
-                #if !os(tvOS)
-                // Nothing to play here: the wide button opens the title instead.
-                Button { pushRoute(card.route) } label: {
-                    Label(card.type == .movie ? "Go to Movie" : "Go to Show", systemImage: "chevron.right")
-                        .labelStyle(TrailingIconLabelStyle())
-                        .font(.stHeadline)
-                        .padding(.horizontal, Metrics.space2)
-                        .frame(minWidth: primaryWidth, minHeight: 30)
+                #if os(tvOS)
+                // Nothing to play (not out yet): once the server has said so, a wide button
+                // to its page in Play's place, so focus lands on words rather than bare
+                // icons. Until then, nothing, so it doesn't swap under focus for Play.
+                if isResolved(card) {
+                    NavigationLink(value: card.route) { goToLabel(card) }
+                        .buttonStyle(.strataGlass)
+                        .controlSize(heroControlSize)
+                        .tint(Theme.ink)
+                        .focused($focus, equals: .play)
                 }
-                .buttonStyle(.strataGlass)
-                .controlSize(heroControlSize)
-                .tint(Theme.ink)
+                #else
+                // Nothing to play here: the wide button opens the title instead.
+                Button { pushRoute(card.route) } label: { goToLabel(card) }
+                    .buttonStyle(.strataGlass)
+                    .controlSize(heroControlSize)
+                    .tint(Theme.ink)
                 #endif
             }
             let on = isListed(card)
@@ -652,18 +723,21 @@ struct HeroCarousel: View {
             .focused($focus, equals: .add)
             #endif
             #if os(tvOS)
-            // No art to click on the TV: its page is a button away.
-            NavigationLink(value: card.route) {
-                Image(systemName: "info")
-                    .font(.stHeadline)
-                    .frame(width: 30, height: 30)
+            // No art to click on the TV: its page is a button away (the wide button, when
+            // there's nothing to play).
+            if hasPlay(card) {
+                NavigationLink(value: card.route) {
+                    Image(systemName: "info")
+                        .font(.stHeadline)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.strataGlass)
+                .buttonBorderShape(.circle)
+                .controlSize(heroControlSize)
+                .tint(Theme.ink)
+                .accessibilityLabel(Text("More Info", bundle: .module))
+                .focused($focus, equals: .info)
             }
-            .buttonStyle(.strataGlass)
-            .buttonBorderShape(.circle)
-            .controlSize(heroControlSize)
-            .tint(Theme.ink)
-            .accessibilityLabel(Text("More Info", bundle: .module))
-            .focused($focus, equals: .info)
             // The next featured title; focus stays here, so it can be pressed again.
             if cards.count > 1 {
                 Button { step(1) } label: {

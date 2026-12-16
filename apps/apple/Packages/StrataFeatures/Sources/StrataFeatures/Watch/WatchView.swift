@@ -158,7 +158,10 @@ struct WatchView: View {
                              },
                              focusTracks: focusTracks, focusInfo: focusInfo,
                              onEpisodes: isEpisode ? { showEpisodes = true } : nil,
-                             onNext: engine.nextEpisode?.available == true ? { playNext() } : nil)
+                             onNext: engine.nextEpisode?.available == true ? { playNext() } : nil,
+                             info: touchInfoPanel,
+                             shareURL: URL(string: "strata://title/\((engine.target ?? request.target).title)"),
+                             shareTitle: request.meta.title)
                     .transition(.opacity)
             }
 
@@ -171,7 +174,10 @@ struct WatchView: View {
                                 focus: $promptFocused, onPlay: playNext)
             }
             #else
-            PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible, onPlay: playNext)
+            // Away while Info is up, where its buttons are.
+            if !showDetails {
+                PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible, onPlay: playNext)
+            }
             #endif
         }
         .animation(.easeOut(duration: 0.35), value: isStarting)
@@ -200,11 +206,6 @@ struct WatchView: View {
                 Task { await engine.load(target: target, meta: meta, candidateId: candidate.id, startMs: at) }
             }
         }
-        #if !os(tvOS)
-        .sheet(isPresented: $showDetails) {
-            StreamDetailsPanel(session: engine.session).presentationDetents([.medium])
-        }
-        #endif
         .pickerSheet(isPresented: $showEpisodes) {
             EpisodesPanel(engine: engine, client: services.client, onPick: { play(episode: $0) }, onClose: { showEpisodes = false })
         }
@@ -407,7 +408,8 @@ struct WatchView: View {
         Task { await engine.playNext(meta: meta) }
     }
 
-    /// Info: on the TV the card in place of the controls, elsewhere the stream details sheet.
+    /// Info: on the TV its card in place of the controls; on iPhone and iPad in the place of
+    /// the play buttons and the bar below, under the controls' top bar.
     private func openInfo() {
         hideTask?.cancel()
         withAnimation(.easeOut(duration: 0.25)) { showDetails = true }
@@ -421,13 +423,24 @@ struct WatchView: View {
         #endif
     }
 
-    #if os(tvOS)
-    @ViewBuilder private var infoPanel: some View {
+    private func makeInfoPanel() -> PlayerInfoPanel {
         PlayerInfoPanel(engine: engine, client: services.client,
                         onFromBeginning: playFromBeginning,
                         onGoToTitle: goToTitle,
-                        onSources: request.downloadID == nil ? { closeInfo(); showSources = true } : nil)
+                        onSources: request.downloadID == nil ? { closeInfo(); showSources = true } : nil,
+                        onDone: closeInfo,
+                        onOpenPerson: { id in open(.person(id)) },
+                        onPlayEpisode: { episode in closeInfo(); play(episode: episode) },
+                        onOpenTitle: { card in open(card.route) })
     }
+
+    #if os(tvOS)
+    @ViewBuilder private var infoPanel: some View { makeInfoPanel() }
+    private var touchInfoPanel: PlayerInfoPanel? { nil }
+    #else
+    @ViewBuilder private var infoPanel: some View { EmptyView() }
+    private var touchInfoPanel: PlayerInfoPanel? { showDetails ? makeInfoPanel() : nil }
+    #endif
 
     /// Back to the controls, which then hide as usual.
     private func closeInfo() {
@@ -450,12 +463,14 @@ struct WatchView: View {
 
     /// The movie's or the show's page, in place of the player.
     private func goToTitle() {
-        services.coordinator.pendingRoute = .title((engine.target ?? request.target).title)
+        open(.title((engine.target ?? request.target).title))
+    }
+
+    /// Leaves the player for a page (the title's, a person's from Cast).
+    private func open(_ route: Route) {
+        services.coordinator.pendingRoute = route
         close()
     }
-    #else
-    @ViewBuilder private var infoPanel: some View { EmptyView() }
-    #endif
 
     private func close() {
         hideTask?.cancel()
@@ -590,6 +605,10 @@ struct WatchView: View {
     private func setChrome(_ visible: Bool, timedOut: Bool = false) {
         if !visible { focusTracks = false; focusInfo = false }
         guard visible != chromeVisible else { return }
+        #if !os(tvOS)
+        // Info went with the controls (a tap on the picture): they come back without it.
+        if visible { showDetails = false }
+        #endif
         withAnimation(.easeOut(duration: timedOut ? 0.4 : visible ? 0.2 : 0.18)) { chromeVisible = visible }
     }
 

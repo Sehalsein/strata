@@ -59,6 +59,9 @@ struct ShowDetailView: View {
         .onChange(of: detail.value?.ref) { _, id in if id != nil { heroFocus = hasPlay ? .play : .list } }
         // For a title the server looks up, Play arrives after the page: move to it then.
         .onChange(of: hasPlay) { _, hasPlay in if hasPlay, heroFocus != .play { heroFocus = .play } }
+        // Whenever focus is placed afresh (Play's button redrawn as the sources come in),
+        // Play, not the synopsis above it, which the focus engine would pick being higher.
+        .defaultFocus($heroFocus, hasPlay ? .play : .list)
         #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -78,8 +81,10 @@ struct ShowDetailView: View {
                           fallbackURL: show.posterUrl,
                           title: show.title,
                           logoURL: show.logoUrl,
-                          meta: [show.genres.first, show.yearRangeText, show.certification, seasonCount(show), show.ratings.tmdbStar(show.ratingText)].compactMap { $0 },
+                          // The age rating is a badge, with the picture and sound of Up Next's copy.
+                          meta: [show.genres.first, show.yearRangeText, seasonCount(show), show.ratings.tmdbStar(show.ratingText)].compactMap { $0 },
                           ratings: show.ratings.badges,
+                          specs: titleBadges(certification: show.certification, file: playOptions?.sources.first),
                           overview: show.overview, featured: Metrics.isTV,
                           credits: [HeroCredit(String(localized: "Starring", bundle: .module), show.cast.prefix(3).map(\.name))].filter { !$0.names.isEmpty }) {
                 HeroActions {
@@ -105,13 +110,19 @@ struct ShowDetailView: View {
                     #endif
                     RateButton(ref: show.ref, rating: show.myRating)
                     if let remind = show.remind { RemindButton(ref: show.ref, reminder: remind) }
-                    // Only when the server has sources to show.
-                    if let sources = playOptions?.sources, !sources.isEmpty {
-                        GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: true, size: Metrics.heroControlSize) { showUpNextSources = true }
-                    }
-                    if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
                     #if os(iOS)
-                    ShareTitleButton(ref: show.ref, title: show.title)
+                    if Metrics.isPad {
+                        // iPad keeps the hero to Play and a few buttons, as the TV app does:
+                        // Share is in the toolbar, Sources and the trailer under "…".
+                        TitleMoreMenu(onSources: hasSources ? { showUpNextSources = true } : nil, trailer: show.trailer?.youtubeURL)
+                    } else {
+                        sourcesButton
+                        if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
+                        ShareTitleButton(ref: show.ref, title: show.title)
+                    }
+                    #else
+                    sourcesButton
+                    if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
                     #endif
                 }
             }
@@ -122,7 +133,7 @@ struct ShowDetailView: View {
 
             seasonSection(show)
 
-            CastRail(cast: show.cast)
+            CastRail(people: castAndCrew(cast: show.cast, crew: show.crew), withCrew: show.crew?.isEmpty == false)
 
             VideosRail(videos: show.videos ?? [])
 
@@ -136,18 +147,31 @@ struct ShowDetailView: View {
                 }
             }
 
-            InfoGrid(rows: [
-                (String(localized: "Original Title", bundle: .module), show.anime?.originalTitle ?? ""),
-                (String(localized: "Studio", bundle: .module), show.anime?.studios.joined(separator: ", ") ?? ""),
-                (String(localized: "Status", bundle: .module), show.status ?? ""),
-                (String(localized: "Genres", bundle: .module), show.genres.joined(separator: ", ")),
-                (String(localized: "First Aired", bundle: .module), Formatting.date(show.firstAirDate)?.formatted(date: .abbreviated, time: .omitted) ?? ""),
-                (String(localized: "Rating", bundle: .module), show.ratingText.map { "\($0) / 10" } ?? ""),
-                (String(localized: "AniList score", bundle: .module), show.anime?.scoreText ?? ""),
-                (String(localized: "Next Episode", bundle: .module), show.anime?.nextEpisodeText ?? ""),
+            InfoSections(sections: [
+                InfoSection(title: String(localized: "Information", bundle: .module), rows: [
+                    (String(localized: "Original Title", bundle: .module), show.anime?.originalTitle ?? ""),
+                    (String(localized: "Studio", bundle: .module), show.anime?.studios.joined(separator: ", ") ?? ""),
+                    (String(localized: "Created by", bundle: .module), (show.crew ?? []).filter { $0.character?.contains("Creator") == true }.map(\.name).joined(separator: ", ")),
+                    (String(localized: "Status", bundle: .module), show.status ?? ""),
+                    (String(localized: "Genres", bundle: .module), show.genres.joined(separator: ", ")),
+                    (String(localized: "First Aired", bundle: .module), Formatting.date(show.firstAirDate)?.formatted(date: .abbreviated, time: .omitted) ?? ""),
+                    (String(localized: "Rated", bundle: .module), show.certification ?? ""),
+                    (String(localized: "Regions of Origin", bundle: .module), InfoSection.regions(show.regions)),
+                    (String(localized: "Rating", bundle: .module), show.ratingText.map { "\($0) / 10" } ?? ""),
+                    (String(localized: "AniList score", bundle: .module), show.anime?.scoreText ?? ""),
+                    (String(localized: "Next Episode", bundle: .module), show.anime?.nextEpisodeText ?? ""),
+                ]),
+                .languages(original: show.originalLanguage, spoken: show.spokenLanguages, file: playOptions?.sources.first),
             ])
         }
         .padding(.bottom, Metrics.space12)
+        #if os(iOS)
+        .toolbar {
+            if Metrics.isPad {
+                ToolbarItem(placement: .primaryAction) { ShareTitleToolbarButton(ref: show.ref, title: show.title) }
+            }
+        }
+        #endif
         .pickerSheet(item: $sourcesFor) { episode in
             SourcePickerSheet(target: episode.target(show: show.ref), title: "\(show.title) · \(episode.code)") { candidate in
                 play(show, season: episode.season, episode: episode.episode, name: episode.name, still: episode.stillUrl, candidateId: candidate.id)
@@ -178,6 +202,15 @@ struct ShowDetailView: View {
         .task(id: show.upNext.map { "\($0.season)x\($0.episode)|\($0.isAvailable)|\($0.isResume)" }) {
             playOptions = nil
             playOptions = await services.titles.play(show)
+        }
+    }
+
+    /// The server has sources for Up Next to choose from.
+    private var hasSources: Bool { !(playOptions?.sources.isEmpty ?? true) }
+
+    @ViewBuilder private var sourcesButton: some View {
+        if hasSources {
+            GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: true, size: Metrics.heroControlSize) { showUpNextSources = true }
         }
     }
 

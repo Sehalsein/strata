@@ -31,13 +31,52 @@ public struct ArtworkImage<Overlay: View>: View {
             }
             .overlay { overlay }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             #if os(tvOS)
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             // In a card's borderless button, the system's focus effect lands on the art.
             .hoverEffect(.highlight)
+            #else
+            .overlay { GlassRim(cornerRadius: cornerRadius) }
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             #endif
     }
 }
+
+#if !os(tvOS)
+/// Liquid Glass's edge on a card, drawn once rather than sampled live: a specular rim,
+/// brightest at the top left with a softer catch of light at the bottom right, over a
+/// faint sheen from the top. Live glass re-samples the art under it on every frame, which
+/// made a rail of cards stutter while scrolling (see the Continue Watching card's history).
+/// On the TV the system's focus effect is the glass.
+struct GlassRim: View {
+    let cornerRadius: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            // Light falling on the glass from above.
+            LinearGradient(colors: [.white.opacity(0.12), .white.opacity(0)], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.3))
+            shape.strokeBorder(
+                LinearGradient(stops: [
+                    .init(color: .white.opacity(0.55), location: 0),
+                    .init(color: .white.opacity(0.14), location: 0.3),
+                    .init(color: .white.opacity(0.04), location: 0.6),
+                    .init(color: .white.opacity(0.3), location: 1),
+                ], startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 1
+            )
+            // On a light page the white rim alone fades into it: a hairline gives the card its edge.
+            if colorScheme == .light {
+                shape.strokeBorder(.black.opacity(0.08), lineWidth: 0.5)
+            }
+        }
+        .clipShape(shape)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+#endif
 
 
 extension ArtworkImage where Overlay == EmptyView {

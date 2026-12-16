@@ -60,12 +60,24 @@ struct DownloadButton: View {
     @State private var starting = false
     @State private var notice: String?
     @Environment(\.captionedActions) private var captioned
+    @Environment(\.inToolbar) private var inToolbar
 
     private var item: DownloadItem? { DownloadStore.shared.item(signInID: services.store.activeID, target: target) }
 
     var body: some View {
         Group {
-            if let item {
+            if inToolbar {
+                // Plain: the toolbar's glass is around it already.
+                if let item {
+                    Menu { DownloadActions(item: item) } label: { DownloadStateLabel(item: item) }
+                        .accessibilityLabel(DownloadStateLabel.title(item))
+                } else {
+                    Button { choosing = true } label: {
+                        Label(starting ? String(localized: "Starting…", bundle: .module) : String(localized: "Download", bundle: .module), systemImage: "arrow.down.circle")
+                    }
+                    .disabled(starting)
+                }
+            } else if let item {
                 if captioned {
                     Menu {
                         DownloadActions(item: item)
@@ -161,12 +173,16 @@ struct DownloadActions: View {
 }
 
 /// Downloaded and downloading titles for the profile in use: tap to play, swipe to delete.
+/// The profile's downloads, as the TV app lists them: films one to a row, a show's
+/// episodes together under the show (how many, how much space, how many still coming),
+/// opening to its episodes.
 struct DownloadsView: View {
     @Environment(AppServices.self) private var services
 
     private var items: [DownloadItem] { DownloadStore.shared.items(for: services.store.activeID) }
 
     var body: some View {
+        let groups = DownloadGroup.groups(items)
         Group {
             if items.isEmpty {
                 MessageView(systemImage: "arrow.down.circle", title: String(localized: "No downloads", bundle: .module),
@@ -174,18 +190,28 @@ struct DownloadsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(items) { item in
-                        Button {
-                            if item.isDone { services.play(item) }
-                        } label: {
-                            DownloadRow(item: item)
+                    ForEach(groups) { group in
+                        switch group {
+                        case .single(let item):
+                            itemRow(item)
+                        case .show(let ref, let episodes):
+                            NavigationLink {
+                                DownloadedEpisodesView(show: ref, title: episodes[0].title)
+                            } label: {
+                                DownloadShowRow(episodes: episodes)
+                            }
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    episodes.forEach(DownloadStore.shared.remove)
+                                } label: {
+                                    Label(String(localized: "Delete All Episodes", bundle: .module), systemImage: "trash")
+                                }
+                            }
+                            .listRowBackground(Theme.surface1)
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu { DownloadActions(item: item) }
-                        .listRowBackground(Theme.surface1)
                     }
                     .onDelete { offsets in
-                        for i in offsets { DownloadStore.shared.remove(items[i]) }
+                        for i in offsets { groups[i].items.forEach(DownloadStore.shared.remove) }
                     }
                 }
                 .scrollContentBackground(.hidden)
@@ -193,19 +219,152 @@ struct DownloadsView: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(Text("Downloads", bundle: .module))
+        #if os(iOS)
+        .toolbar {
+            if !items.isEmpty { ToolbarItem(placement: .primaryAction) { EditButton() } }
+        }
+        #endif
+    }
+
+    private func itemRow(_ item: DownloadItem) -> some View {
+        Button {
+            if item.isDone { services.play(item) }
+        } label: {
+            DownloadRow(item: item)
+        }
+        .buttonStyle(.plain)
+        .contextMenu { DownloadActions(item: item) }
+        .listRowBackground(Theme.surface1)
+    }
+}
+
+/// One row of Downloads: a film, or every downloaded episode of a show.
+enum DownloadGroup: Identifiable {
+    case single(DownloadItem)
+    case show(TitleRef, [DownloadItem])
+
+    var id: String {
+        switch self {
+        case .single(let item): item.id
+        case .show(let ref, _): "show-\(ref)"
+        }
+    }
+
+    var items: [DownloadItem] {
+        switch self {
+        case .single(let item): [item]
+        case .show(_, let episodes): episodes
+        }
+    }
+
+    /// In the order the newest of each came, a show's episodes by season and number.
+    static func groups(_ items: [DownloadItem]) -> [DownloadGroup] {
+        var order: [TitleRef] = []
+        var episodes: [TitleRef: [DownloadItem]] = [:]
+        var groups: [DownloadGroup] = []
+        for item in items {
+            guard item.target.mediaType == .episode else { groups.append(.single(item)); continue }
+            let ref = item.target.title
+            if episodes[ref] == nil {
+                order.append(ref)
+                groups.append(.show(ref, []))
+            }
+            episodes[ref, default: []].append(item)
+        }
+        return groups.map { group in
+            guard case .show(let ref, _) = group else { return group }
+            let sorted = (episodes[ref] ?? []).sorted { ($0.target.season ?? 0, $0.target.episode ?? 0) < ($1.target.season ?? 0, $1.target.episode ?? 0) }
+            return .show(ref, sorted)
+        }
+    }
+}
+
+/// A show in Downloads: its art, how many episodes and how much space, and how many are
+/// still downloading.
+struct DownloadShowRow: View {
+    let episodes: [DownloadItem]
+
+    private var downloading: Int { episodes.filter { if case .downloading = $0.state { true } else { false } }.count }
+    private var bytes: Int64 { episodes.reduce(0) { $0 + ($1.isDone ? $1.bytesExpected : $1.bytesWritten) } }
+
+    var body: some View {
+        HStack(spacing: Metrics.space3) {
+            ArtworkImage(url: episodes.first?.artworkURL, aspectRatio: 16 / 9, seed: episodes.first?.id ?? "",
+                         title: episodes.first?.title, cornerRadius: Metrics.radiusSM)
+                .frame(width: 120)
+            VStack(alignment: .leading, spacing: Metrics.space1) {
+                Text(episodes.first?.title ?? "").font(.stHeadline).foregroundStyle(Theme.ink).lineLimit(2)
+                Text([String(localized: "\(episodes.count) Episodes", bundle: .module), Formatting.size(bytes: Int(bytes))]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(.stFootnote).foregroundStyle(Theme.ink2).lineLimit(1)
+                if downloading > 0 {
+                    Text("Downloading \(downloading)", bundle: .module)
+                        .font(.stFootnote).foregroundStyle(Theme.accentText).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, Metrics.space1)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A show's downloaded episodes, by season and number.
+struct DownloadedEpisodesView: View {
+    let show: TitleRef
+    let title: String
+    @Environment(AppServices.self) private var services
+    @Environment(\.dismiss) private var dismiss
+
+    private var items: [DownloadItem] {
+        DownloadGroup.groups(DownloadStore.shared.items(for: services.store.activeID).filter { $0.target.title == show && $0.target.mediaType == .episode })
+            .first?.items ?? []
+    }
+
+    var body: some View {
+        List {
+            ForEach(items) { item in
+                Button {
+                    if item.isDone { services.play(item) }
+                } label: {
+                    DownloadRow(item: item, episodeOnly: true)
+                }
+                .buttonStyle(.plain)
+                .contextMenu { DownloadActions(item: item) }
+                .listRowBackground(Theme.surface1)
+            }
+            .onDelete { offsets in
+                let current = items
+                for i in offsets { DownloadStore.shared.remove(current[i]) }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg.ignoresSafeArea())
+        .navigationTitle(title)
+        #if os(iOS)
+        .toolbar { ToolbarItem(placement: .primaryAction) { EditButton() } }
+        #endif
+        // The last one deleted: back to Downloads.
+        .onChange(of: items.isEmpty) { _, empty in if empty { dismiss() } }
     }
 }
 
 struct DownloadRow: View {
     let item: DownloadItem
+    /// Under its show: the episode's code and name lead, without the show's title.
+    var episodeOnly = false
 
     var body: some View {
         HStack(spacing: Metrics.space3) {
             ArtworkImage(url: item.artworkURL, aspectRatio: 16 / 9, seed: item.id, title: item.title, cornerRadius: Metrics.radiusSM)
                 .frame(width: 120)
             VStack(alignment: .leading, spacing: Metrics.space1) {
-                Text(item.title).font(.stHeadline).foregroundStyle(Theme.ink).lineLimit(2)
-                if let subtitle = item.subtitle { Text(subtitle).font(.stFootnote).foregroundStyle(Theme.ink2).lineLimit(1) }
+                if episodeOnly, let subtitle = item.subtitle {
+                    Text(subtitle).font(.stHeadline).foregroundStyle(Theme.ink).lineLimit(2)
+                } else {
+                    Text(item.title).font(.stHeadline).foregroundStyle(Theme.ink).lineLimit(2)
+                    if let subtitle = item.subtitle { Text(subtitle).font(.stFootnote).foregroundStyle(Theme.ink2).lineLimit(1) }
+                }
                 Group {
                     switch item.state {
                     case .done:

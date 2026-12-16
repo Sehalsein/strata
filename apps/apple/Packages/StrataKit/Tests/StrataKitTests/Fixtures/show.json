@@ -36,5 +36,13 @@
     "positionMs": 120000
   },
   "inWatchlist": false,
-  "myRating": null
+  "myRating": null,
+  "crew": [],
+  "originalLanguage": "en",
+  "spokenLanguages": [
+    "en"
+  ],
+  "regions": [
+    "US"
+  ]
 }

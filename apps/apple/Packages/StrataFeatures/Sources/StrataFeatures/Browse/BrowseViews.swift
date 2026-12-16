@@ -578,6 +578,18 @@ struct MyListView: View {
                     }
                 }
                 .padding(.vertical, Metrics.space4)
+                // A short list leaves the page mostly empty: how to fill it, as the TV app says.
+                if cards.count < 8 {
+                    Label {
+                        Text("Add movies and shows with \(Image(systemName: "plus")) on their page.", bundle: .module)
+                    } icon: {
+                        Image(systemName: "bookmark")
+                    }
+                    .font(.stFootnote)
+                    .foregroundStyle(Theme.ink3)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, Metrics.space6)
+                }
             }
         }
         .background(Theme.bg.ignoresSafeArea())
