@@ -5,15 +5,21 @@ import {
   collections,
   credits,
   episodes,
+  episodeTranslations,
   genres,
+  genreTranslations,
   images,
   listItems,
   lists,
   people,
+  personCredits,
+  personTranslations,
   recommendations,
   searchResults,
   searches,
   seasons,
+  seasonTranslations,
+  syncState,
   titleGenres,
   titleLinks,
   titleLocks,
@@ -28,7 +34,7 @@ import {
 import { uuidv7 } from "../../db/uuid7";
 import { storedSize, type ImageCopies } from "../../images/copies";
 import type { Anilist, AnilistDate } from "../anime/anilist";
-import type { Tmdb, TmdbCredits, TmdbListItem } from "../tmdb";
+import type { Tmdb, TmdbCredits, TmdbListItem, TmdbPersonCredit } from "../tmdb";
 import { bestFit, SLOT_RULES, SLOTS } from "./artwork";
 import { CatalogueError } from "./errors";
 
@@ -108,6 +114,26 @@ interface TmdbCatalogueSeason {
   poster_path?: string | null;
   episodes: (TmdbCatalogueEpisode & { id: number })[];
   images?: { posters?: TmdbImage[] };
+}
+
+interface TmdbCataloguePerson {
+  id: number;
+  name: string;
+  biography?: string;
+  birthday?: string | null;
+  deathday?: string | null;
+  place_of_birth?: string | null;
+  profile_path?: string | null;
+  known_for_department?: string;
+  popularity?: number;
+  combined_credits?: { cast: TmdbPersonCredit[]; crew: TmdbPersonCredit[] };
+  translations?: { translations: { iso_639_1: string; iso_3166_1: string; data: { biography?: string } }[] };
+}
+
+/** What a look-up by another site's id finds. */
+export interface TmdbFound {
+  movie_results: TmdbListItem[];
+  tv_results: TmdbListItem[];
 }
 
 /** Another server made the title between this one's look and its write: the import runs again. */
@@ -217,6 +243,166 @@ export class CatalogueImporter {
     );
     await this.copyArtwork(id);
     return id;
+  }
+
+  // MARK: - People
+
+  /** Imports or refreshes a person: their details, biography in every language TMDB has, and credits (titles as stubs if new). Their id. */
+  async fromTmdbPerson(tmdb: Tmdb, personTmdbId: number): Promise<string> {
+    const p = await tmdb.cataloguePerson<TmdbCataloguePerson>(personTmdbId);
+    return this.db.transaction(async (tx) => {
+      const now = Date.now();
+      const details = {
+        name: p.name,
+        biography: p.biography || null,
+        birthday: p.birthday || null,
+        deathday: p.deathday || null,
+        placeOfBirth: p.place_of_birth || null,
+        profilePath: p.profile_path ?? null,
+        knownForDepartment: p.known_for_department || null,
+        popularity: p.popularity ?? null,
+        detailsAt: now,
+        refreshAfter: now + 30 * DAY,
+      };
+      const [row] = await tx
+        .insert(people)
+        .values({ tmdbId: p.id, ...details })
+        .onConflictDoUpdate({ target: people.tmdbId, set: details })
+        .returning({ id: people.id });
+      const personId = row!.id;
+      const bios = uniqueBy(
+        (p.translations?.translations ?? []).map((t) => ({ personId, language: `${t.iso_639_1}-${t.iso_3166_1}`, biography: t.data.biography || null })).filter((t) => t.language !== "en-US" && t.biography),
+        (t) => t.language,
+      );
+      // When a language's credits were last fetched stays.
+      if (bios.length) await tx.insert(personTranslations).values(bios).onConflictDoUpdate({ target: [personTranslations.personId, personTranslations.language], set: { biography: sql`excluded.biography` } });
+      await this.setPersonCredits(tx, personId, p.combined_credits, "en-US");
+      return personId;
+    });
+  }
+
+  /** A person's page in another language: their biography in it, and their credits' names in it (kept as stubs' translations). */
+  async personInLanguage(tmdb: Tmdb, personId: string, personTmdbId: number, language: string) {
+    const p = await tmdb.inLanguage<{ biography?: string; combined_credits?: { cast: TmdbPersonCredit[]; crew: TmdbPersonCredit[] } }>(`/person/${personTmdbId}`, { append_to_response: "combined_credits" });
+    await this.db.transaction(async (tx) => {
+      const entries = this.personEntries(p.combined_credits);
+      if (entries.all.length) await this.stubs(tx, entries.all, language);
+      await tx
+        .insert(personTranslations)
+        .values({ personId, language, biography: p.biography || null, fetchedAt: Date.now() })
+        .onConflictDoUpdate({ target: [personTranslations.personId, personTranslations.language], set: { biography: sql`coalesce(excluded.biography, ${personTranslations.biography})`, fetchedAt: Date.now() } });
+    });
+  }
+
+  private personEntries(found: { cast: TmdbPersonCredit[]; crew: TmdbPersonCredit[] } | undefined) {
+    const titled = (c: TmdbPersonCredit) => (c.media_type === "movie" || c.media_type === "tv") && Number.isInteger(c.id) && c.id > 0;
+    const cast = (found?.cast ?? []).filter(titled);
+    const crew = (found?.crew ?? []).filter((c) => titled(c) && CREW_JOBS.has(c.job ?? ""));
+    const entry = (c: TmdbPersonCredit) => ({ kind: (c.media_type === "tv" ? "show" : "movie") as TitleKind, item: c });
+    return { cast, crew, all: [...cast, ...crew].map(entry) };
+  }
+
+  private async setPersonCredits(tx: Tx, personId: string, found: { cast: TmdbPersonCredit[]; crew: TmdbPersonCredit[] } | undefined, language: string) {
+    await tx.delete(personCredits).where(eq(personCredits.personId, personId));
+    const { cast, crew, all } = this.personEntries(found);
+    if (!all.length) return;
+    const ids = await this.stubs(tx, all, language);
+    const values = [
+      ...cast.map((c, ord) => ({ personId, role: "cast" as const, ord, titleId: ids[ord]!, character: c.character || null, job: null })),
+      ...crew.map((c, ord) => ({ personId, role: "crew" as const, ord, titleId: ids[cast.length + ord]!, character: null, job: c.job || null })),
+    ];
+    for (let i = 0; i < values.length; i += 1_000) await tx.insert(personCredits).values(values.slice(i, i + 1_000));
+  }
+
+  // MARK: - Other languages
+
+  /** A show's season names in another language, from its own answer in it (the episodes' come when a season is opened). */
+  async showInLanguage(tmdb: Tmdb, titleId: string, showTmdbId: number, language: string) {
+    const d = await tmdb.inLanguage<{ seasons?: { season_number: number; name?: string; overview?: string }[] }>(`/tv/${showTmdbId}`);
+    const listed = new Map((d.seasons ?? []).map((s) => [s.season_number, s]));
+    const own = await this.db.select({ id: seasons.id, seasonNumber: seasons.seasonNumber }).from(seasons).where(eq(seasons.titleId, titleId));
+    const now = Date.now();
+    const rows = own.map((s) => ({ seasonId: s.id, language, name: listed.get(s.seasonNumber)?.name || null, overview: listed.get(s.seasonNumber)?.overview || null, fetchedAt: now }));
+    if (rows.length)
+      await this.db
+        .insert(seasonTranslations)
+        .values(rows)
+        .onConflictDoUpdate({ target: [seasonTranslations.seasonId, seasonTranslations.language], set: { name: sql`excluded.name`, overview: sql`excluded.overview`, fetchedAt: now } });
+  }
+
+  /** A season, and its episodes' names and overviews, in another language. */
+  async seasonInLanguage(tmdb: Tmdb, seasonId: string, showTmdbId: number, seasonNumber: number, language: string) {
+    const d = await tmdb.inLanguage<{ name?: string; overview?: string; episodes?: { id: number; episode_number: number; name?: string; overview?: string }[] }>(`/tv/${showTmdbId}/season/${seasonNumber}`);
+    await this.db.transaction(async (tx) => {
+      const now = Date.now();
+      await tx
+        .insert(seasonTranslations)
+        .values({ seasonId, language, name: d.name || null, overview: d.overview || null, fetchedAt: now, episodesAt: now })
+        .onConflictDoUpdate({ target: [seasonTranslations.seasonId, seasonTranslations.language], set: { name: sql`excluded.name`, overview: sql`excluded.overview`, fetchedAt: now, episodesAt: now } });
+      const own = await tx.select({ id: episodes.id, tmdbId: episodes.tmdbId, episodeNumber: episodes.episodeNumber }).from(episodes).where(eq(episodes.seasonId, seasonId));
+      const byTmdb = new Map(own.filter((e) => e.tmdbId !== null).map((e) => [e.tmdbId!, e.id]));
+      const byNumber = new Map(own.map((e) => [e.episodeNumber, e.id]));
+      const rows = uniqueBy(
+        (d.episodes ?? []).flatMap((e) => {
+          const episodeId = byTmdb.get(e.id) ?? byNumber.get(e.episode_number);
+          return episodeId ? [{ episodeId, language, name: e.name || null, overview: e.overview || null }] : [];
+        }),
+        (r) => r.episodeId,
+      );
+      if (rows.length)
+        await tx
+          .insert(episodeTranslations)
+          .values(rows)
+          .onConflictDoUpdate({ target: [episodeTranslations.episodeId, episodeTranslations.language], set: { name: sql`excluded.name`, overview: sql`excluded.overview` } });
+    });
+  }
+
+  /** TMDB's genres for films or shows: which they are, in English, and their names in `language`. */
+  async genresIn(tmdb: Tmdb, type: "movie" | "tv", language: string) {
+    const [english, local] = await Promise.all([tmdb.catalogueGenres(type), language === "en-US" ? null : tmdb.inLanguage<{ genres: { id: number; name: string }[] }>(`/genre/${type}/list`)]);
+    const onList = type === "movie" ? { tmdbMovieList: true } : { tmdbShowList: true };
+    await this.db.transaction(async (tx) => {
+      const listed = uniqueBy(english.genres.map((g) => ({ ...g, slug: slugOf(g.name) })).filter((g) => g.slug), (g) => g.slug);
+      const ids = listed.map((g) => g.id);
+      const byTmdb = new Map(ids.length ? (await tx.select({ id: genres.id, tmdbId: genres.tmdbId }).from(genres).where(inArray(genres.tmdbId, ids))).map((g) => [g.tmdbId!, g.id]) : []);
+      // One TMDB renamed keeps its row (and its titles).
+      if (byTmdb.size) await tx.update(genres).set(onList).where(inArray(genres.id, [...byTmdb.values()]));
+      const fresh = listed.filter((g) => !byTmdb.has(g.id));
+      if (fresh.length) {
+        const made = await tx
+          .insert(genres)
+          .values(fresh.map((g) => ({ slug: g.slug, tmdbId: g.id, name: g.name, movie: type === "movie", show: type === "tv", ...onList })))
+          .onConflictDoUpdate({ target: genres.slug, set: { tmdbId: sql`coalesce(${genres.tmdbId}, excluded.tmdb_id)`, ...(type === "movie" ? { tmdbMovieList: true } : { tmdbShowList: true }) } })
+          .returning({ id: genres.id, tmdbId: genres.tmdbId });
+        for (const g of made) if (g.tmdbId !== null) byTmdb.set(g.tmdbId, g.id);
+      }
+      const names = (local?.genres ?? []).flatMap((g) => (byTmdb.has(g.id) && g.name ? [{ genreId: byTmdb.get(g.id)!, language, name: g.name }] : []));
+      if (names.length) await tx.insert(genreTranslations).values(uniqueBy(names, (n) => n.genreId)).onConflictDoUpdate({ target: [genreTranslations.genreId, genreTranslations.language], set: { name: sql`excluded.name` } });
+      const now = Date.now();
+      await tx
+        .insert(syncState)
+        .values({ name: genreListName(type, language), lastRun: now })
+        .onConflictDoUpdate({ target: syncState.name, set: { lastRun: now } });
+    });
+  }
+
+  // MARK: - Look-ups
+
+  /**
+   * Keeps what a look-up by an IMDb or TVDB id found: its title (a stub if it's new), linked
+   * to that id, so the next look-up is the catalogue's.
+   */
+  async keepFound(provider: "imdb" | "tvdb", externalId: string, found: TmdbFound, language: string) {
+    const entries = [...found.movie_results.map((item) => ({ kind: "movie" as TitleKind, item })), ...found.tv_results.map((item) => ({ kind: "show" as TitleKind, item }))].filter(
+      (e) => Number.isInteger(e.item.id) && e.item.id > 0,
+    );
+    if (!entries.length) return;
+    await this.retryOnce(() =>
+      this.db.transaction(async (tx) => {
+        const [titleId] = await this.stubs(tx, entries.slice(0, 1), language);
+        if (titleId) await tx.insert(titleLinks).values({ provider, externalId, titleId }).onConflictDoNothing();
+      }),
+    );
   }
 
   /** Has the copies made of what a title shows in each place (in English; other languages are copied when asked for). */
@@ -744,6 +930,9 @@ const TMDB_GENRES: Record<number, string> = {
   10767: "Talk",
   10768: "War & Politics",
 };
+
+/** Where the catalogue notes when it last fetched TMDB's genre list for films or shows in a language. */
+export const genreListName = (type: "movie" | "tv", language: string) => `genres:${type}:${language}`;
 
 /** "Action & Adventure" → "action-adventure". */
 export const slugOf = (name: string) =>

@@ -256,6 +256,15 @@ export class Tmdb {
   protected fresh<T>(path: string, params: Record<string, string>): Promise<T> {
     return this.uncached<T>(path, { ...params, language: this.getLanguage() });
   }
+  /** TMDB's answer now in the household's language, kept nowhere: what the catalogue keeps of another language. */
+  inLanguage<T>(path: string, params: Record<string, string> = {}): Promise<T> {
+    return this.fresh<T>(path, params);
+  }
+  /** A person, their credits and their biography in every language TMDB has, for the catalogue tables. */
+  cataloguePerson<T>(id: number): Promise<T> {
+    assertTmdbId(id);
+    return this.uncached<T>(`/person/${id}`, { append_to_response: "combined_credits,translations" });
+  }
   /** TMDB's genres in English, kept nowhere (the catalogue names its genres in English). */
   catalogueGenres(type: "movie" | "tv") {
     return this.uncached<{ genres: { id: number; name: string }[] }>(`/genre/${type}/list`, {});

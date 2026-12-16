@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
-import { episodes, images, progress, titleLinks, titles, titleTranslations, user, watchlist } from "../src/db/schema";
+import { episodes, episodeTranslations, images, people, personCredits, progress, seasonTranslations, titleLinks, titles, titleTranslations, user, watchlist } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
 import { imageUrl, fullSize, logoUrl } from "../src/catalog/tmdb";
 import { CatalogueImporter } from "../src/catalog/store/importer";
@@ -40,8 +40,8 @@ const tmdbFetch = (async (input: string | URL | Request) => {
       episode_run_time: [48],
       genres: [{ id: 18, name: "Drama" }],
       seasons: [
-        { season_number: 1, name: "Season 1", episode_count: 2, air_date: "2025-03-01" },
-        { season_number: 2, name: "Season 2", episode_count: 1, air_date: "2099-01-01" },
+        { season_number: 1, name: french ? "Saison 1" : "Season 1", episode_count: 2, air_date: "2025-03-01" },
+        { season_number: 2, name: french ? "Saison 2" : "Season 2", overview: french ? "Le retour." : undefined, episode_count: 1, air_date: "2099-01-01" },
       ],
       last_episode_to_air: { id: 7001, season_number: 1, episode_number: 2, name: "The Lighthouse", air_date: "2025-03-08" },
       next_episode_to_air: { id: 7101, season_number: 2, episode_number: 1, name: "Return", air_date: "2099-01-01" },
@@ -58,14 +58,44 @@ const tmdbFetch = (async (input: string | URL | Request) => {
   if (path === "/tv/500/season/1") {
     return json({
       season_number: 1,
-      name: "Season 1",
+      name: french ? "Saison 1" : "Season 1",
       episodes: [
-        { id: 7000, season_number: 1, episode_number: 1, name: "Fog", air_date: "2025-03-01" },
-        { id: 7001, season_number: 1, episode_number: 2, name: "The Lighthouse", air_date: "2025-03-08" },
+        { id: 7000, season_number: 1, episode_number: 1, name: french ? "Brouillard" : "Fog", air_date: "2025-03-01" },
+        { id: 7001, season_number: 1, episode_number: 2, name: french ? "Le Phare" : "The Lighthouse", air_date: "2025-03-08" },
       ],
     });
   }
   if (path === "/genre/tv/list") return json({ genres: [{ id: 18, name: french ? "Drame" : "Drama" }] });
+  if (path === "/genre/movie/list") return json({ genres: [{ id: 28, name: french ? "Action" : "Action" }, { id: 18, name: french ? "Drame" : "Drama" }, { id: 35, name: french ? "Comédie" : "Comedy" }] });
+  if (path === "/person/77") {
+    const credits = {
+      cast: [
+        { id: 600, media_type: "movie", title: french ? "La Longue Bobine" : "The Long Reel", character: "Mara", vote_count: 900, genre_ids: [18] },
+        { id: 602, media_type: "movie", title: french ? "Verger Tranquille" : "Quiet Orchard", character: "Ines", vote_count: 300, poster_path: "/qo.jpg", genre_ids: [18] },
+        { id: 900, media_type: "tv", name: "Late Talk", character: "Self", vote_count: 50 },
+      ],
+      crew: [
+        { id: 604, media_type: "movie", title: "First Light", job: "Director", vote_count: 20 },
+        { id: 605, media_type: "movie", title: "Catering", job: "Caterer", vote_count: 20 },
+      ],
+    };
+    if (french) return json({ id: 77, name: "Ada Vale", biography: "", combined_credits: credits });
+    return json({
+      id: 77,
+      name: "Ada Vale",
+      biography: "An actor from the coast.",
+      birthday: "1980-04-02",
+      place_of_birth: "Brest, France",
+      profile_path: "/ada.jpg",
+      known_for_department: "Acting",
+      combined_credits: credits,
+      translations: { translations: [{ iso_639_1: "fr", iso_3166_1: "FR", data: { biography: "Une actrice de la côte." } }] },
+    });
+  }
+  if (path === "/find/tt7000700") {
+    return json({ movie_results: [{ id: 603, media_type: "movie", title: "Glass Ferry", release_date: "2024-09-01", poster_path: "/gf.jpg", genre_ids: [18] }], tv_results: [] });
+  }
+  if (path.startsWith("/find/")) return json({ movie_results: [], tv_results: [] });
   if (path === "/movie/600") {
     return json({
       id: 600,
@@ -176,7 +206,91 @@ describe("the apps read the catalogue", () => {
     expect(show.name).toBe("Port de Nuit");
     expect(show.overview).toBe("Le dernier gardien de phare.");
     expect(show.genres).toEqual([{ id: 18, name: "Drame" }]);
-    expect(asked("/tv/500")).toBe(2); // the refresh above, not this
+    // The seasons' names in French: the show's own answer in French, asked once.
+    expect(show.seasons.map((s) => [s.name, s.overview])).toEqual([
+      ["Saison 1", undefined],
+      ["Saison 2", "Le retour."],
+    ]);
+    expect(asked("/tv/500")).toBe(3); // the refresh above, and the French names
+    await french.show(500);
+    expect(asked("/tv/500")).toBe(3);
+    expect(await db.select().from(seasonTranslations)).toHaveLength(2);
+    // English is as it was.
+    expect((await tmdb.show(500)).seasons[0]!.name).toBe("Season 1");
+  });
+
+  test("a season in another language: its episodes' names kept in it, asked once", async () => {
+    const before = asked("/tv/500/season/1");
+    const season = await french.season(500, 1);
+    expect(season.name).toBe("Saison 1");
+    expect(season.episodes.map((e) => e.name)).toEqual(["Brouillard", "Le Phare"]);
+    expect(asked("/tv/500/season/1")).toBe(before + 1);
+    await french.season(500, 1);
+    expect(asked("/tv/500/season/1")).toBe(before + 1);
+    expect(await db.select({ name: episodeTranslations.name }).from(episodeTranslations)).toHaveLength(2);
+    // The episode last aired, on the show, is named in French now too.
+    expect((await french.show(500)).last_episode_to_air).toMatchObject({ name: "Le Phare" });
+    expect((await tmdb.season(500, 1)).episodes.map((e) => e.name)).toEqual(["Fog", "The Lighthouse"]);
+  });
+
+  test("genre lists come from the catalogue, named in the household's language", async () => {
+    expect((await tmdb.genres("movie")).genres).toEqual([
+      { id: 28, name: "Action" },
+      { id: 35, name: "Comedy" },
+      { id: 18, name: "Drama" },
+    ]);
+    expect((await french.genres("movie")).genres.map((g) => g.name)).toEqual(["Action", "Comédie", "Drame"]);
+    const asks = asked("/genre/movie/list");
+    await tmdb.genres("movie");
+    await french.genres("movie");
+    expect(asked("/genre/movie/list")).toBe(asks);
+    // Shows have their own list: a film genre isn't on it.
+    expect((await tmdb.genres("tv")).genres).toEqual([{ id: 18, name: "Drama" }]);
+  });
+
+  test("a person's page: their details and credits kept, the titles stubs", async () => {
+    const person = await tmdb.person(77);
+    expect(person).toMatchObject({ id: 77, name: "Ada Vale", biography: "An actor from the coast.", birthday: "1980-04-02", place_of_birth: "Brest, France", known_for_department: "Acting" });
+    expect(person.combined_credits!.cast.map((c) => [c.media_type, c.id, c.character])).toEqual([
+      ["movie", 600, "Mara"],
+      ["movie", 602, "Ines"],
+      ["tv", 900, "Self"],
+    ]);
+    // Crew worth naming only.
+    expect(person.combined_credits!.crew.map((c) => [c.id, c.job])).toEqual([[604, "Director"]]);
+    expect(person.combined_credits!.cast[1]).toMatchObject({ title: "Quiet Orchard", poster_path: "/qo.jpg", vote_count: 300 });
+    await tmdb.person(77);
+    expect(asked("/person/77")).toBe(1);
+    const [stub] = await db.select({ level: titles.detailLevel }).from(titles).where(eq(titles.id, await titleOf("tmdb_movie", 602)));
+    expect(stub!.level).toBe("stub");
+    expect(await db.select().from(personCredits)).toHaveLength(4);
+
+    // In French: the biography TMDB has in French, and the credits' French names.
+    const local = await french.person(77);
+    expect(local.biography).toBe("Une actrice de la côte.");
+    // Stubs all (the film isn't opened till later): each named in French where TMDB has it.
+    expect(local.combined_credits!.cast.map((c) => c.title ?? c.name)).toEqual(["La Longue Bobine", "Verger Tranquille", "Late Talk"]);
+    expect(asked("/person/77")).toBe(2);
+    await french.person(77);
+    expect(asked("/person/77")).toBe(2);
+    const [row] = await db.select({ refreshAfter: people.refreshAfter }).from(people).where(eq(people.tmdbId, 77));
+    expect(row!.refreshAfter).toBeGreaterThan(Date.now() + 20 * 86_400_000);
+  });
+
+  test("a look-up by IMDb id: the catalogue's link, else TMDB's answer kept and linked", async () => {
+    // Night Harbor came in with its IMDb id: no need to ask.
+    const known = await tmdb.find("tt5000500", "imdb_id");
+    expect(known.tv_results.map((t) => t.id)).toEqual([500]);
+    expect(asked("/find/tt5000500")).toBe(0);
+
+    const found = await tmdb.find("tt7000700", "imdb_id");
+    expect(found.movie_results.map((t) => [t.id, t.title])).toEqual([[603, "Glass Ferry"]]);
+    const [link] = await db.select({ titleId: titleLinks.titleId }).from(titleLinks).where(and(eq(titleLinks.provider, "imdb"), eq(titleLinks.externalId, "tt7000700")));
+    expect(link!.titleId).toBe(await titleOf("tmdb_movie", 603));
+    await tmdb.find("tt7000700", "imdb_id");
+    expect(asked("/find/tt7000700")).toBe(1);
+    // Nothing found: TMDB's (cached) answer, nothing kept.
+    expect(await tmdb.find("tt0000001", "imdb_id")).toEqual({ movie_results: [], tv_results: [] });
   });
 
   test("a film's releases and clips keep TMDB's dates and order", async () => {
@@ -307,5 +421,50 @@ describe("tracking points at the catalogue", () => {
     const [fog] = await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, 7000));
     const [row] = await db.select().from(progress).where(and(eq(progress.userId, "viewer"), eq(progress.source, "tmdb"), eq(progress.season, 1), eq(progress.episode, 1)));
     expect(row).toMatchObject({ catalogueTitleId: await titleOf("tmdb_show", 500), catalogueEpisodeId: fog!.id });
+  });
+
+  test("a title's page counts what was tracked under its other ids, in its own numbering", async () => {
+    // Watched as AniList's 9001 episode 1: on the TMDB show, that's season 1 episode 2.
+    const tmdbShow = await store.forShow("viewer", { source: "tmdb", type: "show", id: 500 });
+    expect(tmdbShow.map((r) => [r.source, r.season, r.episode, r.positionMs]).sort()).toEqual([
+      ["tmdb", 1, 1, 1],
+      ["tmdb", 1, 2, 60_000],
+      ["tmdb", 2, 1, 30_000],
+    ]);
+    expect(await store.get("viewer", { source: "tmdb", mediaType: "episode", titleId: 500, season: 1, episode: 2 })).toMatchObject({ source: "tmdb", titleId: 500, positionMs: 60_000 });
+
+    // Finished later on the TMDB show: the AniList season reads it as its episode 1. TMDB's
+    // episode 1 is before that season starts, and season 2 isn't it: neither is counted.
+    await store.record("viewer", { source: "tmdb", mediaType: "episode", titleId: 500, season: 1, episode: 2 }, 1_400_000, 1_400_000);
+    const anilist = await store.forShow("viewer", { source: "anilist", type: "show", id: 9001 });
+    expect(anilist.map((r) => [r.source, r.titleId, r.season, r.episode, r.completed])).toEqual([["anilist", 9001, 1, 1, true]]);
+    expect((await store.get("viewer", { source: "anilist", mediaType: "episode", titleId: 9001, season: 1, episode: 1 }))?.completed).toBe(true);
+  });
+
+  test("Up Next and hiding count a show once, whichever id", async () => {
+    await store.record("viewer", { source: "anilist", mediaType: "episode", titleId: 9001, season: 1, episode: 1 }, 1_400_000, 1_400_000);
+    const done = await store.recentlyCompletedEpisodes("viewer");
+    expect(done).toHaveLength(1);
+    expect(done[0]).toMatchObject({ catalogueSeason: 1, catalogueEpisode: 2 });
+
+    // Hidden under the AniList id: the TMDB show's rows are hidden too.
+    await store.hideFromContinue("viewer", { source: "anilist", type: "show", id: 9001 });
+    const hidden = await store.hiddenFilter("viewer");
+    const [tmdbRow] = await db.select().from(progress).where(and(eq(progress.userId, "viewer"), eq(progress.source, "tmdb"), eq(progress.season, 2)));
+    expect(hidden(tmdbRow!)).toBe(true);
+  });
+
+  test("My List: a title listed under two ids is listed once, and comes off under either", async () => {
+    // The film was listed as AniList's 9002: it's on the list on TMDB's page too.
+    expect(await store.inWatchlist("viewer", { source: "tmdb", type: "movie", id: 600 })).toBe(true);
+    await store.setWatchlist("viewer", { source: "tmdb", type: "movie", id: 600 }, true);
+    const listed = await store.watchlist("viewer");
+    expect(listed.filter((r) => r.catalogueTitleId === listed.find((l) => l.titleId === 600)?.catalogueTitleId)).toHaveLength(1);
+    await store.setWatchlist("viewer", { source: "tmdb", type: "movie", id: 600 }, false);
+    expect(await store.inWatchlist("viewer", { source: "anilist", type: "movie", id: 9002 })).toBe(false);
+
+    // A rating under one id is the title's.
+    await store.setRating("viewer", { source: "anilist", type: "movie", id: 9002 }, "love");
+    expect(await store.rating("viewer", { source: "tmdb", type: "movie", id: 600 })).toBe("love");
   });
 });

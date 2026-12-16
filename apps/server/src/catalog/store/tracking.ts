@@ -105,6 +105,24 @@ export class TrackingLinks {
     return { titleId: showId, episodeId: at ? await this.episodeAt(showId, at.season, at.episode) : null };
   }
 
+  /**
+   * Where the catalogue's episodes sit in `show`'s own numbering: a TMDB show's are its
+   * seasons and numbers; an AniList entry's (season 1 of its own), those of the season it's
+   * linked to from its offset on, up to where the season's next entry starts. Null when
+   * that isn't known (no link yet, or one numbered straight through several seasons).
+   */
+  async numbering(show: { source: TitleSource; titleId: number }): Promise<((ep: { seasonId: string; season: number; episode: number }) => { season: number; episode: number } | null) | null> {
+    if (show.source === "tmdb") return (ep) => ({ season: ep.season, episode: ep.episode });
+    const [link] = await this.db.select().from(titleLinks).where(and(eq(titleLinks.provider, "anilist"), eq(titleLinks.externalId, String(show.titleId))));
+    if (!link?.seasonId) return null;
+    const after = await this.db
+      .select({ offset: titleLinks.episodeOffset })
+      .from(titleLinks)
+      .where(and(eq(titleLinks.provider, "anilist"), eq(titleLinks.seasonId, link.seasonId), sql`${titleLinks.episodeOffset} > ${link.episodeOffset}`));
+    const end = after.length ? Math.min(...after.map((a) => a.offset)) : Infinity;
+    return (ep) => (ep.seasonId === link.seasonId && ep.episode > link.episodeOffset && ep.episode <= end ? { season: 1, episode: ep.episode - link.episodeOffset } : null);
+  }
+
   private async linked(provider: string, externalId: number): Promise<string | null> {
     const [row] = await this.db.select({ id: titleLinks.titleId }).from(titleLinks).where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, String(externalId))));
     return row?.id ?? null;

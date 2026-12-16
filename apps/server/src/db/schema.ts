@@ -587,8 +587,10 @@ export const titles = pgTable(
     /** When someone last changed it in the backoffice. */
     editedAt: ms("edited_at"),
     updatedAt: ms("updated_at").notNull().$defaultFn(now),
+    /** A short number of its own, for refs the apps carry ("strata:movie:12"): ids differ per database, and so do these. */
+    refNumber: integer("ref_number").generatedByDefaultAsIdentity(),
   },
-  (t) => [index("titles_due").on(t.refreshAfter)],
+  (t) => [index("titles_due").on(t.refreshAfter), uniqueIndex("titles_ref_number").on(t.refNumber)],
 );
 
 /**
@@ -694,6 +696,39 @@ export const seasonNumbering = pgTable(
   (t) => [primaryKey({ columns: [t.seasonId, t.provider] })],
 );
 
+/**
+ * A season's name and overview in a language other than en-US, fetched when a household in
+ * that language opens its show (`fetchedAt`), and its episodes' when it opens the season
+ * (`episodesAt`; their names are in `episodeTranslations`).
+ */
+export const seasonTranslations = pgTable(
+  "season_translations",
+  {
+    seasonId: uuid("season_id")
+      .notNull()
+      .references(() => seasons.id, { onDelete: "cascade" }),
+    language: text("language").notNull(),
+    name: text("name"),
+    overview: text("overview"),
+    fetchedAt: ms("fetched_at").notNull(),
+    episodesAt: ms("episodes_at"),
+  },
+  (t) => [primaryKey({ columns: [t.seasonId, t.language] })],
+);
+
+export const episodeTranslations = pgTable(
+  "episode_translations",
+  {
+    episodeId: uuid("episode_id")
+      .notNull()
+      .references(() => episodes.id, { onDelete: "cascade" }),
+    language: text("language").notNull(),
+    name: text("name"),
+    overview: text("overview"),
+  },
+  (t) => [primaryKey({ columns: [t.episodeId, t.language] })],
+);
+
 /** A title's name, overview and tagline in languages other than en-US ("fr-FR"). */
 export const titleTranslations = pgTable(
   "title_translations",
@@ -721,6 +756,9 @@ export const genres = pgTable("genres", {
   name: text("name").notNull(),
   movie: boolean("movie").notNull().default(false),
   show: boolean("show").notNull().default(false),
+  /** On TMDB's list of film genres, and of show genres: what the genre pages offer. */
+  tmdbMovieList: boolean("tmdb_movie_list").notNull().default(false),
+  tmdbShowList: boolean("tmdb_show_list").notNull().default(false),
 });
 
 export const genreTranslations = pgTable(
@@ -785,6 +823,46 @@ export const people = pgTable("people", {
   detailsAt: ms("details_at"),
   refreshAfter: ms("refresh_after"),
 });
+
+/**
+ * A person's biography in languages other than en-US (TMDB's translations of it). Once a
+ * household in that language has opened their page, `fetchedAt` says when: their credits'
+ * names in it are kept then, as stubs' translations.
+ */
+export const personTranslations = pgTable(
+  "person_translations",
+  {
+    personId: uuid("person_id")
+      .notNull()
+      .references(() => people.id, { onDelete: "cascade" }),
+    language: text("language").notNull(),
+    biography: text("biography"),
+    fetchedAt: ms("fetched_at"),
+  },
+  (t) => [primaryKey({ columns: [t.personId, t.language] })],
+);
+
+/**
+ * Everything a person is credited in, as their page lists it (TMDB's order): the titles are
+ * the catalogue's, stubs until someone opens one. `credits` is the other way round: a
+ * title's cast and crew, as its page lists them.
+ */
+export const personCredits = pgTable(
+  "person_credits",
+  {
+    personId: uuid("person_id")
+      .notNull()
+      .references(() => people.id, { onDelete: "cascade" }),
+    role: text("role").$type<"cast" | "crew">().notNull(),
+    ord: integer("ord").notNull(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    character: text("character"),
+    job: text("job"),
+  },
+  (t) => [primaryKey({ columns: [t.personId, t.role, t.ord] }), index("person_credits_title").on(t.titleId)],
+);
 
 /** Who's in a title and who made it, in billing order. */
 export const credits = pgTable(

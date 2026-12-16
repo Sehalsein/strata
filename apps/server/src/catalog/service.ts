@@ -7,7 +7,7 @@ import { anilistUpcoming, movieUpcoming, remindOf, showUpcoming } from "./upcomi
 import { SharedWork } from "../inFlight";
 import { runtime } from "#runtime";
 import type { Library } from "../library";
-import { isResumable, type ProgressRow, type ProgressStore } from "../progress";
+import { isResumable, showKeyOf, showPositionOf, type ProgressRow, type ProgressStore } from "../progress";
 import type { Settings } from "../settings";
 import { findCandidates, type Candidate } from "../sources/resolver";
 import { fullSize, imageUrl, logoUrl, yearOf, type Tmdb, type TmdbCredits, type TmdbListItem, type TmdbMovie, type TmdbShow } from "./tmdb";
@@ -1481,15 +1481,20 @@ export class CatalogService {
     });
   }
 
-  /** The show a row belongs to: an AniList season's row is its show's (see `AnimeIds.showOf`). */
+  /**
+   * The show a row belongs to: the catalogue's (so one tracked under TMDB and AniList ids is
+   * one), else as the apps name it, an AniList season's row its show's (`AnimeIds.showOf`).
+   */
   private showKey(r: ProgressRow): string {
-    return formatRef(r.source === "anilist" && this.anime ? { source: "anilist", type: "show", id: this.anime.ids.showOf(r.titleId).id } : targetRef(r));
+    return showKeyOf(r, () => formatRef(r.source === "anilist" && this.anime ? { source: "anilist", type: "show", id: this.anime.ids.showOf(r.titleId).id } : targetRef(r)));
   }
 
-  /** Where a row is in its show, numbered as the show is (an AniList season's entry keeps its own as season 1). */
+  /** Where a row is in its show, numbered as `showKey`'s show is (an AniList season's entry keeps its own as season 1). */
   private showPosition(r: ProgressRow): { season: number; episode: number } {
-    const season = r.source === "anilist" && this.anime ? this.anime.ids.showOf(r.titleId).season : r.season;
-    return { season: season ?? 0, episode: r.episode ?? 0 };
+    return showPositionOf(r, () => {
+      const season = r.source === "anilist" && this.anime ? this.anime.ids.showOf(r.titleId).season : r.season;
+      return { season: season ?? 0, episode: r.episode ?? 0 };
+    });
   }
 
   private async continueWatching(userId: string): Promise<ContinueCard[]> {
