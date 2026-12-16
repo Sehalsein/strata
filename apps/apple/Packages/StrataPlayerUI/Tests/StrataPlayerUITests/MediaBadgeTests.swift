@@ -118,6 +118,9 @@ final class MediaBadgeTests: XCTestCase {
         let stereo = try JSONDecoder().decode(AudioTrack.self, from: Data(#"{"index": 9, "codec": "aac", "channels": 2, "title": "Commentary", "selected": false}"#.utf8))
         XCTAssertEqual(texts(MediaBadge.badges(certification: nil, session: s)), ["4K", "Dolby Atmos"])
         XCTAssertEqual(texts(MediaBadge.badges(certification: nil, session: s, audio: stereo)), ["4K"])
+        // A dub in Dolby Digital Plus: the Atmos in the file's name is the first track's.
+        let dub = try JSONDecoder().decode(AudioTrack.self, from: Data(#"{"index": 3, "codec": "eac3", "channels": 6, "title": "Deutsch", "selected": false}"#.utf8))
+        XCTAssertEqual(texts(MediaBadge.badges(certification: nil, session: s, audio: dub)), ["4K", "Dolby Digital Plus", "5.1"])
     }
 
 #if canImport(UIKit)

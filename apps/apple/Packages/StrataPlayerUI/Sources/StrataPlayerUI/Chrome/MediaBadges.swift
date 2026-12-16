@@ -31,7 +31,9 @@ public struct MediaBadge: Hashable, Identifiable, Sendable {
         let file = session.candidate
         badges += picture(file, stripped: session.remux?.stripDolbyVision == true)
         if let audio = playing ?? session.selectedAudio {
-            badges += sound(codec: audio.codec, channels: audio.channels, names: [audio.title, file.name])
+            // The file's name describes its first track: an Atmos in it isn't a dub's.
+            let named = audio.index == session.audioTracks.map(\.index).min()
+            badges += sound(codec: audio.codec, channels: audio.channels, names: [audio.title, named ? file.name : nil])
         }
 
         let subtitles = session.subtitleTracks.filter(\.isShowable)
@@ -98,7 +100,8 @@ public struct MediaBadge: Hashable, Identifiable, Sendable {
 
     /// The format (Dolby Atmos, Dolby Digital Plus, DTS-HD…), then the channels when there
     /// are more than two (Atmos says that already). `names` are where Atmos, DTS:X or DTS-HD
-    /// would be named: the track's title, the file's name.
+    /// would be named: the track's title, and the file's name for its first track, which
+    /// is the one a release's name describes.
     private static func sound(codec: String, channels: Int, names: [String?]) -> [MediaBadge] {
         let codec = codec.lowercased()
         if ["truehd", "eac3"].contains(codec), mentions(names, any: ["atmos"]) {

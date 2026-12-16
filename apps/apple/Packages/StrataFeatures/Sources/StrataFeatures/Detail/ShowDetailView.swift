@@ -84,7 +84,7 @@ struct ShowDetailView: View {
                           // The age rating is a badge, with the picture and sound of Up Next's copy.
                           meta: [show.genres.first, show.yearRangeText, seasonCount(show), show.ratings.tmdbStar(show.ratingText)].compactMap { $0 },
                           ratings: show.ratings.badges,
-                          specs: titleBadges(certification: show.certification, file: playOptions?.sources.first),
+                          specs: titleBadges(certification: show.certification, file: playOptions?.playCandidate),
                           overview: show.overview, featured: Metrics.isTV,
                           credits: [HeroCredit(String(localized: "Starring", bundle: .module), show.cast.prefix(3).map(\.name))].filter { !$0.names.isEmpty }) {
                 HeroActions {
@@ -161,7 +161,7 @@ struct ShowDetailView: View {
                     (String(localized: "AniList score", bundle: .module), show.anime?.scoreText ?? ""),
                     (String(localized: "Next Episode", bundle: .module), show.anime?.nextEpisodeText ?? ""),
                 ]),
-                .languages(original: show.originalLanguage, spoken: show.spokenLanguages, file: playOptions?.sources.first),
+                .languages(original: show.originalLanguage, spoken: show.spokenLanguages, file: playOptions?.playCandidate),
             ])
         }
         .padding(.bottom, Metrics.space12)

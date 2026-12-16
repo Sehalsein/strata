@@ -413,17 +413,22 @@ final class TVFocusTests: XCTestCase {
             press(.select, pause: 2.5)
         }
 
+        // Along the card's tabs to `label`: Cast and Up Next may sit between Info and Stream Details.
+        func focusTab(_ label: String, _ direction: XCUIRemote.Button = .right) {
+            for _ in 0..<4 where focused().label != label { press(direction, pause: 1.2) }
+        }
+
         openInfo("first")
         snapshot("info-01-card")
         XCTAssertTrue(app.buttons["Stream Details"].exists, "the Info card should show its tabs")
 
         // Right to Stream Details: the file's facts, and Change Source in place of the title's actions.
-        press(.right, pause: 1.5)
+        focusTab("Stream Details")
         snapshot("info-01b-stream-details")
         XCTAssertEqual(focused().label, "Stream Details")
         XCTAssertTrue(app.buttons["Change Source"].exists, "Stream Details should offer Change Source")
         XCTAssertFalse(app.buttons["From Beginning"].exists, "From Beginning belongs to the Info tab")
-        press(.left, pause: 1.5)
+        focusTab("Info", .left)
 
         press(.menu, pause: 2)
         snapshot("info-02-after-back")
@@ -441,7 +446,7 @@ final class TVFocusTests: XCTestCase {
 
         // Stream Details → Change Source: the card closes and the copies list opens (badges per copy).
         openInfo("third")
-        press(.right, pause: 1.5)
+        focusTab("Stream Details")
         snapshot("info-05-stream-details")
         press(.down, pause: 1)
         print("INFO focus for change source: \(focused().label)")

@@ -35,6 +35,13 @@ public struct PlayOptions: Sendable, Hashable {
         self.asked = asked
         self.lookedFurther = lookedFurther
     }
+
+    /// The copy Play would play: the one its choice names; with none named (the library's
+    /// Play), the one you picked last, which the server goes back to, else its first.
+    public var playCandidate: Candidate? {
+        if let id = choice?.candidateId { return sources.first { $0.id == id } ?? sources.first }
+        return sources.first { $0.picked == true } ?? sources.first
+    }
 }
 
 /// Something on My List, watched, or on Continue Watching changed. Screens showing those

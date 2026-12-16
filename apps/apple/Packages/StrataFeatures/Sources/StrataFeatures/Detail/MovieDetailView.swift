@@ -172,8 +172,11 @@ struct MovieDetailView: View {
 
     @Namespace private var namespace
 
-    /// The copy Play would pick: the server's first, else the library's.
-    private func bestFile(_ movie: MovieDetail) -> Candidate? { playOptions?.sources.first ?? movie.sources.first }
+    /// The copy Play would pick (`PlayOptions.playCandidate`); before the server answers,
+    /// the library's, the one you picked last first.
+    private func bestFile(_ movie: MovieDetail) -> Candidate? {
+        playOptions?.playCandidate ?? movie.sources.first { $0.picked == true } ?? movie.sources.first
+    }
 
     /// The server has sources to choose from.
     private var hasSources: Bool { !(playOptions?.sources.isEmpty ?? true) }

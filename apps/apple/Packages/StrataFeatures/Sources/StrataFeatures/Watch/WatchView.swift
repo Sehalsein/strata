@@ -602,11 +602,16 @@ struct WatchView: View {
     private func setChrome(_ visible: Bool, timedOut: Bool = false) {
         if !visible { focusTracks = false; focusInfo = false }
         guard visible != chromeVisible else { return }
+        let fade = Animation.easeOut(duration: timedOut ? 0.4 : visible ? 0.2 : 0.18)
         #if !os(tvOS)
-        // Info went with the controls (a tap on the picture): they come back without it.
-        if visible { showDetails = false }
+        // Info goes with the controls (a tap on the picture), once they've faded: they come
+        // back without it, and Skip Intro and Up Next, which it kept away, come back now.
+        if !visible, showDetails {
+            withAnimation(fade) { chromeVisible = false } completion: { showDetails = false }
+            return
+        }
         #endif
-        withAnimation(.easeOut(duration: timedOut ? 0.4 : visible ? 0.2 : 0.18)) { chromeVisible = visible }
+        withAnimation(fade) { chromeVisible = visible }
     }
 
     private func showChrome(autoHide: Bool = true) {
@@ -721,6 +726,11 @@ private struct PlaybackPrompts: View {
         .animation(.smooth(duration: 0.35), value: skip?.from)
         .onChange(of: showsUpNext) { _, shows in
             if shows, shownAt == nil { shownAt = engine.position }
+        }
+        // Back after the Info card, which takes these away: Up Next, already due, counts
+        // down afresh from here rather than waiting for the end of the file.
+        .onAppear {
+            if showsUpNext, shownAt == nil { shownAt = engine.position }
         }
         // Back before the credits (a seek, or the next episode): it comes up afresh there.
         .onChange(of: engine.position < (plan.outroStart ?? .infinity)) { _, before in
