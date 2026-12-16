@@ -433,8 +433,22 @@ struct HeroCarousel: View {
     /// Counts your My List taps, for the haptic (not reloads or a failed save).
     @State private var listTaps = 0
     @State private var index = 0
-    /// Counts the changes of title, so the incoming picture draws over the outgoing one.
-    @State private var turn = 0
+    #if os(iOS)
+    /// How far the next title (or the one before, `toward` -1) has faded in over this
+    /// one, 0 to 1: it follows your finger, then finishes or goes back when you let go.
+    @State private var fade: CGFloat = 0
+    @State private var toward = 1
+    /// A sideways swipe is under way (decided once per drag, so scrolling the page isn't one).
+    @State private var swiping = false
+    @State private var sideways: Bool?
+    /// Whether the fade running now ends on the other title, and which run it is (a new
+    /// swipe or turn takes over from one still running).
+    @State private var landing = false
+    @State private var settleRun = 0
+    @State private var heroWidth: CGFloat = 0
+    /// Set while a finger is down, so a drag the system takes away still settles.
+    @GestureState private var touching = false
+    #endif
     /// A title's page grows out of the hero when its picture is tapped.
     @State private var zoom = UUID()
     /// Only moves on while it's on screen and the app is active: Home stays alive under
@@ -468,8 +482,17 @@ struct HeroCarousel: View {
     }
 
     /// Moves on while on screen, buttons focused or not (as the TV app's does); focus stays
-    /// on the same button for the next title. Never with Reduce Motion or VoiceOver on.
-    private var running: Bool { visible && scenePhase == .active && !reduceMotion && !voiceOver }
+    /// on the same button for the next title. Never with Reduce Motion or VoiceOver on,
+    /// nor while you're swiping.
+    private var running: Bool { visible && scenePhase == .active && !reduceMotion && !voiceOver && !isSwiping }
+
+    private var isSwiping: Bool {
+        #if os(iOS)
+        swiping
+        #else
+        false
+        #endif
+    }
 
     /// iPad's roomier layout, with the facts and the synopsis; always on the TV.
     private var roomy: Bool {
@@ -519,11 +542,13 @@ struct HeroCarousel: View {
                 guard !cards.isEmpty else { return }
                 await resolvePlay(cards[min(index, cards.count - 1)])
             }
-            // The next title's art, so it's there when the carousel moves on.
+            // The titles either side's art, so it's there when the carousel moves on.
             .onChange(of: index, initial: true) {
                 guard cards.count > 1 else { return }
-                let next = cards[(min(index, cards.count - 1) + 1) % cards.count]
-                HeroArt.prefetch(backdropURL: next.backdropUrl, fallbackURL: next.posterUrl)
+                for by in [1, -1] {
+                    let card = cards[(min(index, cards.count - 1) + by + cards.count) % cards.count]
+                    HeroArt.prefetch(backdropURL: card.backdropUrl, fallbackURL: card.posterUrl)
+                }
             }
             // Restarts on every change, manual or not, so a swipe gets a full interval.
             .task(id: AdvanceKey(index: index, running: running)) {
@@ -540,12 +565,18 @@ struct HeroCarousel: View {
         guard cards.count > 1 else { return }
         #if os(tvOS)
         step(by)
-        #else
-        // The layers fade on their own timings (`artChange`, `infoChange`); this moves the dots.
-        withAnimation(.easeInOut(duration: 0.3)) {
-            index = (index + by + cards.count) % cards.count
-            turn += 1
+        #elseif os(iOS)
+        guard !swiping else { return }
+        land()
+        if toward == by {
+            settle(landing: true, duration: 0.4)
+        } else {
+            // The title before isn't under this one yet: put it there, then fade it in.
+            toward = by
+            Task { @MainActor in settle(landing: true, duration: 0.4) }
         }
+        #else
+        index = (index + by + cards.count) % cards.count
         #endif
     }
 
@@ -584,27 +615,52 @@ struct HeroCarousel: View {
             }
     }
     #elseif os(iOS)
+    /// The title fading in over this one as you swipe.
+    private var incoming: Int { (min(index, cards.count - 1) + toward + cards.count) % cards.count }
+
     private var content: some View {
-        let card = cards[min(index, cards.count - 1)]
-        // Like the TV app's: the title changes in place rather than sliding. Its text and
-        // buttons fade out, the new picture fades in over the old one, then the new text
-        // and buttons fade in.
+        let current = min(index, cards.count - 1)
+        let card = cards[current]
+        // Like the TV app's: the title changes in place rather than sliding, following your
+        // finger. The text and buttons fade out early, the new picture fades in over the
+        // old one, and the new text and buttons come in over the second half. The title
+        // either side waits, unseen, under this one, so a swipe or a turn can start at once.
+        let shown = cards.count > 1 ? [current, incoming] : [current]
         return ZStack {
-            ZStack {
-                hero(card, layers: .art)
-                    .id(card.id)
-                    .zIndex(Double(turn))
-                    .transition(Self.artChange)
+            ForEach(shown, id: \.self) { i in
+                hero(cards[i], layers: .art)
+                    .id(cards[i].id)
+                    .modifier(HeroFade(progress: fade, part: i == current ? .outgoingArt : .incomingArt))
+                    .zIndex(i == current ? 0 : 1)
             }
-            hero(card, layers: .info)
-                .id(card.id)
-                .transition(Self.infoChange)
-                .accessibilityAction(named: card.type == .movie ? Text("Go to Movie", bundle: .module) : Text("Go to Show", bundle: .module)) { pushRoute(card.route, zoomFrom: zoom) }
+            ForEach(shown, id: \.self) { i in
+                hero(cards[i], layers: .info)
+                    .id(cards[i].id)
+                    .modifier(HeroFade(progress: fade, part: i == current ? .outgoingInfo : .incomingInfo))
+                    .zIndex(i == current ? 2 : 3)
+                    .allowsHitTesting(i == current && fade < 0.4)
+                    .accessibilityHidden(i != current)
+                    .accessibilityAction(named: cards[i].type == .movie ? Text("Go to Movie", bundle: .module) : Text("Go to Show", bundle: .module)) { pushRoute(cards[i].route, zoomFrom: zoom) }
+            }
         }
         .contentShape(Rectangle())
         .onTapGesture { pushRoute(card.route, zoomFrom: zoom) }
-        // Alongside the page's own scrolling, which takes the up and down.
-        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded(swiped))
+        // Alongside the page's own scrolling, which takes the up and down. Not sooner
+        // than 20pt: a shorter start takes the touch before the page can scroll.
+        .simultaneousGesture(DragGesture(minimumDistance: Self.swipeStart)
+            .updating($touching) { _, down, _ in down = true }
+            .onChanged(dragged)
+            .onEnded(released))
+        // Once the finger is up, after the drag's own end: a drag the system took away
+        // (which has no end) goes back to where it was.
+        .onChange(of: touching) { _, down in
+            guard !down else { return }
+            Task { @MainActor in
+                sideways = nil
+                if swiping { swiping = false; settle(landing: false) }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { heroWidth = $0 }
         // Clipped at the sides only, so the art can stretch up into a pulled-down page.
         .clipShape(OpenTopRectangle())
         // A share of the page's height, as HeroBillboard sizes itself; its layers fill this.
@@ -614,25 +670,55 @@ struct HeroCarousel: View {
         .zoomSource(id: zoom)
     }
 
-    /// Timed from the TV app's: the picture crossfades over about a quarter of a second,
-    /// the old text goes in a tenth, and the new text follows once the picture is about
-    /// halfway in.
-    private static var artChange: AnyTransition {
-        .asymmetric(insertion: .opacity.animation(.easeInOut(duration: 0.28).delay(0.04)),
-                    // The old picture stays whole under the new one until that's in.
-                    removal: .opacity.animation(.linear(duration: 0.01).delay(0.32)))
-    }
-    private static var infoChange: AnyTransition {
-        .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.12)),
-                    removal: .opacity.animation(.easeIn(duration: 0.1)))
+    /// How far a finger goes to fade the next title all the way in, after the first
+    /// `swipeStart` (so the fade starts from nothing rather than jumping).
+    private var fadeDistance: CGFloat { min(max(heroWidth * 0.6, 200), 420) }
+    private static let swipeStart: CGFloat = 20
+
+    /// A sideways drag fades the next title in (to the left) or the one before (to the
+    /// right) as far as the finger has gone; an upward or downward one is the page's.
+    private func dragged(_ drag: DragGesture.Value) {
+        let dx = drag.translation.width
+        if sideways == nil {
+            sideways = abs(dx) > abs(drag.translation.height) * 1.2
+            guard sideways == true, cards.count > 1 else { return }
+            land()
+            swiping = true
+        }
+        guard swiping else { return }
+        if dx != 0 { toward = dx < 0 ? 1 : -1 }
+        fade = min(max(abs(dx) - Self.swipeStart, 0) / fadeDistance, 1)
     }
 
-    /// A sideways swipe: to the left for the next title, to the right for the one before.
-    private func swiped(_ drag: DragGesture.Value) {
-        let dx = drag.translation.width
-        guard abs(dx) > abs(drag.translation.height) * 1.2,
-              abs(dx) > 40 || abs(drag.predictedEndTranslation.width) > 120 else { return }
-        go(dx < 0 ? 1 : -1)
+    /// Lifted: on to that title if it's past halfway, or flicked there; back otherwise.
+    private func released(_ drag: DragGesture.Value) {
+        sideways = nil
+        guard swiping else { return }
+        swiping = false
+        let thrown = (-drag.predictedEndTranslation.width * CGFloat(toward) - Self.swipeStart) / fadeDistance
+        settle(landing: thrown >= 0.5)
+    }
+
+    /// Fades the rest of the way in, or back out, from wherever the swipe left it.
+    private func settle(landing: Bool, duration: Double? = nil) {
+        settleRun += 1
+        let run = settleRun
+        self.landing = landing
+        let goal: CGFloat = landing ? 1 : 0
+        let animation: Animation = duration.map { .easeInOut(duration: $0) } ?? .easeOut(duration: 0.12 + 0.26 * abs(goal - fade))
+        withAnimation(animation) { fade = goal } completion: {
+            if run == settleRun { land() }
+        }
+    }
+
+    /// Finishes a fade still running (a new swipe or turn takes over): the title it was
+    /// heading for becomes the one on screen. Not animated: it already looks that way.
+    private func land() {
+        settleRun += 1
+        if landing { index = incoming }
+        landing = false
+        fade = 0
+        toward = 1
     }
     #else
     private var content: some View { hero(cards[min(index, cards.count - 1)]) }
@@ -852,6 +938,35 @@ struct HeroCarousel: View {
         }
     }
 }
+
+#if os(iOS)
+/// One layer of a hero while it changes title: the outgoing picture stays whole under the
+/// incoming one, which fades in as far as the change has gone; the outgoing text and
+/// buttons are gone by 40%, and the incoming ones come in over the second half. Worked
+/// out on every frame, so it follows a finger and an animation alike.
+private struct HeroFade: ViewModifier, Animatable {
+    enum Part { case outgoingArt, incomingArt, outgoingInfo, incomingInfo }
+    var progress: CGFloat
+    let part: Part
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View { content.opacity(opacity) }
+
+    private var opacity: Double {
+        let p = min(max(progress, 0), 1)
+        switch part {
+        case .outgoingArt: return 1
+        case .incomingArt: return p
+        case .outgoingInfo: return 1 - min(p / 0.4, 1)
+        case .incomingInfo: return max(0, (p - 0.5) / 0.5)
+        }
+    }
+}
+#endif
 
 /// The current dot's bar, filling over a title's turn: one animation per turn rather
 /// than redrawing every frame. Paused, it shows full.
