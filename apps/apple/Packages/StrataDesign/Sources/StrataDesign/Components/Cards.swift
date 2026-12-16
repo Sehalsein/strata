@@ -113,7 +113,7 @@ enum CardSpeech {
     }
 }
 
-/// 16:9 resume card for Continue Watching and Up Next, set as the TV app sets them: the
+/// Resume card for Continue Watching, set as the TV app sets them (`Metrics.continueAspect`): the
 /// title's own artwork with its logo (its name where it has none), and one line on the art:
 /// play, how far through, then the episode and the time left. `actions` (the "•••" menu on
 /// iPhone and iPad) sits at the end of that line, outside the card's button.
@@ -161,16 +161,18 @@ public struct ContinueCard<Actions: View>: View {
 
     public var body: some View {
         Button(action: action) {
-            ArtworkImage(url: imageURL, aspectRatio: 16 / 9, seed: id) {
+            ArtworkImage(url: imageURL, aspectRatio: Metrics.continueAspect, seed: id) {
                 GeometryReader { geo in
                     ZStack(alignment: .bottomLeading) {
                         // Darkens the lower half, under the logo and the line.
                         LinearGradient(stops: [.init(color: .clear, location: 0.3), .init(color: .black.opacity(0.75), location: 1)],
                                        startPoint: .top, endPoint: .bottom)
                         VStack(alignment: .leading, spacing: Self.inset * 0.6) {
+                            // Sized from the width, as on a 16:9 card, so a taller card
+                            // doesn't enlarge the logo and the name.
                             CardLogo(title: title, url: logoURL,
-                                     maxSize: CGSize(width: geo.size.width * 0.55, height: geo.size.height * 0.3),
-                                     nameSize: geo.size.height * 0.12)
+                                     maxSize: CGSize(width: geo.size.width * 0.55, height: geo.size.width * 9 / 16 * 0.3),
+                                     nameSize: geo.size.width * 9 / 16 * 0.12)
                             playLine
                         }
                         .padding(Self.inset)

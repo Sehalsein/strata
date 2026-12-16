@@ -42,17 +42,20 @@ public struct PlayButton: View {
     let progress: Double?
     /// Beside the bar, e.g. "2h 52m left".
     let progressLabel: String?
+    /// The label's least height, inside the glass's own padding.
+    let minHeight: CGFloat
     let action: () -> Void
 
     /// No `title`: "Play".
     public init(_ title: String? = nil, systemImage: String = "play.fill", maxWidth: CGFloat? = nil, size: ControlSize = Metrics.heroControlSize,
-                progress: Double? = nil, progressLabel: String? = nil, action: @escaping () -> Void) {
+                progress: Double? = nil, progressLabel: String? = nil, minHeight: CGFloat = 30, action: @escaping () -> Void) {
         self.title = title ?? String(localized: "Play", bundle: .module)
         self.systemImage = systemImage
         self.maxWidth = maxWidth
         self.size = size
         self.progress = progress
         self.progressLabel = progressLabel
+        self.minHeight = minHeight
         self.action = action
     }
 
@@ -90,7 +93,7 @@ public struct PlayButton: View {
         .lineLimit(1)
         .fixedSize()
         .padding(.horizontal, Metrics.space2)
-        .frame(minWidth: maxWidth.flatMap { $0.isFinite ? $0 : nil }, maxWidth: maxWidth == .infinity ? .infinity : nil, minHeight: 30)
+        .frame(minWidth: maxWidth.flatMap { $0.isFinite ? $0 : nil }, maxWidth: maxWidth == .infinity ? .infinity : nil, minHeight: minHeight)
     }
 
     private static let timeFont = Font.system(size: 26, weight: .semibold).monospacedDigit()
@@ -122,7 +125,7 @@ public struct PlayButton: View {
             }
         }
         .padding(.horizontal, Metrics.space2)
-        .frame(minWidth: maxWidth.flatMap { $0.isFinite ? $0 : nil }, maxWidth: maxWidth == .infinity ? .infinity : nil, minHeight: 30)
+        .frame(minWidth: maxWidth.flatMap { $0.isFinite ? $0 : nil }, maxWidth: maxWidth == .infinity ? .infinity : nil, minHeight: minHeight)
     }
 
     private static let timeFont = Font.stFootnote.weight(.medium).monospacedDigit()

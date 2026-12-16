@@ -92,6 +92,8 @@ public enum Metrics {
     public static let gutter: CGFloat = 80
     public static let posterWidth: CGFloat = 248
     public static let landscapeWidth: CGFloat = 548
+    /// Continue Watching's cards: 16:9, as the TV app's Up Next.
+    public static let continueAspect: CGFloat = 16 / 9
     public static let cardGap: CGFloat = 40
     /// Between rails: room for the focused card's lift and a clear break before the next title.
     public static let railGap: CGFloat = 80
@@ -123,6 +125,9 @@ public enum Metrics {
     /// On iPhone, a little over three and a half posters show, as in the TV app (about 103pt).
     @MainActor public static var posterWidth: CGFloat { isPad ? 160 : 104 }
     @MainActor public static var landscapeWidth: CGFloat { isPad ? 320 : 264 }
+    /// Continue Watching's cards: taller than 16:9, as the TV app's on iPhone (about
+    /// 269 × 185 on a Pro Max, 243 × 171 on a Pro), so 264 × 185 here.
+    public static let continueAspect: CGFloat = 10 / 7
     @MainActor public static var cardGap: CGFloat { isPad ? 20 : 12 }
     @MainActor public static var railGap: CGFloat { isPad ? 40 : 32 }
     public static let gridRowGap: CGFloat = space8

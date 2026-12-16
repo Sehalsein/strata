@@ -21,7 +21,7 @@ public struct HeroBillboard<Actions: View>: View {
     /// Vision, Atmos…), in the hero's text colour.
     let specs: AnyView?
     let overview: String?
-    /// A page of a horizontal pager: the art slides at a slower pace than the page.
+    /// A page of Home's carousel: it fills the height the carousel gives it.
     let paged: Bool
     /// Home's featured layout on Apple TV and iPad, like the TV app's: the text to the
     /// left over a darker wash, and on the TV the art running on
@@ -29,6 +29,9 @@ public struct HeroBillboard<Actions: View>: View {
     let featured: Bool
     /// "Starring …", "Director …": at the bottom right of the featured layout.
     let credits: [HeroCredit]
+    /// The picture, the text and buttons, or both: Home's carousel draws them as two
+    /// layers, so they fade on their own timings as the titles change.
+    let layers: HeroLayers
     @ViewBuilder let actions: () -> Actions
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -42,8 +45,9 @@ public struct HeroBillboard<Actions: View>: View {
     @ScaledMetric(relativeTo: .largeTitle) private var featuredTitleSize: CGFloat = 52
     #endif
 
-    public init(id: String, backdropURL: URL?, fallbackURL: URL? = nil, title: String, logoURL: URL? = nil, meta: [String] = [], badges: [String] = [], ratings: [ExternalRating] = [], specs: AnyView? = nil, overview: String? = nil, paged: Bool = false, featured: Bool = false, credits: [HeroCredit] = [], @ViewBuilder actions: @escaping () -> Actions) {
+    public init(id: String, backdropURL: URL?, fallbackURL: URL? = nil, title: String, logoURL: URL? = nil, meta: [String] = [], badges: [String] = [], ratings: [ExternalRating] = [], specs: AnyView? = nil, overview: String? = nil, paged: Bool = false, featured: Bool = false, credits: [HeroCredit] = [], layers: HeroLayers = .all, @ViewBuilder actions: @escaping () -> Actions) {
         self.id = id
+        self.layers = layers
         self.backdropURL = backdropURL.map(HeroArt.backdrop)
         self.paged = paged
         self.featured = featured
@@ -68,8 +72,6 @@ public struct HeroBillboard<Actions: View>: View {
         #endif
     }
 
-    /// How far the art lags behind a page as it slides, as a fraction of the page width.
-    private static var pageParallax: CGFloat { 0.3 }
     /// How fast the art moves as the page scrolls up, relative to the page.
     private static var scrollParallax: CGFloat { 0.45 }
 
@@ -83,8 +85,10 @@ public struct HeroBillboard<Actions: View>: View {
 
     public var body: some View {
         ZStack(alignment: .bottomLeading) {
-            if !bleedsUnderRail { art }
-            if usesFeaturedLayout {
+            if !bleedsUnderRail && layers != .info { art }
+            if layers == .art {
+                // Only the picture: the text is another layer.
+            } else if usesFeaturedLayout {
                 featuredInfo
                     .frame(maxWidth: .infinity, alignment: .bottomLeading)
                     .overlay(alignment: .bottomTrailing) { creditsBlock }
@@ -103,7 +107,7 @@ public struct HeroBillboard<Actions: View>: View {
         // The featured TV hero is shorter than the screen so the first rail shows below
         // it, and its art carries on under that rail to the bottom of the screen.
         .background(alignment: .top) {
-            if bleedsUnderRail { art.frame(height: HeroLayout.tvScreenHeight) }
+            if bleedsUnderRail && layers != .info { art.frame(height: HeroLayout.tvScreenHeight) }
         }
         #else
         // A pager's page fills the height the pager was given (Home sizes it the same way).
@@ -178,23 +182,19 @@ public struct HeroBillboard<Actions: View>: View {
         return Color.clear
             .overlay {
                 GeometryReader { geo in
-                    // In a pager the art is wider than the page, so it can slide within it.
-                    let bleed = paged && moves ? (geo.size.width * Self.pageParallax).rounded() : 0
                     // A blurred poster needs few pixels; a backdrop, about the screen's width.
                     RemoteImage(url: backdropURL ?? fallbackURL, maxPixel: blurred ? HeroArt.blurredPixels : HeroArt.backdropPixels,
                                 blur: blurred ? 40 : 0, priority: .userInitiated) {
                         StrataPlaceholder.hero(seed: id)
                     }
-                    .frame(width: geo.size.width + 2 * bleed, height: geo.size.height)
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .visualEffect { [paged, moves, pageParallax = Self.pageParallax, scrollParallax = Self.scrollParallax] content, proxy in
-                        // Like the TV app: the art lags behind as the page slides or scrolls
-                        // up, and stretches to fill the gap when the page is pulled down.
-                        let x = paged && moves ? proxy.frame(in: .scrollView(axis: .horizontal)).minX : 0
+                    .visualEffect { [moves, scrollParallax = Self.scrollParallax] content, proxy in
+                        // Like the TV app: the art lags behind as the page scrolls up, and
+                        // stretches to fill the gap when the page is pulled down.
                         let y = moves ? proxy.frame(in: .scrollView(axis: .vertical)).minY : 0
                         let height = max(proxy.size.height, 1)
                         return content
-                            .offset(x: -x * pageParallax, y: y < 0 ? -y * scrollParallax : 0)
+                            .offset(y: y < 0 ? -y * scrollParallax : 0)
                             .scaleEffect(y > 0 ? (height + y) / height : 1, anchor: .bottom)
                     }
                 }
@@ -431,6 +431,15 @@ public struct HeroCredit: Hashable, Sendable {
     }
 }
 
+/// Which parts of a `HeroBillboard` to draw.
+public enum HeroLayers: Sendable {
+    case all
+    /// The picture and its shades.
+    case art
+    /// The title, facts and buttons.
+    case info
+}
+
 /// A rectangle with no top edge: clips the sides and bottom, and lets content run up
 /// past the top (hero art stretching into a pulled-down page).
 public struct OpenTopRectangle: Shape {
@@ -637,10 +646,11 @@ public struct SkeletonHero: View {
             #else
             if featured || Metrics.isPad {
                 // Play and round buttons in a row: Home's hero (My List), and title pages on iPad.
+                let play = featured && centered ? Metrics.compactHeroPlay : CGSize(width: Metrics.heroPlayWidth ?? button.width, height: button.height)
                 HStack(spacing: Metrics.space3) {
-                    Capsule().fill(Theme.surface2).frame(width: Metrics.heroPlayWidth ?? button.width, height: button.height)
+                    Capsule().fill(Theme.surface2).frame(width: play.width, height: play.height)
                     ForEach(0..<(featured ? 1 : 4), id: \.self) { _ in
-                        Circle().fill(Theme.surface2).frame(width: button.height, height: button.height)
+                        Circle().fill(Theme.surface2).frame(width: play.height, height: play.height)
                     }
                 }
                 .padding(.top, Metrics.space2)
@@ -854,6 +864,12 @@ public extension Metrics {
         isPad ? 280 : 180
         #endif
     }
+
+    /// Home's hero in a compact width (iPhone), as the TV app's: Play 156 × 48 and a 48pt
+    /// round My List button. A regular-size glass button pads its label by 12 at the sides
+    /// and 7 above and below, so the labels are 132 × 34 and 34 × 34.
+    public static let compactHeroPlay = CGSize(width: 156, height: 48)
+    public static let compactHeroLabel = CGSize(width: compactHeroPlay.width - 24, height: compactHeroPlay.height - 14)
 
     @MainActor static var isPadOrTV: Bool {
         #if os(tvOS)
