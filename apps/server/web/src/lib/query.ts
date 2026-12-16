@@ -55,6 +55,10 @@ export const queryKeys = {
   torboxAccount: ["admin", "torbox", "account"] as const,
   updateStatus: ["admin", "update"] as const,
   fs: (path: string | undefined) => ["admin", "fs", path ?? ""] as const,
+  catalogueAll: ["admin", "catalogue"] as const,
+  catalogueSearch: (params: { q?: string; source?: string; kind?: string; page?: number }) => ["admin", "catalogue", "search", params] as const,
+  catalogueTitle: (id: string) => ["admin", "catalogue", "title", id] as const,
+  catalogueEpisodes: (seasonId: string) => ["admin", "catalogue", "episodes", seasonId] as const,
 };
 
 /**

@@ -31,6 +31,12 @@ import { Households, type Household } from "./household";
 import { runtime } from "#runtime";
 import { globalFetch } from "./net";
 import { JOB_SCHEDULE, nextScheduledRun } from "./cloudSchedule";
+import { PostgresLeases } from "./leases";
+import { FetchOnce } from "./fetchOnce";
+import { ImageCopies } from "./images/copies";
+import { FolderImages, type ImageStore } from "./images/store";
+import { CatalogueEditor } from "./catalog/store/editor";
+import { CatalogueImporter } from "./catalog/store/importer";
 
 const log = logger("server");
 const MINUTE = 60_000;
@@ -48,6 +54,12 @@ export interface Services {
   households: Households;
   throttle: Throttle;
   cache: ApiCache;
+  /** Work done once across every server sharing the database (a title fetched, a picture copied). */
+  once: FetchOnce;
+  /** The server's copies of the catalogue's pictures. */
+  images: ImageCopies;
+  /** The catalogue tables: the backoffice's view of them, and imports from TMDB and AniList. */
+  catalogue: { editor: CatalogueEditor; importer: CatalogueImporter };
   progress: ProgressStore;
   sessions: SessionManager;
   subtitles: SubtitleService;
@@ -72,6 +84,8 @@ export interface ServiceOverrides {
   /** Run as another kind of server (tests: cloud, or cloud on Bun, in the same process). */
   profile?: DeploymentProfile;
   ffmpeg?: FfmpegInfo | null;
+  /** Where pictures are kept: the Worker's R2 bucket; on Bun, `<data dir>/images` on a home server. */
+  imageStore?: ImageStore | null;
 }
 
 export async function createServices(config: RuntimeConfig, overrides: ServiceOverrides = {}): Promise<Services> {
@@ -84,6 +98,10 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   await settings.load();
   const fetchImpl = overrides.fetch ?? globalFetch;
   const cache = new ApiCache(db);
+  const once = new FetchOnce(new PostgresLeases(db));
+  const imageStore = overrides.imageStore !== undefined ? overrides.imageStore : profile.localState ? new FolderImages(join(paths.root, "images")) : null;
+  const imageCopies = new ImageCopies(db, imageStore, once, fetchImpl);
+  const catalogue = { editor: new CatalogueEditor(db, imageCopies), importer: new CatalogueImporter(db, imageCopies) };
   const throttle = new Throttle(db);
   const auth = createAuth({ db, profile, secretKey: box.signingKey(), baseURL: process.env.STRATA_PUBLIC_URL || undefined, port: config.port });
   const hasAccounts = async () => (await db.select({ id: user.id }).from(user).limit(1)).length > 0;
@@ -159,6 +177,8 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   register("cleanTorbox", () => eachHousehold("TorBox cleanup", (h) => h.cleanTorbox()));
   // Catalog answers (TMDB, Kitsu, AniList) a month unused are only taking space.
   register("pruneCatalogCache", async () => ({ removed: await cache.prune() }));
+  // Copies of the pictures titles show, and of any asked for before there was a copy.
+  register("copyImages", () => imageCopies.copyWaiting());
   // Plays long over, old failed-attempt counts, and sign-ins and one-time links past their
   // expiry: a device's details (address, location) go with its sign-in, as /privacy says.
   register("pruneAuth", async () => {
@@ -232,7 +252,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   log.info(`Running as a ${profile.mode} server`);
 
   return {
-    config, profile, paths, db, settings, auth, households, throttle, cache, progress, sessions, subtitles, jobs, serverId, bonjour, updater, ffmpeg,
+    config, profile, paths, db, settings, auth, households, throttle, cache, once, images: imageCopies, catalogue, progress, sessions, subtitles, jobs, serverId, bonjour, updater, ffmpeg,
     ffmpegSetup: () => ffmpegSetup, hasAccounts, householdIds, startedAt: Date.now(), shutdown,
   };
 }

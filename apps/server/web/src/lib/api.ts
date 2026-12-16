@@ -21,6 +21,14 @@ import type {
   InvitationInfo,
   PlayReport,
   PlayLink,
+  ArtworkSlot,
+  CatalogueDetail,
+  CatalogueEpisode,
+  CatalogueKind,
+  CatalogueSource,
+  CatalogueTitleRow,
+  NewCatalogueTitle,
+  TitlePatch,
 } from "./types";
 
 export class ApiError extends Error {
@@ -54,11 +62,14 @@ export const isUnreachable = (err: unknown) => err instanceof ApiError && err.st
 export async function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (opts.auth !== false) Object.assign(headers, auth.headers());
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  // A file goes as it is (an uploaded picture); anything else as JSON.
+  const raw = body instanceof Blob;
+  if (raw) headers["Content-Type"] = body.type || "application/octet-stream";
+  else if (body !== undefined) headers["Content-Type"] = "application/json";
 
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(`/api${path}`, { method, headers, body: body === undefined ? undefined : raw ? body : JSON.stringify(body) });
   } catch {
     throw new ApiError("Can't reach the server", 0);
   }
@@ -153,6 +164,41 @@ export const api = {
   playReports: (limit = 50) => request<{ items: PlayReport[] }>("GET", `/admin/play-reports${q({ limit })}`),
   clearPlayReports: () => request<{ ok: true }>("DELETE", "/admin/play-reports"),
   logs: (limit = 500) => request<{ items: LogEntry[] }>("GET", `/admin/logs${q({ limit })}`),
+
+  /** The server's own catalogue (its admin): titles, their details, seasons, links and artwork. */
+  catalogue: {
+    search: (params: { q?: string; source?: CatalogueSource; kind?: CatalogueKind; page?: number }) =>
+      request<{ items: CatalogueTitleRow[]; total: number }>("GET", `/admin/catalogue/titles${q({ ...params })}`),
+    get: (id: string) => request<CatalogueDetail>("GET", `/admin/catalogue/titles/${encodeURIComponent(id)}`),
+    create: (input: NewCatalogueTitle) => request<{ id: string }>("POST", "/admin/catalogue/titles", input),
+    /** Brings a title in from TMDB or AniList (or finds it, if it's here already). */
+    import: (input: { source: "tmdb"; kind: CatalogueKind; id: number } | { source: "anilist"; id: number }) => request<{ id: string }>("POST", "/admin/catalogue/import", input),
+    update: (id: string, patch: TitlePatch) => request<CatalogueDetail>("PATCH", `/admin/catalogue/titles/${encodeURIComponent(id)}`, patch),
+    refresh: (id: string) => request<CatalogueDetail>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/refresh`),
+    remove: (id: string) => request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}`),
+    unlock: (id: string, field: string) => request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}/locks/${encodeURIComponent(field)}`),
+    addLink: (id: string, link: { provider: string; externalId: string; seasonNumber?: number | null; episodeOffset?: number }) =>
+      request<null>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/links`, link),
+    removeLink: (id: string, provider: string, externalId: string) =>
+      request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}/links/${encodeURIComponent(provider)}/${encodeURIComponent(externalId)}`),
+    addSeason: (id: string, input: { seasonNumber?: number; name?: string | null; airDate?: string | null; episodes?: number }) =>
+      request<{ id: string }>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/seasons`, input),
+    updateSeason: (seasonId: string, patch: { name?: string | null; overview?: string | null; airDate?: string | null }) =>
+      request<null>("PATCH", `/admin/catalogue/seasons/${encodeURIComponent(seasonId)}`, patch),
+    removeSeason: (seasonId: string) => request<null>("DELETE", `/admin/catalogue/seasons/${encodeURIComponent(seasonId)}`),
+    episodes: (seasonId: string) => request<{ items: CatalogueEpisode[] }>("GET", `/admin/catalogue/seasons/${encodeURIComponent(seasonId)}/episodes`),
+    addEpisodes: (seasonId: string, count: number) => request<null>("POST", `/admin/catalogue/seasons/${encodeURIComponent(seasonId)}/episodes`, { count }),
+    updateEpisode: (episodeId: string, patch: { episodeNumber?: number; name?: string | null; overview?: string | null; airDate?: string | null; runtimeMin?: number | null }) =>
+      request<null>("PATCH", `/admin/catalogue/episodes/${encodeURIComponent(episodeId)}`, patch),
+    removeEpisode: (episodeId: string) => request<null>("DELETE", `/admin/catalogue/episodes/${encodeURIComponent(episodeId)}`),
+    /** Chooses the picture for a slot; null goes back to the best fit. */
+    pick: (id: string, slot: ArtworkSlot, imageId: string | null) => request<null>("PUT", `/admin/catalogue/titles/${encodeURIComponent(id)}/artwork/${slot}`, { imageId }),
+    upload: (id: string, kind: "poster" | "backdrop" | "logo" | "banner", file: Blob) =>
+      request<{ id: string; width: number; height: number }>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/images${q({ kind })}`, file),
+    updateImage: (imageId: string, patch: { focusX?: number | null; focusY?: number | null; hidden?: boolean; language?: string | null }) =>
+      request<null>("PATCH", `/admin/catalogue/images/${encodeURIComponent(imageId)}`, patch),
+    removeImage: (imageId: string) => request<null>("DELETE", `/admin/catalogue/images/${encodeURIComponent(imageId)}`),
+  },
 };
 
 export function errorMessage(err: unknown): string {

@@ -12,6 +12,7 @@ Every merge to `main` deploys through Cloudflare's Workers Builds. To deploy by 
 cd deploy/cloudflare
 npx wrangler secret put DATABASE_URL         # Neon connection string (sslmode=require)
 npx wrangler secret put STRATA_SECRET_KEY    # openssl rand -base64 32 — keep it safe
+npx wrangler r2 bucket create strata-images  # the catalogue's pictures (once)
 DATABASE_URL='postgres://…' bash deploy.sh   # migrate, then deploy
 ```
 

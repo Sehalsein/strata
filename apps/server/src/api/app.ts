@@ -1,6 +1,6 @@
 import { etagJson } from "./etag";
 import { requestTiming } from "./timing";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
@@ -15,6 +15,7 @@ import { adminRoutes, serverAdminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { avatarRoutes } from "./routes/avatars";
 import { catalogRoutes } from "./routes/catalog";
+import { catalogueRoutes, imageRoutes, MAX_UPLOAD_BYTES } from "./routes/catalogue";
 import { streamRoutes } from "./routes/stream";
 import { systemRoutes } from "./routes/system";
 import { webHandler } from "../web/static";
@@ -39,8 +40,12 @@ export function createApp(services: Services) {
   app.use("/api/*", gzipJson());
   // After gzip (so it sees the plain JSON): unchanged answers go back as 304s.
   app.use("/api/*", etagJson());
-  // Nothing the apps or dashboard send is near this; a bigger body is refused before it's read.
-  app.use("/api/*", bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: "Request too large" }, 413) }));
+  // Nothing the apps or dashboard send is near this, but for a picture uploaded in the
+  // backoffice; a bigger body is refused before it's read.
+  const onError = (c: Context) => c.json({ error: "Request too large" }, 413);
+  const usual = bodyLimit({ maxSize: 1024 * 1024, onError });
+  const upload = bodyLimit({ maxSize: MAX_UPLOAD_BYTES, onError });
+  app.use("/api/*", (c, next) => (c.req.method === "POST" && /^\/api\/admin\/catalogue\/titles\/[^/]+\/images$/.test(c.req.path) ? upload : usual)(c, next));
 
   // Accounts, sign-in, households, members, invitations, TV codes (Better Auth).
   // Its rate limits count per client: it reads the address from a header only this
@@ -55,7 +60,9 @@ export function createApp(services: Services) {
   // so the public and stream routes must be registered first.
   app.route("/api", authRoutes);
   app.route("/api", avatarRoutes);
+  app.route("/api", imageRoutes);
   app.route("/api", streamRoutes);
+  app.route("/api/admin/catalogue", catalogueRoutes);
   app.route("/api/admin", systemRoutes);
   app.route("/api/admin", serverAdminRoutes);
   app.route("/api/admin", adminRoutes);

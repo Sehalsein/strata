@@ -509,19 +509,23 @@ export const playReports = pgTable(
 // MARK: - Catalogue
 
 // What Strata knows of films and shows, kept in the server's own database and filled from
-// TMDB as people ask for them: a title fetched once is there for every household after.
-// Nothing is kept as JSON: every list in a TMDB answer is a table of its own. Other
-// sites' ids for a title are links to it (`titleLinks`), so a show AniList lists season
-// by season is still one show here.
+// TMDB (or AniList) as people ask for them: a title fetched once is there for every
+// household after. The backoffice adds titles neither has and corrects the rest. Nothing
+// is kept as JSON: every list in an answer is a table of its own. Other sites' ids for a
+// title are links to it (`titleLinks`), so a show AniList lists season by season is still
+// one show here.
 
 export type TitleKind = "movie" | "show";
-/** Where a title's details come from: TMDB, or AniList for anime TMDB doesn't have. */
-export type TitleDataSource = "tmdb" | "anilist";
+/**
+ * Where a title's details come from, and are refreshed from: TMDB, AniList (anime TMDB
+ * doesn't have), or nowhere (`manual`: made and kept up in the backoffice).
+ */
+export type TitleDataSource = "tmdb" | "anilist" | "manual";
 
 /** A film series (TMDB's collections): "The Lord of the Rings Collection". */
 export const collections = pgTable("collections", {
   id: id(),
-  tmdbId: integer("tmdb_id").notNull().unique(),
+  tmdbId: integer("tmdb_id").unique(),
   name: text("name").notNull(),
   posterPath: text("poster_path"),
   backdropPath: text("backdrop_path"),
@@ -564,9 +568,27 @@ export const titles = pgTable(
     detailsAt: ms("details_at"),
     /** When they're old enough to fetch again (sooner for a show still airing). */
     refreshAfter: ms("refresh_after"),
+    /** When someone last changed it in the backoffice. */
+    editedAt: ms("edited_at"),
     updatedAt: ms("updated_at").notNull().$defaultFn(now),
   },
   (t) => [index("titles_due").on(t.refreshAfter)],
+);
+
+/**
+ * A title's fields someone set by hand in the backoffice (`title`, `releaseDate`…, as
+ * `titles` names them above): a refresh from TMDB or AniList leaves them as they are.
+ */
+export const titleLocks = pgTable(
+  "title_locks",
+  {
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    field: text("field").notNull(),
+    lockedAt: ms("locked_at").notNull().$defaultFn(now),
+  },
+  (t) => [primaryKey({ columns: [t.titleId, t.field] })],
 );
 
 /** A show's seasons; 0 holds the specials. */
@@ -671,10 +693,15 @@ export const titleTranslations = pgTable(
   (t) => [primaryKey({ columns: [t.titleId, t.language] })],
 );
 
-/** TMDB's genres, one row each, saying whether it's listed for films, shows or both. */
+/**
+ * Genres, one row each, saying whether it's listed for films, shows or both. `slug` is the
+ * name in lower case with dashes ("science-fiction"), so AniList's "Action" and TMDB's
+ * are one genre.
+ */
 export const genres = pgTable("genres", {
   id: id(),
-  tmdbId: integer("tmdb_id").notNull().unique(),
+  slug: text("slug").notNull().unique(),
+  tmdbId: integer("tmdb_id").unique(),
   name: text("name").notNull(),
   movie: boolean("movie").notNull().default(false),
   show: boolean("show").notNull().default(false),
@@ -729,7 +756,7 @@ export const certifications = pgTable(
 /** Cast and crew. Known from a credit at first; the rest when someone opens them. */
 export const people = pgTable("people", {
   id: id(),
-  tmdbId: integer("tmdb_id").notNull().unique(),
+  tmdbId: integer("tmdb_id").unique(),
   name: text("name").notNull(),
   biography: text("biography"),
   birthday: day("birthday"),
@@ -782,19 +809,93 @@ export const videos = pgTable(
   (t) => [primaryKey({ columns: [t.titleId, t.site, t.key] })],
 );
 
-/** Logos and other posters and backdrops; `language` null: no words in it. */
-export const titleImages = pgTable(
-  "title_images",
+export type ImageKind = "poster" | "backdrop" | "logo" | "still" | "banner" | "profile";
+/** Where a picture comes from: TMDB (`sourceRef` its file path), a URL (AniList's), or a backoffice upload. */
+export type ImageSource = "tmdb" | "anilist" | "url" | "upload";
+
+/**
+ * Every picture of a title (or of one of its seasons or episodes), or of a person: all
+ * TMDB has, in every language, AniList's, and those uploaded in the backoffice. What it is
+ * and how it's shaped is kept, so each place the apps show one gets one that fits (see
+ * catalog/store/artwork.ts). The files themselves are in `imageFiles`.
+ */
+export const images = pgTable(
+  "images",
+  {
+    id: id(),
+    titleId: uuid("title_id").references(() => titles.id, { onDelete: "cascade" }),
+    seasonId: uuid("season_id").references(() => seasons.id, { onDelete: "cascade" }),
+    episodeId: uuid("episode_id").references(() => episodes.id, { onDelete: "cascade" }),
+    personId: uuid("person_id").references(() => people.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<ImageKind>().notNull(),
+    source: text("source").$type<ImageSource>().notNull(),
+    sourceRef: text("source_ref").notNull(),
+    /** Of the full-size picture; null until known (TMDB doesn't give stills' sizes). */
+    width: integer("width"),
+    height: integer("height"),
+    /** The language of the words in it ("en"); null: there are none. */
+    language: text("language"),
+    voteAverage: real("vote_average"),
+    voteCount: integer("vote_count"),
+    /** The point to keep in view when it's cropped to another shape (0–1 across, down); null: the middle. */
+    focusX: real("focus_x"),
+    focusY: real("focus_y"),
+    /** Never shown (set in the backoffice). */
+    hidden: boolean("hidden").notNull().default(false),
+    addedAt: ms("added_at").notNull().$defaultFn(now),
+  },
+  (t) => [
+    uniqueIndex("images_title_source").on(t.titleId, t.source, t.sourceRef).where(sql`title_id IS NOT NULL`),
+    uniqueIndex("images_person_source").on(t.personId, t.source, t.sourceRef).where(sql`person_id IS NOT NULL`),
+    index("images_season").on(t.seasonId),
+    index("images_episode").on(t.episodeId),
+  ],
+);
+
+/**
+ * Copies of a picture kept by this server (images/), one per size: TMDB's size names
+ * ("w342", "original"); "original" alone for one that has no others. A row with no
+ * `storageKey` is waiting to be copied (the `copyImages` job, or the first request for it).
+ */
+export const imageFiles = pgTable(
+  "image_files",
+  {
+    imageId: uuid("image_id")
+      .notNull()
+      .references(() => images.id, { onDelete: "cascade" }),
+    size: text("size").notNull(),
+    storageKey: text("storage_key"),
+    contentType: text("content_type"),
+    width: integer("width"),
+    height: integer("height"),
+    bytes: integer("bytes"),
+    storedAt: ms("stored_at"),
+    attempts: integer("attempts").notNull().default(0),
+    error: text("error"),
+    nextTryAt: ms("next_try_at").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.imageId, t.size] }), index("image_files_waiting").on(t.nextTryAt).where(sql`storage_key IS NULL`)],
+);
+
+/**
+ * The picture someone chose in the backoffice for one of the places a title's artwork
+ * shows (`slot`: poster, cover_portrait…, see catalog/store/artwork.ts). No row: the best
+ * fit is picked from what the images are.
+ */
+export const artworkPicks = pgTable(
+  "artwork_picks",
   {
     titleId: uuid("title_id")
       .notNull()
       .references(() => titles.id, { onDelete: "cascade" }),
-    kind: text("kind").$type<"logo" | "poster" | "backdrop">().notNull(),
-    path: text("path").notNull(),
-    language: text("language"),
-    voteAverage: real("vote_average"),
+    slot: text("slot").notNull(),
+    imageId: uuid("image_id")
+      .notNull()
+      .references(() => images.id, { onDelete: "cascade" }),
+    pickedBy: text("picked_by").references(() => user.id, { onDelete: "set null" }),
+    pickedAt: ms("picked_at").notNull().$defaultFn(now),
   },
-  (t) => [primaryKey({ columns: [t.titleId, t.kind, t.path] })],
+  (t) => [primaryKey({ columns: [t.titleId, t.slot] })],
 );
 
 /** TMDB's "more like this", in its order. */

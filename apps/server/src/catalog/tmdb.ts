@@ -229,6 +229,34 @@ export class Tmdb {
     return this.get<TmdbPage>("/movie/now_playing", { region, ...(page > 1 ? { page: String(page) } : {}) }, 6 * HOUR);
   }
 
+  /**
+   * Everything about a title for the catalogue tables, in one request: its text in English
+   * (other languages come as translations) and every picture TMDB has, in every language.
+   * Not kept in `api_cache`: the tables are the copy.
+   */
+  catalogueTitle<T>(kind: "movie" | "show", id: number): Promise<T> {
+    assertTmdbId(id);
+    const ratings = kind === "movie" ? "release_dates" : "content_ratings";
+    return this.uncached<T>(`/${kind === "movie" ? "movie" : "tv"}/${id}`, { append_to_response: `credits,recommendations,${ratings},external_ids,videos,images,translations` });
+  }
+  /** A season's episodes and every poster of it, for the catalogue tables. */
+  catalogueSeason<T>(showId: number, season: number): Promise<T> {
+    assertTmdbId(showId);
+    assertTmdbId(season, true);
+    return this.uncached<T>(`/tv/${showId}/season/${season}`, { append_to_response: "images" });
+  }
+
+  private async uncached<T>(path: string, params: Record<string, string>): Promise<T> {
+    const key = this.getKey();
+    if (!key) throw new TmdbError("The movie catalog isn't set up yet. Add a TMDB key in the server dashboard.", 503);
+    try {
+      return await timed("tmdb", () => this.fetch<T>(path, params, key));
+    } catch (err) {
+      if (err instanceof TmdbError) throw err;
+      throw new TmdbError("The movie catalog isn't responding. Try again in a moment.", 502);
+    }
+  }
+
   private async get<T>(path: string, params: Record<string, string>, ttl: number): Promise<T> {
     const key = this.getKey();
     if (!key) throw new TmdbError("The movie catalog isn't set up yet. Add a TMDB key in the server dashboard.", 503);

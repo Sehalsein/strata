@@ -110,6 +110,7 @@ db/                        bundled Postgres (PGlite), unless DATABASE_URL is set
 secret.key                 encrypts the TorBox/TMDB/OMDb keys stored in the DB
 backups/                   daily DB backups and one before every update (last 10 kept)
 cache/transcode/           HLS segments (cleaned when sessions end)
+images/                    the catalogue's pictures the server keeps (see below)
 logs/
 ```
 
@@ -130,15 +131,44 @@ the data unless it is deleted explicitly. Media folders can be network shares.
 - `media_items`, `api_cache` (TMDB/OMDb answers shared by all households)
 - `progress`, `continue_hidden`, `watchlist`
 - `play_sessions`, `auth_attempts`
-- The catalogue (migration 11; the catalog code doesn't read it yet): `titles`, `seasons`,
-  `episodes`, `collections`, `title_links` (other sites' ids, an anime season AniList
-  lists on its own pointing at that season), `season_numbering`, translations, genres,
-  `certifications`, `people`, `credits`, `videos`, `title_images`, `recommendations`,
-  `lists`/`list_items` (rails), `searches`/`search_results`, `sync_state`. Ids are UUID v7
-  made by the app (`db/uuid7.ts`).
+- The catalogue (migration 11; the apps' catalog code doesn't read it yet, the backoffice
+  does): `titles`, `seasons`, `episodes`, `collections`, `title_links` (other sites' ids,
+  an anime season AniList lists on its own pointing at that season), `season_numbering`,
+  translations, genres, `certifications`, `people`, `credits`, `videos`,
+  `recommendations`, `lists`/`list_items` (rails), `searches`/`search_results`,
+  `sync_state`. Ids are UUID v7 made by the app (`db/uuid7.ts`).
+  - A title's `data_source` is where its details come from: `tmdb`, `anilist` (anime TMDB
+    lacks) or `manual` (made in the backoffice, never refreshed). `title_locks` lists the
+    fields someone changed on a TMDB or AniList title; refreshes leave those alone.
+  - `images`: every picture of a title, season, episode or person (all of TMDB's, in every
+    language), with what the ranking needs: kind, size, the language of any words in it,
+    votes, a focus point to crop around, hidden. `image_files`: the copies the server
+    keeps, per size, and those waiting to be copied. `artwork_picks`: the picture chosen
+    for a slot.
 - `fetch_leases`: who's fetching what, so a title or rail many ask for at once is fetched
   once across every server on the database. `FetchOnce` (`src/fetchOnce.ts`) does the
   asking, over any `LeaseStore` (`src/leases.ts`: Postgres, or memory for one process).
+
+## Catalogue artwork
+
+The apps show a title's artwork in five slots, each with its own shape
+(`src/catalog/store/artwork.ts`): the poster (2:3, words wanted), the portrait and landscape
+covers under the logo (words unwanted), the landscape card (16:9, the name wanted) and the
+logo (in a language the viewer reads). Without a pick, the best fit fills a slot: the right
+kind, then words or none as the slot wants, then shape, size, and TMDB's votes.
+
+Pictures are served at `/api/images/:id/:size` (`src/images/copies.ts`): the server's copy,
+or a redirect to TMDB or AniList while one is made in the background. Copies are made ahead
+of time only for each slot's pick or best fit; the rest are copied the first time an app
+asks (a big title has hundreds of pictures on TMDB). The `copyImages` job works through
+what's waiting, retrying failures with backoff. Where copies go (`src/images/store.ts`):
+
+- **Home**: the data folder's `images/`.
+- **Cloud**: the R2 bucket bound as `IMAGES` (`strata-images`). A deploy without it keeps
+  no copies, and its pictures load from TMDB and AniList.
+
+Uploads (PNG, JPEG, WebP, up to 25 MB) are only ever kept on the server, so they need one
+of these.
 
 ## Source resolution
 
@@ -313,6 +343,11 @@ Like Jellyfin, a home server is a headless process configured from a browser.
 - **Household**: overview, library (folders, unmatched files, manual TMDB fix-up), members
   and invitations, devices, settings and keys.
 - **Server** (server admin): status, households, logs, updates.
+- **Catalogue** (server admin, `/backoffice/catalogue`): find titles by name or id, bring
+  them in from TMDB or AniList, or make ones neither has. On a title: details (changing
+  one locks it against refreshes), artwork (choose each slot's picture, set focus points,
+  hide, upload), seasons and episodes (unless TMDB's), links (an AniList entry as a
+  season of a TMDB show), cast and the rest read-only. API: `/api/admin/catalogue`.
 - Secrets are stored server-side, encrypted at rest.
 - Watching in the browser is out of scope.
 
@@ -334,6 +369,7 @@ the database, since any instance may run it.
 | `checkUpdates` | self-updating servers, every 6 h |
 | `backupDatabase` | home, daily |
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds` | daily |
+| `copyImages` | every 15 min (nothing to do where no pictures are kept) |
 
 ## Builds and updates
 

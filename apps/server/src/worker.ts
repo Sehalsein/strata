@@ -9,6 +9,7 @@ import { createApp } from "./api/app";
 import { closeScope, drainScope, requestScope, type RequestScope } from "./runtime/workers";
 import { CRON_JOBS } from "./cloudSchedule";
 import type { Services } from "./services";
+import { R2Images, type R2BucketLike } from "./images/store";
 
 import type { ExecutionContext, RateLimit, ScheduledController } from "@cloudflare/workers-types/index";
 
@@ -47,6 +48,8 @@ interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   /** Requests per client per minute, checked at the edge (wrangler.jsonc `ratelimits`). */
   EDGE_LIMIT?: RateLimit;
+  /** Where the catalogue's pictures are kept (wrangler.jsonc `r2_buckets`). None: they come from TMDB and AniList. */
+  IMAGES?: R2BucketLike;
 }
 
 type Booted = { services: Services; app: ReturnType<typeof createApp> };
@@ -71,7 +74,7 @@ async function boot(env: Env): Promise<Booted> {
   const { createServices } = await import("./services");
   const { parseArgs } = await import("./config");
   const { config } = parseArgs([]);
-  const services = await createServices(config, { ffmpeg: null });
+  const services = await createServices(config, { ffmpeg: null, imageStore: env.IMAGES ? new R2Images(env.IMAGES) : null });
   booted ??= { services, app: createApp(services) };
   return booted;
 }

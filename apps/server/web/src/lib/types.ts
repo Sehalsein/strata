@@ -504,3 +504,158 @@ export interface PageLayout {
   title: string;
   rows: PageRow[];
 }
+
+// MARK: Catalogue (backoffice)
+
+export type CatalogueSource = "tmdb" | "anilist" | "manual";
+export type CatalogueKind = "movie" | "show";
+
+/** A title in the backoffice's catalogue search. */
+export interface CatalogueTitleRow {
+  id: string;
+  kind: CatalogueKind;
+  dataSource: CatalogueSource;
+  title: string;
+  originalTitle: string;
+  releaseDate: string | null;
+  isAnime: boolean;
+  /** "stub": only what a list or search gave; "full": all its details. */
+  detailLevel: "stub" | "full";
+  editedAt: number | null;
+  updatedAt: number;
+  posterUrl: string | null;
+}
+
+export interface CatalogueTitle {
+  id: string;
+  kind: CatalogueKind;
+  dataSource: CatalogueSource;
+  isAnime: boolean;
+  title: string;
+  originalTitle: string;
+  originalLanguage: string | null;
+  overview: string | null;
+  tagline: string | null;
+  releaseDate: string | null;
+  lastAirDate: string | null;
+  status: string | null;
+  runtimeMin: number | null;
+  posterPath: string | null;
+  backdropPath: string | null;
+  popularity: number | null;
+  voteAverage: number | null;
+  voteCount: number | null;
+  adult: boolean;
+  detailLevel: "stub" | "full";
+  detailsAt: number | null;
+  refreshAfter: number | null;
+  editedAt: number | null;
+  updatedAt: number;
+}
+
+/** The fields the backoffice may change; changing one on a TMDB or AniList title locks it. */
+export const EDITABLE_FIELDS = ["title", "originalTitle", "originalLanguage", "overview", "tagline", "releaseDate", "lastAirDate", "status", "runtimeMin", "isAnime", "adult"] as const;
+export type EditableField = (typeof EDITABLE_FIELDS)[number];
+export type TitlePatch = Partial<Pick<CatalogueTitle, EditableField | "kind">>;
+
+export type ImageKind = "poster" | "backdrop" | "logo" | "still" | "banner" | "profile";
+export type ArtworkSlot = "poster" | "cover_portrait" | "cover_landscape" | "card_landscape" | "logo";
+
+export interface CatalogueImage {
+  id: string;
+  titleId: string | null;
+  seasonId: string | null;
+  episodeId: string | null;
+  kind: ImageKind;
+  source: "tmdb" | "anilist" | "url" | "upload";
+  sourceRef: string;
+  width: number | null;
+  height: number | null;
+  language: string | null;
+  voteAverage: number | null;
+  voteCount: number | null;
+  focusX: number | null;
+  focusY: number | null;
+  hidden: boolean;
+  addedAt: number;
+  /** A season's poster: its number; null for the title's own. */
+  seasonNumber: number | null;
+  url: string;
+  largeUrl: string;
+  /** The server's copies of it, by size. */
+  copies: { size: string; stored: boolean; bytes: number | null; error: string | null }[];
+}
+
+/** One of the places the apps show a title's artwork, and the picture there. */
+export interface ArtworkSlotInfo {
+  slot: ArtworkSlot;
+  label: string;
+  description: string;
+  kinds: ImageKind[];
+  /** Width over height where it's shown; null: any. */
+  aspect: number | null;
+  text: "prefer" | "avoid" | "language";
+  minWidth: number;
+  sizes: string[];
+  /** Chosen in the backoffice. */
+  picked: string | null;
+  /** The best fit, used when none is picked. */
+  auto: string | null;
+}
+
+export interface CatalogueLink {
+  provider: string;
+  externalId: string;
+  seasonNumber: number | null;
+  episodeOffset: number;
+}
+
+export interface CatalogueSeason {
+  id: string;
+  seasonNumber: number;
+  name: string | null;
+  airDate: string | null;
+  episodeCount: number | null;
+  episodes: number;
+}
+
+export interface CatalogueEpisode {
+  id: string;
+  seasonId: string;
+  episodeNumber: number;
+  absoluteNumber: number | null;
+  tmdbId: number | null;
+  name: string | null;
+  overview: string | null;
+  airDate: string | null;
+  runtimeMin: number | null;
+}
+
+export interface CatalogueDetail {
+  title: CatalogueTitle;
+  locks: EditableField[];
+  links: CatalogueLink[];
+  genres: { id: string; slug: string; name: string }[];
+  seasons: CatalogueSeason[];
+  images: CatalogueImage[];
+  /** How many episode stills it has (not listed). */
+  stills: number;
+  artwork: ArtworkSlotInfo[];
+  certifications: { country: string; rating: string; seasonId: string | null }[];
+  credits: { role: string; ord: number; name: string; character: string | null; job: string | null }[];
+  videos: { site: string; key: string; type: string | null; name: string | null; official: boolean }[];
+  translations: string[];
+  /** Where the server keeps its copies of pictures: null, it doesn't (they load from the source). */
+  storage: "folder" | "r2" | "memory" | null;
+}
+
+export interface NewCatalogueTitle {
+  kind: CatalogueKind;
+  title: string;
+  originalTitle?: string;
+  overview?: string | null;
+  releaseDate?: string | null;
+  isAnime?: boolean;
+  originalLanguage?: string | null;
+  links?: { provider: string; externalId: string }[];
+}

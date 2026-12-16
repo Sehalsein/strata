@@ -324,14 +324,15 @@ export const migrations: string[] = [
   );
   ALTER TABLE "user" ADD COLUMN profile_pin TEXT;
   `,
-  /* 11: the catalogue — titles, their seasons and episodes, other sites' ids for them, and
-     the lists and searches that name them — filled from TMDB as people ask for them. Ids
-     are UUID v7, made by the app (uuid7.ts). Dates of release and airing are DATE. Times
-     are milliseconds, except fetch_leases.until: that's the database's clock, the one
-     every server sharing it agrees on. */ `
+  /* 11: the catalogue — titles, their seasons and episodes, other sites' ids for them,
+     their pictures, and the lists and searches that name them — filled from TMDB or
+     AniList as people ask for them, or by hand in the backoffice. Ids are UUID v7, made by
+     the app (uuid7.ts). Dates of release and airing are DATE. Times are milliseconds,
+     except fetch_leases.until: that's the database's clock, the one every server sharing
+     it agrees on. */ `
   CREATE TABLE collections (
     id UUID PRIMARY KEY,
-    tmdb_id INTEGER NOT NULL UNIQUE,
+    tmdb_id INTEGER UNIQUE,
     name TEXT NOT NULL,
     poster_path TEXT,
     backdrop_path TEXT
@@ -339,7 +340,7 @@ export const migrations: string[] = [
   CREATE TABLE titles (
     id UUID PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('movie', 'show')),
-    data_source TEXT NOT NULL CHECK (data_source IN ('tmdb', 'anilist')),
+    data_source TEXT NOT NULL CHECK (data_source IN ('tmdb', 'anilist', 'manual')),
     is_anime BOOLEAN NOT NULL DEFAULT FALSE,
     title TEXT NOT NULL,
     original_title TEXT NOT NULL,
@@ -362,9 +363,16 @@ export const migrations: string[] = [
     detail_level TEXT NOT NULL DEFAULT 'stub' CHECK (detail_level IN ('stub', 'full')),
     details_at BIGINT,
     refresh_after BIGINT,
+    edited_at BIGINT,
     updated_at BIGINT NOT NULL
   );
   CREATE INDEX titles_due ON titles(refresh_after);
+  CREATE TABLE title_locks (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    field TEXT NOT NULL,
+    locked_at BIGINT NOT NULL,
+    PRIMARY KEY (title_id, field)
+  );
   CREATE TABLE seasons (
     id UUID PRIMARY KEY,
     title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
@@ -424,7 +432,8 @@ export const migrations: string[] = [
   );
   CREATE TABLE genres (
     id UUID PRIMARY KEY,
-    tmdb_id INTEGER NOT NULL UNIQUE,
+    slug TEXT NOT NULL UNIQUE,
+    tmdb_id INTEGER UNIQUE,
     name TEXT NOT NULL,
     movie BOOLEAN NOT NULL DEFAULT FALSE,
     show BOOLEAN NOT NULL DEFAULT FALSE
@@ -451,7 +460,7 @@ export const migrations: string[] = [
   CREATE UNIQUE INDEX certifications_season ON certifications(season_id, country) WHERE season_id IS NOT NULL;
   CREATE TABLE people (
     id UUID PRIMARY KEY,
-    tmdb_id INTEGER NOT NULL UNIQUE,
+    tmdb_id INTEGER UNIQUE,
     name TEXT NOT NULL,
     biography TEXT,
     birthday DATE,
@@ -484,13 +493,52 @@ export const migrations: string[] = [
     published_at BIGINT,
     PRIMARY KEY (title_id, site, key)
   );
-  CREATE TABLE title_images (
-    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('logo', 'poster', 'backdrop')),
-    path TEXT NOT NULL,
+  CREATE TABLE images (
+    id UUID PRIMARY KEY,
+    title_id UUID REFERENCES titles(id) ON DELETE CASCADE,
+    season_id UUID REFERENCES seasons(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE,
+    person_id UUID REFERENCES people(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('poster', 'backdrop', 'logo', 'still', 'banner', 'profile')),
+    source TEXT NOT NULL CHECK (source IN ('tmdb', 'anilist', 'url', 'upload')),
+    source_ref TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
     language TEXT,
     vote_average REAL,
-    PRIMARY KEY (title_id, kind, path)
+    vote_count INTEGER,
+    focus_x REAL CHECK (focus_x BETWEEN 0 AND 1),
+    focus_y REAL CHECK (focus_y BETWEEN 0 AND 1),
+    hidden BOOLEAN NOT NULL DEFAULT FALSE,
+    added_at BIGINT NOT NULL,
+    CHECK ((title_id IS NULL) <> (person_id IS NULL))
+  );
+  CREATE UNIQUE INDEX images_title_source ON images(title_id, source, source_ref) WHERE title_id IS NOT NULL;
+  CREATE UNIQUE INDEX images_person_source ON images(person_id, source, source_ref) WHERE person_id IS NOT NULL;
+  CREATE INDEX images_season ON images(season_id);
+  CREATE INDEX images_episode ON images(episode_id);
+  CREATE TABLE image_files (
+    image_id UUID NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    size TEXT NOT NULL,
+    storage_key TEXT,
+    content_type TEXT,
+    width INTEGER,
+    height INTEGER,
+    bytes INTEGER,
+    stored_at BIGINT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    next_try_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (image_id, size)
+  );
+  CREATE INDEX image_files_waiting ON image_files(next_try_at) WHERE storage_key IS NULL;
+  CREATE TABLE artwork_picks (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    slot TEXT NOT NULL,
+    image_id UUID NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    picked_by TEXT REFERENCES "user"(id) ON DELETE SET NULL,
+    picked_at BIGINT NOT NULL,
+    PRIMARY KEY (title_id, slot)
   );
   CREATE TABLE recommendations (
     title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
