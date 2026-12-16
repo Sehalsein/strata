@@ -4,6 +4,7 @@ import { apiCache } from "../db/schema";
 import { logger } from "../log";
 import { SharedWork } from "../inFlight";
 import { runtime } from "#runtime";
+import type { EdgeCache } from "../runtime/types";
 
 const log = logger("cache");
 
@@ -40,9 +41,10 @@ const DAY = 24 * 60 * 60_000;
 /**
  * Every outside service's answers (TMDB, OMDb, AniList, Kitsu…), kept in the database
  * (`api_cache`), so they survive restarts and are shared by every server on the same
- * database, with the most used held in memory. Identical lookups in flight share one
- * request; stale answers are served at once and refreshed behind; failures back off;
- * "not found" can be remembered too.
+ * database, with the most used held in memory. On Workers, whose instances rarely live
+ * long enough for memory to help, a copy in the data center (`runtime.edgeCache`) is read
+ * before the database. Identical lookups in flight share one request; stale answers are
+ * served at once and refreshed behind; failures back off; "not found" can be remembered too.
  */
 export class ApiCache {
   private memo = new Map<string, Entry>();
@@ -50,11 +52,14 @@ export class ApiCache {
   private inflight = new SharedWork<string, unknown>();
   private failedAt = new Map<string, number>();
 
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly edge: EdgeCache | null = runtime.edgeCache ?? null,
+  ) {}
 
   /** The answer for `key`: cached when fresh enough, else from `fetch` (stored as returned). */
   async get<T>(key: string, options: CacheOptions, fetch: () => Promise<T>): Promise<T> {
-    const entry = await this.read(key);
+    const entry = await this.read(key, { freshFor: options.ttl });
     const age = entry ? Date.now() - entry.fetchedAt : Infinity;
     if (entry && isMissing(entry.value)) {
       if (age < (options.missingTtl ?? 0)) throw new CachedMissing(entry.value.message);
@@ -70,21 +75,36 @@ export class ApiCache {
     return this.inflight.get(key, () => this.fetch(key, options, fetch)) as Promise<T>;
   }
 
-  /** Reads a cached answer, if any (memory, then the database). */
-  async read(key: string): Promise<Entry | null> {
+  /**
+   * Reads a cached answer, if any: from memory, then the data center's copy (Workers),
+   * then the database. A data-center copy older than `freshFor` is checked against the
+   * database, which another data center may have refreshed. `edge: false` skips the
+   * data-center copy, for values changed in place (a counter) that it would hold back.
+   */
+  async read(key: string, opts: { freshFor?: number; edge?: boolean } = {}): Promise<Entry | null> {
     const hit = this.memo.get(key);
     if (hit) {
       this.memo.delete(key);
       this.memo.set(key, hit);
       return hit;
     }
+    const edge = opts.edge === false ? null : this.edge;
+    const near = edge ? await edge.get(key).catch(() => null) : null;
+    if (near) {
+      const fresh = opts.freshFor === undefined || Date.now() - near.fetchedAt < opts.freshFor;
+      // Too old for this caller: the database's copy is used only if it's newer, which
+      // asking costs a few bytes rather than the whole answer.
+      const newer = fresh ? undefined : (await this.db.select({ fetchedAt: apiCache.fetchedAt }).from(apiCache).where(eq(apiCache.key, key)))[0];
+      if (!newer || newer.fetchedAt <= near.fetchedAt) return this.remember(key, { fetchedAt: near.fetchedAt, value: JSON.parse(near.json) });
+    }
     const [row] = await this.db.select().from(apiCache).where(eq(apiCache.key, key));
     if (!row) return null;
+    if (edge) runtime.background(edge.put(key, { fetchedAt: row.fetchedAt, json: row.json }));
     return this.remember(key, { fetchedAt: row.fetchedAt, value: JSON.parse(row.json) });
   }
 
-  /** Stores an answer. */
-  async write(key: string, value: unknown): Promise<void> {
+  /** Stores an answer (`edge: false`: not in the data center's copy; see `read`). */
+  async write(key: string, value: unknown, opts: { edge?: boolean } = {}): Promise<void> {
     const fetchedAt = Date.now();
     const json = JSON.stringify(value);
     this.remember(key, { fetchedAt, value });
@@ -93,6 +113,7 @@ export class ApiCache {
     } catch (err) {
       log.warn(`Couldn't store ${key}`, err);
     }
+    if (opts.edge !== false && this.edge) runtime.background(this.edge.put(key, { fetchedAt, json }));
   }
 
   /** Drops answers older than `maxAge`. Returns how many. */
