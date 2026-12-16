@@ -148,6 +148,7 @@ struct BrowseView: View {
                             ForEach(items.prefix(Metrics.railLimit)) { card in
                                 NavigationLink(value: card.route) { PosterCardLabel(card: card) }
                                     .cardButtonStyle()
+                                    .zoomSource(card.route)
                             }
                         }
                     }
@@ -274,7 +275,7 @@ struct BrowseListView: View {
             case .loaded(let cards):
                 PosterGrid {
                     ForEach(cards) { card in
-                        NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle()
+                        NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
                     }
                 }
                 .padding(.vertical, Metrics.space4)
@@ -462,7 +463,7 @@ struct SearchView: View {
                 } else {
                     PosterGrid(inset: Self.gridInset) {
                         ForEach(cards) { card in
-                            NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle()
+                            NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
                         }
                     }
                     .padding(.vertical, Metrics.space4)
@@ -544,7 +545,7 @@ struct SearchView: View {
         if !trending.isEmpty {
             Rail(String(localized: "Trending", bundle: .module)) {
                 ForEach(trending) { card in
-                    NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle()
+                    NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle().zoomSource(card.route)
                 }
             }
             .padding(.vertical, Metrics.space4)
@@ -597,7 +598,7 @@ struct ShelfGridView: View {
             TVPageHeader(title: shelf.title)
             PosterGrid {
                 ForEach(shelf.items) { card in
-                    NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle()
+                    NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
                 }
             }
             .padding(.vertical, Metrics.space4)
@@ -634,7 +635,7 @@ struct MyListView: View {
             case .loaded(let cards):
                 PosterGrid {
                     ForEach(cards) { card in
-                        NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle()
+                        NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
                             .contextMenu {
                                 Button(role: .destructive) {
                                     Task { await remove(card) }

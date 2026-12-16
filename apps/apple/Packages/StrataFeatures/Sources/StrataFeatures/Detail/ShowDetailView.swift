@@ -142,7 +142,7 @@ struct ShowDetailView: View {
             if !show.recommendations.isEmpty {
                 Rail(String(localized: "More Like This", bundle: .module)) {
                     ForEach(show.recommendations) { card in
-                        NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle()
+                        NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle().zoomSource(card.route)
                     }
                 }
             }

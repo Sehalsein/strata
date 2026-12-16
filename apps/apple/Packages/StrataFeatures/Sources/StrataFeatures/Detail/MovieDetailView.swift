@@ -125,7 +125,7 @@ struct MovieDetailView: View {
             if !movie.recommendations.isEmpty {
                 Rail(String(localized: "More Like This", bundle: .module)) {
                     ForEach(movie.recommendations) { card in
-                        NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle()
+                        NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle().zoomSource(card.route)
                     }
                 }
             }
@@ -237,7 +237,7 @@ struct RelatedRail: View {
         if !titles.isEmpty {
             Rail(String(localized: "Other Seasons", bundle: .module)) {
                 ForEach(titles) { card in
-                    NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle()
+                    NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle().zoomSource(card.route)
                 }
             }
         }

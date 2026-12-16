@@ -250,6 +250,7 @@ struct ShelfRail: View {
                         }
                     }
                     .cardButtonStyle()
+                    .zoomSource(card.route)
                 }
             }
         }
@@ -373,6 +374,7 @@ struct ComingUpRail: View {
                 ForEach(episodes) { episode in
                     NavigationLink(value: Route.title(episode.ref)) { ComingUpCard(episode: episode) }
                         .cardButtonStyle()
+                        .zoomSource(Route.title(episode.ref))
                 }
             }
         }
@@ -433,6 +435,8 @@ struct HeroCarousel: View {
     @State private var index = 0
     /// Counts the changes of title, so the incoming picture draws over the outgoing one.
     @State private var turn = 0
+    /// A title's page grows out of the hero when its picture is tapped.
+    @State private var zoom = UUID()
     /// Only moves on while it's on screen and the app is active: Home stays alive under
     /// other tabs and pushed pages (`onScreen`), and on the TV the page stack isn't lazy,
     /// so scrolling down to the rails doesn't take the hero away (`inView`).
@@ -595,10 +599,10 @@ struct HeroCarousel: View {
             hero(card, layers: .info)
                 .id(card.id)
                 .transition(Self.infoChange)
-                .accessibilityAction(named: card.type == .movie ? Text("Go to Movie", bundle: .module) : Text("Go to Show", bundle: .module)) { pushRoute(card.route) }
+                .accessibilityAction(named: card.type == .movie ? Text("Go to Movie", bundle: .module) : Text("Go to Show", bundle: .module)) { pushRoute(card.route, zoomFrom: zoom) }
         }
         .contentShape(Rectangle())
-        .onTapGesture { pushRoute(card.route) }
+        .onTapGesture { pushRoute(card.route, zoomFrom: zoom) }
         // Alongside the page's own scrolling, which takes the up and down.
         .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded(swiped))
         // Clipped at the sides only, so the art can stretch up into a pulled-down page.
@@ -607,6 +611,7 @@ struct HeroCarousel: View {
         .containerRelativeFrame(.vertical) { length, _ in
             HeroLayout.height(featured: roomy, regular: roomy, container: length)
         }
+        .zoomSource(id: zoom)
     }
 
     /// Timed from the TV app's: the picture crossfades over about a quarter of a second,
