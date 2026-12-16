@@ -422,6 +422,7 @@ extension View {
                 case .show: ShowDetailView(ref: ref)
                 }
             case .browse(let type, let list): BrowseListView(type: type, list: list)
+            case .genre(let type, let genre): BrowseView(type: type, genre: genre)
             case .animeList(let id, let title): AnimeListView(id: id, title: title)
             case .rowList(let path, let title): AnimeListView(id: path, title: title, fullRow: true)
             case .shelf(let shelf): ShelfGridView(shelf: shelf)
