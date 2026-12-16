@@ -133,16 +133,17 @@ the data unless it is deleted explicitly. Media folders can be network shares.
   as the apps name titles (TMDB or AniList id), each also pointing at the catalogue's
   title (and episode) since migration 12 (see "Catalogue" below)
 - `play_sessions`, `auth_attempts`
-- The catalogue (migrations 11 and 12; what the apps and the backoffice read): `titles`,
-  `seasons`, `episodes`, `collections`, `title_links` (other sites' ids, an anime season
-  AniList lists on its own pointing at that season), `season_numbering`, translations,
-  genres, `certifications`, `title_releases` (a film's releases by country and type),
-  `people`, `credits`, `videos`, `recommendations`, `lists`/`list_items` (rails),
-  `searches`/`search_results`, `sync_state`. Ids are UUID v7 made by the app
-  (`db/uuid7.ts`).
-  - A title's `data_source` is where its details come from: `tmdb`, `anilist` (anime TMDB
-    lacks) or `manual` (made in the backoffice, never refreshed). `title_locks` lists the
-    fields someone changed on a TMDB or AniList title; refreshes leave those alone.
+- The catalogue (migrations 11, 12 and 14; what the apps and the backoffice read):
+  `titles`, `seasons`, `episodes`, `collections`, `title_links` (other sites' ids, an
+  anime season AniList or Kitsu lists on its own pointing at that season, with when each
+  was last fetched), `season_numbering`, translations, genres, `certifications`,
+  `title_releases` (a film's releases by country and type), `people`, `credits`, `videos`,
+  `recommendations`, `lists`/`list_items` (rails), `searches`/`search_results`,
+  `sync_state`. Ids are UUID v7 made by the app (`db/uuid7.ts`).
+  - `title_sources`, `season_sources`, `episode_sources`: what each site says about a
+    title, season or episode (`tmdb`, `anilist`, `kitsu`), plus `manual` for what someone
+    set in the backoffice. `titles`, `seasons` and `episodes` hold the merge of these
+    (see "Catalogue sources" below); genres and videos are kept per site too.
   - `images`: every picture of a title, season, episode or person (all of TMDB's, in every
     language), with what the ranking needs: kind, size, the language of any words in it,
     votes, a focus point to crop around, hidden. `image_files`: the copies the server
@@ -179,6 +180,33 @@ household's own key. A household's `Tmdb` is a `CatalogueTmdb`
 - **When it can't answer** (TMDB hasn't got the title, or an import failed), the cached
   TMDB answer is tried instead (`api_cache`). People, genres and look-ups by other sites'
   ids are still TMDB's, cached.
+
+### Catalogue sources
+
+A title can be linked to several sites at once: a show to TMDB, and each of its seasons to
+the AniList, Kitsu and MAL entries for that season. Each site's details are kept apart
+(`*_sources`) and merged into the row the apps read (`src/catalog/store/sources.ts`):
+
+- **Which wins**: per field, the first site that has a value, in the order manual, TMDB,
+  AniList, Kitsu. An anime's episode air dates go manual, AniList, TMDB, Kitsu (AniList
+  keeps Japanese air dates; TMDB often has a dub's). A season's episode count is the most
+  any site lists. Genres shown are the first site's that has any.
+- **Hand edits** are the `manual` source. They win until cleared, which gives the field
+  back to the sites; a title made by hand has only a `manual` source. This replaced
+  `title_locks`.
+- **Refreshing** goes link by link: TMDB, AniList and Kitsu links each keep `fetched_at`
+  and `refresh_after`, and a title is due when its first link is. A refresh fetches every
+  due link, writes what each says, then merges once. A site that fails is tried again an
+  hour later; the others still land.
+- **Anime** (`CatalogueImporter.fromAnilist`, `fromKitsu`): an AniList or Kitsu entry is
+  placed through the anime id list (TMDB show, season, episode offset). An entry that
+  numbers episodes across seasons links to the whole show. An AniList sequel the list
+  doesn't place becomes the next season of the title its prequel is on. Only an entry with
+  nowhere to go makes a title of its own. AniList and Kitsu add episodes only to seasons
+  TMDB doesn't list; Kitsu adds episode names and synopses for entries of up to 100
+  episodes.
+- **Unlinking** a site takes away what it said; a title left with no site keeps its
+  details as hand edits.
 
 Pictures the catalogue serves go out as `/api/images/<id>`. `imageUrl` sizes them, and
 `api/imageOrigin.ts` makes them absolute at the address each request came to, since the
@@ -390,10 +418,12 @@ Like Jellyfin, a home server is a headless process configured from a browser.
   and invitations, devices, settings and keys.
 - **Server** (server admin): status, households, logs, updates.
 - **Catalogue** (server admin, `/backoffice/catalogue`): find titles by name or id, bring
-  them in from TMDB or AniList, or make ones neither has. On a title: details (changing
-  one locks it against refreshes), artwork (choose each slot's picture, set focus points,
-  hide, upload), seasons and episodes (unless TMDB's), links (an AniList entry as a
-  season of a TMDB show), cast and the rest read-only. API: `/api/admin/catalogue`.
+  them in from TMDB or AniList, or make ones neither has. On a title: details (a change
+  wins over every site until cleared), what each site says side by side, artwork (choose
+  each slot's picture, set focus points, hide, upload), seasons and episodes (rows a site
+  lists can be renamed but not removed or renumbered), links (an AniList or Kitsu entry as
+  a season of a show, with when each was fetched; refresh fetches them all), cast and the
+  rest read-only. API: `/api/admin/catalogue`.
 - Secrets are stored server-side, encrypted at rest.
 - Watching in the browser is out of scope.
 

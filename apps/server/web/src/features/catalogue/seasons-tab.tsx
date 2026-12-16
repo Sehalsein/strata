@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, LoaderCircle, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { queryKeys, useApiMutation } from "@/lib/query";
-import type { CatalogueDetail, CatalogueEpisode, CatalogueSeason } from "@/lib/types";
+import type { CatalogueDetail, CatalogueEpisode, CatalogueSeason, SourceProvider } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { EmptyState, ErrorAlert } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -13,11 +13,18 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { listOf, SOURCE_LABEL } from "./shared";
 
-/** A show's seasons and episodes: TMDB's to read, or the backoffice's to change. */
+/** The sites that list a season or episode (not the backoffice): it can't be taken away while they do. */
+const sitesOf = (sources: SourceProvider[]) => sources.filter((p) => p !== "manual");
+
+/**
+ * A show's seasons and episodes, merged from the sites it's linked to and what's set here
+ * (which wins). Any can be renamed; those no site lists can also be renumbered or removed.
+ */
 export function SeasonsTab({ detail }: { detail: CatalogueDetail }) {
   const id = detail.title.id;
-  const editable = detail.title.dataSource !== "tmdb";
+  const sites = [...new Set(detail.seasons.flatMap((s) => sitesOf(s.sources)))].map((p) => SOURCE_LABEL[p]);
   const [number, setNumber] = useState("");
   const [name, setName] = useState("");
   const [count, setCount] = useState("12");
@@ -45,60 +52,57 @@ export function SeasonsTab({ detail }: { detail: CatalogueDetail }) {
         <CardHeader>
           <CardTitle>Seasons</CardTitle>
           <CardDescription>
-            {editable
-              ? detail.title.dataSource === "anilist"
-                ? "From AniList, which has one season per entry: a refresh adds episodes it lists and keeps your names. Link other AniList entries to a TMDB show's seasons on the Links tab instead of making them here."
-                : "Kept by hand. Add the seasons and episodes the apps should list."
-              : "From TMDB: a refresh brings them in again, so they're changed there. An anime season that AniList lists on its own is linked on the Links tab."}
+            {sites.length
+              ? `From ${listOf(sites)}, merged. A name, date or runtime set here wins over theirs; empty, theirs shows again. What a site lists can't be renumbered or removed: its next refresh would bring it back. An anime season AniList or Kitsu lists on its own is linked on the Links tab.`
+              : "Kept by hand. Add the seasons and episodes the apps should list."}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
           {detail.seasons.length === 0 ? (
-            <EmptyState title="No seasons yet" description={editable ? "Add the first one below." : "TMDB lists none for it."} />
+            <EmptyState title="No seasons yet" description="Add the first one below, or link a site that lists them." />
           ) : (
-            detail.seasons.map((s) => <SeasonRow key={s.id} titleId={id} season={s} editable={editable} />)
+            detail.seasons.map((s) => <SeasonRow key={s.id} titleId={id} season={s} />)
           )}
         </CardContent>
       </Card>
 
-      {editable && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Add a season</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form
-              className="grid items-end gap-3 sm:grid-cols-[7rem_1fr_8rem_auto]"
-              onSubmit={(e) => {
-                e.preventDefault();
-                add.mutate();
-              }}
-            >
-              <label className="flex flex-col gap-1.5 text-sm">
-                Number
-                <Input inputMode="numeric" placeholder="Next" value={number} onChange={(e) => setNumber(e.target.value.replace(/\D/g, ""))} className="font-mono" />
-              </label>
-              <label className="flex flex-col gap-1.5 text-sm">
-                Name
-                <Input placeholder={`Season ${number || (Math.max(0, ...detail.seasons.map((s) => s.seasonNumber)) + 1)}`} value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
-              </label>
-              <label className="flex flex-col gap-1.5 text-sm">
-                Episodes
-                <Input inputMode="numeric" value={count} onChange={(e) => setCount(e.target.value.replace(/\D/g, ""))} className="font-mono" />
-              </label>
-              <Button type="submit" disabled={add.isPending}>
-                {add.isPending ? <LoaderCircle className="animate-spin" /> : <Plus />} Add season
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
-      )}
+      <Card>
+        <CardHeader>
+          <CardTitle>Add a season</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form
+            className="grid items-end gap-3 sm:grid-cols-[7rem_1fr_8rem_auto]"
+            onSubmit={(e) => {
+              e.preventDefault();
+              add.mutate();
+            }}
+          >
+            <label className="flex flex-col gap-1.5 text-sm">
+              Number
+              <Input inputMode="numeric" placeholder="Next" value={number} onChange={(e) => setNumber(e.target.value.replace(/\D/g, ""))} className="font-mono" />
+            </label>
+            <label className="flex flex-col gap-1.5 text-sm">
+              Name
+              <Input placeholder={`Season ${number || (Math.max(0, ...detail.seasons.map((s) => s.seasonNumber)) + 1)}`} value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
+            </label>
+            <label className="flex flex-col gap-1.5 text-sm">
+              Episodes
+              <Input inputMode="numeric" value={count} onChange={(e) => setCount(e.target.value.replace(/\D/g, ""))} className="font-mono" />
+            </label>
+            <Button type="submit" disabled={add.isPending}>
+              {add.isPending ? <LoaderCircle className="animate-spin" /> : <Plus />} Add season
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
     </div>
   );
 }
 
-function SeasonRow({ titleId, season, editable }: { titleId: string; season: CatalogueSeason; editable: boolean }) {
+function SeasonRow({ titleId, season }: { titleId: string; season: CatalogueSeason }) {
   const [open, setOpen] = useState(false);
+  const listed = sitesOf(season.sources);
   const remove = useApiMutation(() => api.catalogue.removeSeason(season.id), { success: `${season.name ?? `Season ${season.seasonNumber}`} deleted`, invalidate: [queryKeys.catalogueTitle(titleId)] });
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="rounded-md border">
@@ -108,13 +112,16 @@ function SeasonRow({ titleId, season, editable }: { titleId: string; season: Cat
             <ChevronRight className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")} />
             <span className="w-10 shrink-0 font-mono text-xs">S{season.seasonNumber}</span>
             <span className="truncate font-medium">{season.name ?? `Season ${season.seasonNumber}`}</span>
-            <span className="text-muted-foreground ml-auto shrink-0 text-xs">
-              {season.episodes} episode{season.episodes === 1 ? "" : "s"}
-              {season.airDate && ` · ${season.airDate.slice(0, 4)}`}
+            <span className="ml-auto flex shrink-0 items-center gap-1.5">
+              <Sources sources={season.sources} />
+              <span className="text-muted-foreground text-xs">
+                {season.episodes} episode{season.episodes === 1 ? "" : "s"}
+                {season.airDate && ` · ${season.airDate.slice(0, 4)}`}
+              </span>
             </span>
           </button>
         </CollapsibleTrigger>
-        {editable && (
+        {!listed.length && (
           <Button
             size="icon-sm"
             variant="ghost"
@@ -128,12 +135,27 @@ function SeasonRow({ titleId, season, editable }: { titleId: string; season: Cat
           </Button>
         )}
       </div>
-      <CollapsibleContent>{open && <Episodes titleId={titleId} season={season} editable={editable} />}</CollapsibleContent>
+      <CollapsibleContent>{open && <Episodes titleId={titleId} season={season} />}</CollapsibleContent>
     </Collapsible>
   );
 }
 
-function Episodes({ titleId, season, editable }: { titleId: string; season: CatalogueSeason; editable: boolean }) {
+/** Who lists a season or episode, as small badges: "edited" for what's set here. */
+function Sources({ sources }: { sources: SourceProvider[] }) {
+  return (
+    <>
+      {[...sources]
+        .sort((a, b) => (a === "manual" ? 1 : b === "manual" ? -1 : 0))
+        .map((p) => (
+          <Badge key={p} variant={p === "manual" ? "accent" : "outline"} className="font-mono text-[0.6rem]" title={p === "manual" ? "Set here" : `Listed by ${SOURCE_LABEL[p]}`}>
+            {p === "manual" ? "Edited" : SOURCE_LABEL[p]}
+          </Badge>
+        ))}
+    </>
+  );
+}
+
+function Episodes({ titleId, season }: { titleId: string; season: CatalogueSeason }) {
   const episodes = useQuery({ queryKey: queryKeys.catalogueEpisodes(season.id), queryFn: () => api.catalogue.episodes(season.id) });
   const [more, setMore] = useState("1");
   const add = useApiMutation(() => api.catalogue.addEpisodes(season.id, Number(more)), {
@@ -153,11 +175,13 @@ function Episodes({ titleId, season, editable }: { titleId: string; season: Cata
             <TableHead>Name</TableHead>
             <TableHead className="w-40">Aired</TableHead>
             <TableHead className="w-24">Minutes</TableHead>
-            {editable && <TableHead className="w-28 pr-4" />}
+            <TableHead className="w-40 pr-4" />
           </TableRow>
         </TableHeader>
         <TableBody>
-          {items.map((e) => (editable ? <EpisodeEditRow key={`${e.id}:${e.episodeNumber}:${e.name}:${e.airDate}:${e.runtimeMin}`} titleId={titleId} episode={e} /> : <EpisodeRow key={e.id} episode={e} />))}
+          {items.map((e) => (
+            <EpisodeEditRow key={`${e.id}:${e.episodeNumber}:${e.name}:${e.airDate}:${e.runtimeMin}`} titleId={titleId} episode={e} />
+          ))}
           {items.length === 0 && (
             <TableRow>
               <TableCell colSpan={5} className="text-muted-foreground py-6 text-center text-sm">
@@ -167,51 +191,38 @@ function Episodes({ titleId, season, editable }: { titleId: string; season: Cata
           )}
         </TableBody>
       </Table>
-      {editable && (
-        <form
-          className="flex items-center gap-2 border-t p-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (Number(more) > 0) add.mutate();
-          }}
-        >
-          <Input aria-label="How many episodes" inputMode="numeric" value={more} onChange={(e) => setMore(e.target.value.replace(/\D/g, "").slice(0, 4))} className="w-20 font-mono" />
-          <Button type="submit" size="sm" variant="outline" disabled={add.isPending}>
-            {add.isPending ? <LoaderCircle className="animate-spin" /> : <Plus />} Add episodes
-          </Button>
-          <span className="text-muted-foreground text-xs">Numbered on from the last.</span>
-        </form>
-      )}
+      <form
+        className="flex items-center gap-2 border-t p-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (Number(more) > 0) add.mutate();
+        }}
+      >
+        <Input aria-label="How many episodes" inputMode="numeric" value={more} onChange={(e) => setMore(e.target.value.replace(/\D/g, "").slice(0, 4))} className="w-20 font-mono" />
+        <Button type="submit" size="sm" variant="outline" disabled={add.isPending}>
+          {add.isPending ? <LoaderCircle className="animate-spin" /> : <Plus />} Add episodes
+        </Button>
+        <span className="text-muted-foreground text-xs">Numbered on from the last.</span>
+      </form>
     </div>
-  );
-}
-
-function EpisodeRow({ episode: e }: { episode: CatalogueEpisode }) {
-  return (
-    <TableRow>
-      <TableCell className="pl-4 font-mono text-xs">
-        E{e.episodeNumber}
-        {e.absoluteNumber !== null && <span className="text-muted-foreground"> ({e.absoluteNumber})</span>}
-      </TableCell>
-      <TableCell className="max-w-[24rem] truncate">{e.name ?? <span className="text-muted-foreground">—</span>}</TableCell>
-      <TableCell className="text-sm">{e.airDate ?? "—"}</TableCell>
-      <TableCell className="font-mono text-xs">{e.runtimeMin ?? "—"}</TableCell>
-    </TableRow>
   );
 }
 
 function EpisodeEditRow({ titleId, episode: e }: { titleId: string; episode: CatalogueEpisode }) {
   const initial = { number: String(e.episodeNumber), name: e.name ?? "", airDate: e.airDate ?? "", runtime: e.runtimeMin === null ? "" : String(e.runtimeMin) };
   const [draft, setDraft] = useState(initial);
-  const dirty = (Object.keys(initial) as (keyof typeof initial)[]).some((k) => draft[k] !== initial[k]);
+  const changed = (k: keyof typeof initial) => draft[k] !== initial[k];
+  const dirty = (Object.keys(initial) as (keyof typeof initial)[]).some(changed);
+  const listed = sitesOf(e.sources).length > 0;
   const keys = [queryKeys.catalogueEpisodes(e.seasonId), queryKeys.catalogueTitle(titleId)];
+  // Only what changed: a field left as it was isn't set over the sites'.
   const save = useApiMutation(
     () =>
       api.catalogue.updateEpisode(e.id, {
-        episodeNumber: Number(draft.number),
-        name: draft.name.trim() || null,
-        airDate: draft.airDate || null,
-        runtimeMin: draft.runtime === "" ? null : Number(draft.runtime),
+        ...(changed("number") ? { episodeNumber: Number(draft.number) } : {}),
+        ...(changed("name") ? { name: draft.name.trim() || null } : {}),
+        ...(changed("airDate") ? { airDate: draft.airDate || null } : {}),
+        ...(changed("runtime") ? { runtimeMin: draft.runtime === "" ? null : Number(draft.runtime) } : {}),
       }),
     { success: "Episode saved", invalidate: keys },
   );
@@ -219,7 +230,15 @@ function EpisodeEditRow({ titleId, episode: e }: { titleId: string; episode: Cat
   return (
     <TableRow>
       <TableCell className="pl-4">
-        <Input aria-label="Episode number" inputMode="numeric" value={draft.number} onChange={(ev) => setDraft({ ...draft, number: ev.target.value.replace(/\D/g, "") })} className="h-8 w-16 font-mono text-xs" />
+        <Input
+          aria-label="Episode number"
+          inputMode="numeric"
+          value={draft.number}
+          disabled={listed}
+          title={listed ? "Numbered as the sites that list it number it" : undefined}
+          onChange={(ev) => setDraft({ ...draft, number: ev.target.value.replace(/\D/g, "") })}
+          className="h-8 w-16 font-mono text-xs"
+        />
       </TableCell>
       <TableCell>
         <Input aria-label="Episode name" placeholder={`Episode ${e.episodeNumber}`} value={draft.name} onChange={(ev) => setDraft({ ...draft, name: ev.target.value })} className="h-8" maxLength={500} />
@@ -237,14 +256,12 @@ function EpisodeEditRow({ titleId, episode: e }: { titleId: string; episode: Cat
               {save.isPending ? <LoaderCircle className="animate-spin" /> : "Save"}
             </Button>
           )}
-          {e.tmdbId !== null && (
-            <Badge variant="outline" className="font-mono text-[0.6rem]" title="TMDB's episode">
-              TMDB
-            </Badge>
+          <Sources sources={e.sources} />
+          {!listed && (
+            <Button size="icon-sm" variant="ghost" aria-label={`Delete episode ${e.episodeNumber}`} disabled={remove.isPending} onClick={() => remove.mutate()}>
+              <Trash2 />
+            </Button>
           )}
-          <Button size="icon-sm" variant="ghost" aria-label={`Delete episode ${e.episodeNumber}`} disabled={remove.isPending} onClick={() => remove.mutate()}>
-            <Trash2 />
-          </Button>
         </div>
       </TableCell>
     </TableRow>

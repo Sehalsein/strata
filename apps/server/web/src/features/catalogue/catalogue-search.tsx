@@ -31,7 +31,7 @@ function readState(search: string): SearchState {
   const kind = p.get("kind");
   return {
     q: p.get("q") ?? "",
-    source: source === "tmdb" || source === "anilist" || source === "manual" ? source : "all",
+    source: source === "tmdb" || source === "anilist" || source === "kitsu" || source === "manual" ? source : "all",
     kind: kind === "movie" || kind === "show" ? kind : "all",
     page: Math.max(0, Number(p.get("page")) || 0),
   };
@@ -101,6 +101,7 @@ export function CatalogueSearch() {
                 <SelectItem value="all">All sources</SelectItem>
                 <SelectItem value="tmdb">TMDB</SelectItem>
                 <SelectItem value="anilist">AniList</SelectItem>
+                <SelectItem value="kitsu">Kitsu</SelectItem>
                 <SelectItem value="manual">By hand</SelectItem>
               </SelectContent>
             </Select>

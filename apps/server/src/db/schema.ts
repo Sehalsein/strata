@@ -533,10 +533,13 @@ export const playReports = pgTable(
 
 export type TitleKind = "movie" | "show";
 /**
- * Where a title's details come from, and are refreshed from: TMDB, AniList (anime TMDB
- * doesn't have), or nowhere (`manual`: made and kept up in the backoffice).
+ * Where a title's details mainly come from: the first of TMDB, AniList and Kitsu it has
+ * any from, or nowhere (`manual`: made and kept up in the backoffice). It takes them from
+ * every site it's linked to (`titleSources`).
  */
-export type TitleDataSource = "tmdb" | "anilist" | "manual";
+export type TitleDataSource = "tmdb" | "anilist" | "kitsu" | "manual";
+/** Where one source of a title's details is from. `manual` is the backoffice's, and wins. */
+export type SourceProvider = "manual" | "tmdb" | "anilist" | "kitsu";
 
 /** A film series (TMDB's collections): "The Lord of the Rings Collection". */
 export const collections = pgTable("collections", {
@@ -587,26 +590,43 @@ export const titles = pgTable(
     /** When someone last changed it in the backoffice. */
     editedAt: ms("edited_at"),
     updatedAt: ms("updated_at").notNull().$defaultFn(now),
-    /** A short number of its own, for refs the apps carry ("strata:movie:12"): ids differ per database, and so do these. */
-    refNumber: integer("ref_number").generatedByDefaultAsIdentity(),
   },
-  (t) => [index("titles_due").on(t.refreshAfter), uniqueIndex("titles_ref_number").on(t.refNumber)],
+  (t) => [index("titles_due").on(t.refreshAfter)],
 );
 
 /**
- * A title's fields someone set by hand in the backoffice (`title`, `releaseDate`…, as
- * `titles` names them above): a refresh from TMDB or AniList leaves them as they are.
+ * A title's details as one source has them: TMDB's, AniList's, Kitsu's, or what someone
+ * set in the backoffice (`manual`, only the fields they set). `titles` holds them merged:
+ * each field from the first source that has it (see store/sources.ts).
  */
-export const titleLocks = pgTable(
-  "title_locks",
+export const titleSources = pgTable(
+  "title_sources",
   {
     titleId: uuid("title_id")
       .notNull()
       .references(() => titles.id, { onDelete: "cascade" }),
-    field: text("field").notNull(),
-    lockedAt: ms("locked_at").notNull().$defaultFn(now),
+    provider: text("provider").$type<SourceProvider>().notNull(),
+    /** The id there ("1399"); empty for `manual`. */
+    externalId: text("external_id").notNull().default(""),
+    title: text("title"),
+    originalTitle: text("original_title"),
+    originalLanguage: text("original_language"),
+    overview: text("overview"),
+    tagline: text("tagline"),
+    releaseDate: day("release_date"),
+    lastAirDate: day("last_air_date"),
+    status: text("status"),
+    runtimeMin: integer("runtime_min"),
+    posterPath: text("poster_path"),
+    backdropPath: text("backdrop_path"),
+    popularity: real("popularity"),
+    voteAverage: real("vote_average"),
+    voteCount: integer("vote_count"),
+    adult: boolean("adult"),
+    isAnime: boolean("is_anime"),
+    fetchedAt: ms("fetched_at").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.titleId, t.field] })],
+  (t) => [primaryKey({ columns: [t.titleId, t.provider] })],
 );
 
 /** A show's seasons; 0 holds the specials. */
@@ -659,9 +679,55 @@ export const episodes = pgTable(
 );
 
 /**
+ * A season as one source has it. A season can have several from one site: AniList lists
+ * each cour of a long season as an entry of its own (`externalId`, empty for TMDB's and
+ * the backoffice's).
+ */
+export const seasonSources = pgTable(
+  "season_sources",
+  {
+    seasonId: uuid("season_id")
+      .notNull()
+      .references(() => seasons.id, { onDelete: "cascade" }),
+    provider: text("provider").$type<SourceProvider>().notNull(),
+    externalId: text("external_id").notNull().default(""),
+    name: text("name"),
+    overview: text("overview"),
+    airDate: day("air_date"),
+    /** Episodes in that source's entry (from the link's offset on, for AniList's and Kitsu's). */
+    episodeCount: integer("episode_count"),
+    posterPath: text("poster_path"),
+    fetchedAt: ms("fetched_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.seasonId, t.provider, t.externalId] })],
+);
+
+/** An episode as one source has it (`externalId`: TMDB's episode id, or the AniList or Kitsu entry it's from). */
+export const episodeSources = pgTable(
+  "episode_sources",
+  {
+    episodeId: uuid("episode_id")
+      .notNull()
+      .references(() => episodes.id, { onDelete: "cascade" }),
+    provider: text("provider").$type<SourceProvider>().notNull(),
+    externalId: text("external_id").notNull().default(""),
+    name: text("name"),
+    overview: text("overview"),
+    airDate: day("air_date"),
+    runtimeMin: integer("runtime_min"),
+    stillPath: text("still_path"),
+    voteAverage: real("vote_average"),
+    fetchedAt: ms("fetched_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.episodeId, t.provider] })],
+);
+
+/**
  * Other sites' ids for a title: tmdb_movie, tmdb_show, imdb, tvdb, anilist, kitsu, mal,
  * anidb… A site that lists one season as a title of its own (AniList, Kitsu, MAL, add-on
  * catalogs) points at that season, its episode 1 being our episode `episodeOffset + 1`.
+ * The ones details come from (TMDB, AniList, Kitsu) note when they were last fetched, and
+ * when they're due again.
  */
 export const titleLinks = pgTable(
   "title_links",
@@ -673,8 +739,10 @@ export const titleLinks = pgTable(
       .references(() => titles.id, { onDelete: "cascade" }),
     seasonId: uuid("season_id").references(() => seasons.id, { onDelete: "cascade" }),
     episodeOffset: integer("episode_offset").notNull().default(0),
+    fetchedAt: ms("fetched_at"),
+    refreshAfter: ms("refresh_after"),
   },
-  (t) => [primaryKey({ columns: [t.provider, t.externalId] }), index("title_links_title").on(t.titleId)],
+  (t) => [primaryKey({ columns: [t.provider, t.externalId] }), index("title_links_title").on(t.titleId), index("title_links_due").on(t.refreshAfter)],
 );
 
 /**
@@ -782,8 +850,10 @@ export const titleGenres = pgTable(
     genreId: uuid("genre_id")
       .notNull()
       .references(() => genres.id, { onDelete: "cascade" }),
+    /** Whose genre it is: a title shows the first source's that has any (see store/sources.ts). */
+    provider: text("provider").$type<SourceProvider>().notNull(),
   },
-  (t) => [primaryKey({ columns: [t.titleId, t.genreId] }), index("title_genres_genre").on(t.genreId)],
+  (t) => [primaryKey({ columns: [t.titleId, t.genreId, t.provider] }), index("title_genres_genre").on(t.genreId)],
 );
 
 /**
@@ -901,6 +971,8 @@ export const videos = pgTable(
     publishedAt: ms("published_at"),
     /** TMDB's order. */
     ord: integer("ord").notNull().default(0),
+    /** Whose list it's on: each source's refresh replaces its own. */
+    provider: text("provider").$type<SourceProvider>().notNull().default("tmdb"),
   },
   (t) => [primaryKey({ columns: [t.titleId, t.site, t.key] })],
 );

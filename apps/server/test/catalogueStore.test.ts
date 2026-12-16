@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
-import { apiCache, episodes, imageFiles, images, seasons, titleLinks, titles } from "../src/db/schema";
+import { apiCache, episodes, episodeSources, imageFiles, images, seasons, titleLinks, titles, titleSources } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
 import { Tmdb } from "../src/catalog/tmdb";
 import type { Anilist, AnilistTitle } from "../src/catalog/anime/anilist";
+import { AnimeIds, type RawEntry } from "../src/catalog/anime/ids";
+import type { Kitsu, KitsuDetails, KitsuEpisode } from "../src/catalog/anime/kitsu";
 import { CatalogueImporter } from "../src/catalog/store/importer";
 import { CatalogueEditor } from "../src/catalog/store/editor";
 import { bestFit, fitScore, type ArtworkCandidate } from "../src/catalog/store/artwork";
@@ -92,7 +94,44 @@ const anilistTitle: AnilistTitle = {
   idMal: 55001,
   trailer: { id: "yt1", site: "youtube" },
 };
-const anilist = { title: async (id: number) => (id === anilistTitle.id ? anilistTitle : null) } as unknown as Anilist;
+// Frieren's first season on AniList: when its third episode airs (a day after TMDB says).
+const frierenOnAnilist: AnilistTitle = {
+  id: 154587,
+  format: "TV",
+  episodes: 28,
+  title: { english: "Frieren: Beyond Journey's End", romaji: "Sousou no Frieren", native: "葬送のフリーレン" },
+  status: "FINISHED",
+  genres: ["Adventure", "Drama", "Fantasy"],
+  startDate: { year: 2023, month: 9, day: 29 },
+  coverImage: { extraLarge: "https://img.anili.st/frieren.jpg" },
+  airingSchedule: { nodes: [{ episode: 3, airingAt: Date.parse("2023-10-07T15:00:00Z") / 1000 }] },
+};
+// A sequel AniList lists on its own, that no other site has: the season after its prequel.
+const sequelOnAnilist: AnilistTitle = {
+  id: 999002,
+  format: "TV",
+  episodes: 6,
+  title: { english: "An Anime TMDB Lacks 2", romaji: "Tmdb ni Nai Anime 2", native: "TMDBにないアニメ2" },
+  status: "RELEASING",
+  startDate: { year: 2025, month: 1, day: 10 },
+  relations: { edges: [{ relationType: "PREQUEL", node: { id: 999001, type: "ANIME", format: "TV", title: { english: "An Anime TMDB Lacks" } } }] },
+};
+const anilistEntries = [anilistTitle, frierenOnAnilist, sequelOnAnilist];
+const anilist = { title: async (id: number) => anilistEntries.find((a) => a.id === id) ?? null } as unknown as Anilist;
+
+// Kitsu's Frieren: English episode names, and a synopsis TMDB hasn't.
+const kitsuEpisodes: KitsuEpisode[] = [{ number: 3, title: "Killing Magic (Kitsu)", synopsis: "Kitsu's words for it.", airdate: "2023-10-06", length: 24, thumbnail: null }];
+const kitsu = {
+  anime: async (id: number): Promise<KitsuDetails | null> =>
+    id === 46474
+      ? { id, titles: { en: "Frieren: Beyond Journey's End", ja_jp: "葬送のフリーレン" }, canonicalTitle: "Sousou no Frieren", synopsis: "Kitsu's synopsis.", startDate: "2023-09-29", endDate: "2024-03-22", status: "finished", subtype: "TV", episodeCount: 28, episodeLength: 24, poster: null, cover: null, averageRating: 90, nsfw: false }
+      : null,
+  episodes: async () => kitsuEpisodes,
+} as unknown as Kitsu;
+
+// The anime id list: Frieren's first season is TMDB's season 1, on AniList, Kitsu and MAL.
+const animeList: RawEntry[] = [{ type: "TV", anilist_id: 154587, kitsu_id: 46474, mal_id: 52991, themoviedb_id: { tv: 209867 }, season: { tmdb: 1 }, episode_offset: { tmdb: 0 } }];
+const ids = new AnimeIds({ read: async () => ({ savedAt: Date.now(), raw: animeList }), write: async () => {} }, tmdbFetch, false);
 
 let db: Db;
 let store: MemoryImages;
@@ -104,7 +143,7 @@ beforeAll(async () => {
   db = await openDatabase("memory");
   store = new MemoryImages();
   copies = new ImageCopies(db, store, new FetchOnce(new MemoryLeases(), { shareInFlight: true }), tmdbFetch);
-  importer = new CatalogueImporter(db, copies);
+  importer = new CatalogueImporter(db, copies, { ids, anilist, kitsu });
   editor = new CatalogueEditor(db, copies);
   tmdb = new Tmdb(new ApiCache(db), () => "key", () => "en-US", tmdbFetch);
 });
@@ -137,7 +176,16 @@ describe("importing from TMDB", () => {
     const [title] = await db.select().from(titles).where(eq(titles.id, id));
     expect(title).toMatchObject({ kind: "show", dataSource: "tmdb", isAnime: true, title: "Frieren: Beyond Journey's End", detailLevel: "full", runtimeMin: 24 });
     const detail = await editor.get(id);
-    expect(detail.links.map((l) => `${l.provider}:${l.externalId}`).sort()).toEqual(["imdb:tt22248376", "tmdb_show:209867", "tvdb:424536"]);
+    // Its anime entries too, each at the season it is.
+    expect(detail.links.map((l) => `${l.provider}:${l.externalId}:${l.seasonNumber}`).sort()).toEqual([
+      "anilist:154587:1",
+      "imdb:tt22248376:null",
+      "kitsu:46474:1",
+      "mal:52991:1",
+      "tmdb_show:209867:null",
+      "tvdb:424536:null",
+    ]);
+    expect(detail.sources.map((s) => s.provider)).toEqual(["tmdb"]);
     expect(detail.genres.map((g) => g.slug).sort()).toEqual(["action-adventure", "animation"]);
     expect(detail.seasons).toMatchObject([{ seasonNumber: 1, episodes: 2 }]);
     expect(detail.credits.map((c) => c.name)).toEqual(["Atsumi Tanezaki", "Kanehito Yamada", "Keiichiro Saito"]); // no caterer
@@ -185,18 +233,73 @@ describe("importing from TMDB", () => {
     expect((await db.select().from(titles).where(eq(titles.id, id)))[0]!.overview).toBe("An elf mage outlives her party.");
   });
 
-  test("TMDB's seasons and episodes aren't the backoffice's to change", async () => {
+  test("TMDB's seasons and episodes can be renamed, not taken away", async () => {
     const id = (await editor.search({ q: "tt22248376" })).items[0]!.id;
-    await expect(editor.addSeason(id, {})).rejects.toThrow("come from TMDB");
+    const [season] = await db.select().from(seasons).where(and(eq(seasons.titleId, id), eq(seasons.seasonNumber, 1)));
+    await expect(editor.removeSeason(season!.id)).rejects.toThrow("comes from TMDB");
+    const [first] = await editor.episodes(season!.id);
+    await expect(editor.updateEpisode(first!.id, { episodeNumber: 9 })).rejects.toThrow("can't be renumbered");
+    await editor.updateEpisode(first!.id, { name: "Our Name For It" });
+    await importer.fromTmdbSeason(tmdb, 209867, 1);
+    expect((await editor.episodes(season!.id))[0]!.name).toBe("Our Name For It");
+    // Cleared, TMDB's shows again.
+    await editor.updateEpisode(first!.id, { name: null });
+    expect((await editor.episodes(season!.id))[0]!.name).toBe("It Didn't Have to Be Magic...");
+  });
+});
+
+describe("a title from every site it's linked to", () => {
+  test("AniList's air dates win for anime, Kitsu fills what TMDB hasn't, TMDB's names stay", async () => {
+    const id = (await editor.search({ q: "tmdb:209867" })).items[0]!.id;
+    expect(await importer.fromAnilist(154587, tmdb)).toBe(id);
+    expect(await importer.fromKitsu(46474, tmdb)).toBe(id);
+    const [season] = await db.select().from(seasons).where(and(eq(seasons.titleId, id), eq(seasons.seasonNumber, 1)));
+    const third = (await editor.episodes(season!.id)).find((e) => e.episodeNumber === 3)!;
+    expect(third).toMatchObject({ name: "Killing Magic", overview: "Kitsu's words for it.", airDate: "2023-10-07", runtimeMin: 24 });
+    // TMDB lists the season, so its episodes are TMDB's: AniList's 28 add none.
+    expect(season).toMatchObject({ episodeCount: 3 });
+    expect(await editor.episodes(season!.id)).toHaveLength(3);
+    const detail = await editor.get(id);
+    expect(detail.sources.map((s) => s.provider)).toEqual(["tmdb", "anilist", "kitsu"]);
+    // The title's own fields are TMDB's, with the genres it lists.
+    expect(detail.title).toMatchObject({ title: "Frieren", dataSource: "tmdb" });
+    expect(detail.genres.map((g) => g.slug).sort()).toEqual(["action-adventure", "animation"]);
+    expect(detail.genreSources.filter((g) => g.provider === "anilist").map((g) => g.slug).sort()).toEqual(["adventure", "drama", "fantasy"]);
+    expect(detail.links.filter((l) => l.fetchedAt).map((l) => l.provider).sort()).toEqual(["anilist", "kitsu", "tmdb_show"]);
+  });
+
+  test("a refresh fetches every link that's due, and the title is due when its soonest one is", async () => {
+    const id = (await editor.search({ q: "tmdb:209867" })).items[0]!.id;
+    await db.update(titleLinks).set({ refreshAfter: 0 }).where(eq(titleLinks.titleId, id));
+    const calls = tmdbCalls;
+    kitsuEpisodes[0]!.synopsis = "Kitsu's newer words.";
+    await importer.refresh(id, tmdb);
+    expect(tmdbCalls).toBeGreaterThan(calls);
+    const [title] = await db.select().from(titles).where(eq(titles.id, id));
+    const links = await db.select().from(titleLinks).where(eq(titleLinks.titleId, id));
+    const due = links.filter((l) => ["tmdb_show", "anilist", "kitsu"].includes(l.provider)).map((l) => l.refreshAfter!);
+    expect(due.every((d) => d > Date.now())).toBe(true);
+    expect(title!.refreshAfter).toBe(Math.min(...due));
+    const [third] = await db.select().from(episodes).where(and(eq(episodes.titleId, id), eq(episodes.tmdbId, 503)));
+    expect(third!.overview).toBe("Kitsu's newer words.");
+  });
+
+  test("unlinking a site takes its details away with it", async () => {
+    const id = (await editor.search({ q: "tmdb:209867" })).items[0]!.id;
+    await editor.removeLink(id, "kitsu", "46474");
+    const [third] = await db.select().from(episodes).where(and(eq(episodes.titleId, id), eq(episodes.tmdbId, 503)));
+    expect(third!.overview).toBeNull();
+    expect((await db.select().from(episodeSources).where(eq(episodeSources.provider, "kitsu"))).length).toBe(0);
+    expect((await editor.get(id)).sources.map((s) => s.provider)).toEqual(["tmdb", "anilist"]);
   });
 });
 
 describe("titles TMDB doesn't have", () => {
   test("an anime from AniList: one season of numbered episodes, its genres shared with TMDB's by name", async () => {
-    const id = await importer.fromAnilist(anilist, 999001);
+    const id = await importer.fromAnilist(999001);
     const detail = await editor.get(id);
     expect(detail.title).toMatchObject({ dataSource: "anilist", kind: "show", isAnime: true, title: "An Anime TMDB Lacks", originalTitle: "TMDBにないアニメ", overview: "A small show.\nNobody else lists it.", releaseDate: "2024-04-06", voteAverage: 7.1 });
-    expect(detail.links.map((l) => `${l.provider}:${l.externalId}:${l.seasonNumber}`).sort()).toEqual(["anilist:999001:1", "mal:55001:null"]);
+    expect(detail.links.map((l) => `${l.provider}:${l.externalId}:${l.seasonNumber}`).sort()).toEqual(["anilist:999001:1", "mal:55001:1"]);
     expect(detail.seasons).toMatchObject([{ seasonNumber: 1, episodes: 12 }]);
     expect(detail.images.map((i) => i.kind).sort()).toEqual(["banner", "poster"]);
     expect(detail.genres.map((g) => g.slug).sort()).toEqual(["action", "slice-of-life"]);
@@ -204,14 +307,22 @@ describe("titles TMDB doesn't have", () => {
     const [season] = await db.select().from(seasons).where(eq(seasons.titleId, id));
     const [first] = await editor.episodes(season!.id);
     await editor.updateEpisode(first!.id, { name: "The First One" });
-    await importer.fromAnilist(anilist, 999001);
+    await importer.fromAnilist(999001);
     expect((await editor.episodes(season!.id))[0]!.name).toBe("The First One");
   });
 
-  test("an AniList entry that's a season of a TMDB show brings in nothing new", async () => {
-    const frieren = (await editor.search({ q: "tmdb:209867" })).items[0]!.id;
-    await editor.addLink(frieren, { provider: "anilist", externalId: "154587", seasonNumber: 1 });
-    expect(await importer.fromAnilist(anilist, 154587)).toBe(frieren);
+  test("a sequel AniList lists on its own is the next season of its prequel's show", async () => {
+    const first = await importer.fromAnilist(999001);
+    expect(await importer.fromAnilist(999002)).toBe(first);
+    const detail = await editor.get(first);
+    expect(detail.seasons).toMatchObject([
+      { seasonNumber: 1, episodes: 12, episodeCount: 12 },
+      { seasonNumber: 2, episodes: 6, episodeCount: 6, name: "An Anime TMDB Lacks 2" },
+    ]);
+    // The show is named for its first season, and stands as its last does.
+    expect(detail.title).toMatchObject({ title: "An Anime TMDB Lacks", status: "Returning Series" });
+    const [source] = await db.select().from(titleSources).where(and(eq(titleSources.titleId, first), eq(titleSources.provider, "anilist")));
+    expect(source!.externalId).toBe("999001");
   });
 
   test("one made by hand: its seasons and episodes, links, and no refreshing it", async () => {

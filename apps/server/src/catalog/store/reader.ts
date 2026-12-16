@@ -35,6 +35,7 @@ import type { ApiCache } from "../apiCache";
 import { Tmdb, TmdbError, type PageInfo, type SearchInfo, type TmdbListItem, type TmdbMovie, type TmdbPage, type TmdbPerson, type TmdbPersonCredit, type TmdbSeason, type TmdbShow } from "../tmdb";
 import { bestFit, SLOT_RULES, type Slot } from "./artwork";
 import { genreListName, type CatalogueImporter, type TmdbFound } from "./importer";
+import { ownGenres } from "./sources";
 
 const log = logger("catalogue");
 const DAY = 86_400_000;
@@ -81,23 +82,34 @@ export class CatalogueReader {
     return (await this.build(id, tmdbId, language, tmdb)) as TmdbShow & Partial<ListItem>;
   }
 
-  /** The catalogue's id for a TMDB title, imported first if it isn't here, or is only a stub. */
+  /**
+   * The catalogue's id for a TMDB title, imported first if it isn't here, or TMDB's
+   * details of it haven't been fetched (a stub, or one linked to TMDB in the backoffice).
+   * Once they have, it's fresh until one of the sites it's linked to is due: then what's
+   * here is sent while they're all fetched again in the background.
+   */
   private titleId(kind: TitleKind, tmdb: Tmdb, tmdbId: number): Promise<string> {
     const key = `${providerOf(kind)}:${tmdbId}`;
+    const look = async () => {
+      const [row] = await this.db
+        .select({ id: titles.id, fetchedAt: titleLinks.fetchedAt, refreshAfter: titles.refreshAfter })
+        .from(titleLinks)
+        .innerJoin(titles, eq(titles.id, titleLinks.titleId))
+        .where(and(eq(titleLinks.provider, providerOf(kind)), eq(titleLinks.externalId, String(tmdbId))));
+      return row;
+    };
     return this.once.get(`title:${key}`, {
       read: async () => {
-        const [row] = await this.db
-          .select({ id: titles.id, dataSource: titles.dataSource, detailLevel: titles.detailLevel, refreshAfter: titles.refreshAfter })
-          .from(titleLinks)
-          .innerJoin(titles, eq(titles.id, titleLinks.titleId))
-          .where(and(eq(titleLinks.provider, providerOf(kind)), eq(titleLinks.externalId, String(tmdbId))));
-        if (!row) return undefined;
-        // Kept by hand, or AniList's: never fetched from TMDB.
-        if (row.dataSource !== "tmdb") return { value: row.id, fresh: true };
-        if (row.detailLevel !== "full") return undefined;
+        const row = await look();
+        if (!row || row.fetchedAt === null) return undefined;
         return { value: row.id, fresh: (row.refreshAfter ?? 0) > Date.now() };
       },
-      fetch: () => this.remembering(key, () => this.importer.fromTmdb(tmdb, kind, tmdbId, { seasons: "none" })),
+      fetch: async () => {
+        const row = await look();
+        if (!row || row.fetchedAt === null) return this.remembering(key, () => this.importer.fromTmdb(tmdb, kind, tmdbId, { seasons: "none" }));
+        await this.importer.refresh(row.id, tmdb);
+        return row.id;
+      },
     });
   }
 
@@ -125,7 +137,11 @@ export class CatalogueReader {
     if (!t) throw new TmdbError("That title isn't in the catalog.", 404);
     const [links, genreRows, creditRows, clips, releases, ratings, recommended, collection, local, art] = await Promise.all([
       this.db.select({ provider: titleLinks.provider, externalId: titleLinks.externalId }).from(titleLinks).where(eq(titleLinks.titleId, titleId)),
-      this.db.select({ id: genres.tmdbId, name: genres.name }).from(titleGenres).innerJoin(genres, eq(genres.id, titleGenres.genreId)).where(eq(titleGenres.titleId, titleId)),
+      this.db
+        .select({ id: genres.tmdbId, name: genres.name })
+        .from(titleGenres)
+        .innerJoin(genres, eq(genres.id, titleGenres.genreId))
+        .where(and(eq(titleGenres.titleId, titleId), ownGenres)),
       this.db
         .select({ role: credits.role, ord: credits.ord, character: credits.character, job: credits.job, department: credits.department, tmdbId: people.tmdbId, name: people.name, profilePath: people.profilePath })
         .from(credits)
@@ -182,7 +198,7 @@ export class CatalogueReader {
     const [seasonRows, airing, seasonNames] = await Promise.all([
       this.db.select().from(seasons).where(eq(seasons.titleId, titleId)).orderBy(asc(seasons.seasonNumber)),
       this.episodesById([t.lastEpisodeId, t.nextEpisodeId].filter((id): id is string => !!id), language),
-      this.seasonNames(tmdb && t.dataSource === "tmdb" ? tmdb : undefined, titleId, tmdbId, language),
+      this.seasonNames(tmdb, titleId, tmdbId, language),
     ]);
     const episodeAt = (id: string | null) => (id ? (airing.get(id) ?? null) : null);
     const show: TmdbShow & Partial<ListItem> & { number_of_episodes?: number } = {
@@ -421,22 +437,19 @@ export class CatalogueReader {
     const seasonId = await this.once.get(`season:${key}`, {
       read: async () => {
         const [row] = await this.db
-          .select({ id: seasons.id, detailsAt: seasons.detailsAt, refreshAfter: seasons.refreshAfter, dataSource: titles.dataSource })
+          .select({ id: seasons.id, detailsAt: seasons.detailsAt, refreshAfter: seasons.refreshAfter })
           .from(titleLinks)
           .innerJoin(titles, eq(titles.id, titleLinks.titleId))
           .innerJoin(seasons, and(eq(seasons.titleId, titles.id), eq(seasons.seasonNumber, seasonNumber)))
           .where(and(eq(titleLinks.provider, "tmdb_show"), eq(titleLinks.externalId, String(showTmdbId))));
-        if (!row) return undefined;
-        if (row.dataSource !== "tmdb") return { value: row.id, fresh: true };
-        if (row.detailsAt === null) return undefined;
+        if (!row || row.detailsAt === null) return undefined;
         return { value: row.id, fresh: (row.refreshAfter ?? 0) > Date.now() };
       },
       fetch: () => this.remembering(key, () => this.importer.fromTmdbSeason(tmdb, showTmdbId, seasonNumber)),
     });
     const [season] = await this.db.select().from(seasons).where(eq(seasons.id, seasonId));
     if (!season) throw new TmdbError("That season isn't in the catalog.", 404);
-    const ofTmdb = !english(language) && (await this.db.select({ dataSource: titles.dataSource }).from(titles).where(eq(titles.id, season.titleId)))[0]?.dataSource === "tmdb";
-    if (ofTmdb) await this.seasonInLanguage(tmdb, season, showTmdbId, language);
+    if (!english(language)) await this.seasonInLanguage(tmdb, season, showTmdbId, language);
     const [rows, pictures, [local]] = await Promise.all([
       this.db.select().from(episodes).where(eq(episodes.seasonId, seasonId)).orderBy(asc(episodes.episodeNumber)),
       // Pictures uploaded in the backoffice for the season or its episodes.
@@ -548,7 +561,11 @@ export class CatalogueReader {
         .select({ titleId: titleLinks.titleId, provider: titleLinks.provider, externalId: titleLinks.externalId })
         .from(titleLinks)
         .where(and(inArray(titleLinks.titleId, unique), or(eq(titleLinks.provider, "tmdb_movie"), eq(titleLinks.provider, "tmdb_show")))),
-      this.db.select({ titleId: titleGenres.titleId, id: genres.tmdbId }).from(titleGenres).innerJoin(genres, eq(genres.id, titleGenres.genreId)).where(inArray(titleGenres.titleId, unique)),
+      this.db
+        .select({ titleId: titleGenres.titleId, id: genres.tmdbId })
+        .from(titleGenres)
+        .innerJoin(genres, eq(genres.id, titleGenres.genreId))
+        .where(and(inArray(titleGenres.titleId, unique), ownGenres)),
       this.translations(unique, language),
       this.artwork(unique, ["poster", "cover_landscape"], language),
     ]);

@@ -1,21 +1,24 @@
-import { and, asc, count, desc, eq, ilike, inArray, isNull, max, or, sql, type SQL } from "drizzle-orm";
-import type { Db } from "../../db";
+import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, max, or, sql, type SQL } from "drizzle-orm";
+import { rowsOf, type Db } from "../../db";
 import {
   artworkPicks,
   certifications,
   credits,
   episodes,
+  episodeSources,
   genres,
   imageFiles,
   images,
   people,
   seasons,
+  seasonSources,
   titleGenres,
   titleLinks,
-  titleLocks,
   titles,
+  titleSources,
   titleTranslations,
   videos,
+  type SourceProvider,
   type TitleDataSource,
   type TitleKind,
 } from "../../db/schema";
@@ -24,10 +27,11 @@ import { imagePath, storedSize, type ImageCopies } from "../../images/copies";
 import { imageUrl } from "../tmdb";
 import { bestFit, SLOT_RULES, SLOTS, type Slot } from "./artwork";
 import { CatalogueError } from "./errors";
+import { consolidate, EDITABLE_FIELDS, FETCHED_LINKS, ownGenres, SOURCE_ORDER } from "./sources";
 
-/** A title's fields the backoffice may change. On a title from TMDB or AniList, changing one locks it. */
-export const EDITABLE_FIELDS = ["title", "originalTitle", "originalLanguage", "overview", "tagline", "releaseDate", "lastAirDate", "status", "runtimeMin", "isAnime", "adult"] as const;
-export type EditableField = (typeof EDITABLE_FIELDS)[number];
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/** A title's fields the backoffice may change. What it sets wins over every site's (see sources.ts); null gives the field back to them. */
 export type TitlePatch = Partial<{
   title: string;
   originalTitle: string;
@@ -54,9 +58,6 @@ export const LINK_PROVIDERS: Record<string, RegExp> = {
   anidb: /^\d{1,10}$/,
 };
 
-/** The link a title's details come from: it can't be removed. */
-const SOURCE_LINK: Record<TitleDataSource, string[]> = { tmdb: ["tmdb_movie", "tmdb_show"], anilist: ["anilist"], manual: [] };
-
 export interface SearchOptions {
   q?: string;
   source?: TitleDataSource;
@@ -67,9 +68,10 @@ export interface SearchOptions {
 
 /**
  * The catalogue as the backoffice sees and changes it: finding titles, reading all of one,
- * and changing it. A change to a title from TMDB or AniList locks the field, so the next
- * refresh leaves it; a title made by hand (`manual`) is never refreshed at all. Its
- * seasons and episodes are the backoffice's to change unless they come from TMDB.
+ * and changing it. What it sets of a title, season or episode is a source of its own
+ * (`manual`) that wins over every site's, so a refresh leaves it; cleared, the sites'
+ * values show again. A title made by hand has only that source. Seasons and episodes a
+ * site lists can be changed but not taken away (the next refresh would bring them back).
  */
 export class CatalogueEditor {
   constructor(
@@ -144,17 +146,36 @@ export class CatalogueEditor {
   /** Everything about a title the backoffice shows. */
   async get(id: string) {
     const title = await this.title(id);
-    const [locks, links, genreRows, seasonRows, pictures, files, picks, ratings, cast, clips, languages] = await Promise.all([
-      this.db.select({ field: titleLocks.field, lockedAt: titleLocks.lockedAt }).from(titleLocks).where(eq(titleLocks.titleId, id)),
+    const [sourceRows, links, genreRows, seasonRows, pictures, files, picks, ratings, cast, clips, languages] = await Promise.all([
+      this.db.select().from(titleSources).where(eq(titleSources.titleId, id)),
       this.db
-        .select({ provider: titleLinks.provider, externalId: titleLinks.externalId, seasonNumber: seasons.seasonNumber, episodeOffset: titleLinks.episodeOffset })
+        .select({
+          provider: titleLinks.provider,
+          externalId: titleLinks.externalId,
+          seasonNumber: seasons.seasonNumber,
+          episodeOffset: titleLinks.episodeOffset,
+          fetchedAt: titleLinks.fetchedAt,
+          refreshAfter: titleLinks.refreshAfter,
+        })
         .from(titleLinks)
         .leftJoin(seasons, eq(seasons.id, titleLinks.seasonId))
         .where(eq(titleLinks.titleId, id))
         .orderBy(asc(titleLinks.provider)),
-      this.db.select({ id: genres.id, slug: genres.slug, name: genres.name }).from(titleGenres).innerJoin(genres, eq(genres.id, titleGenres.genreId)).where(eq(titleGenres.titleId, id)),
       this.db
-        .select({ id: seasons.id, seasonNumber: seasons.seasonNumber, name: seasons.name, airDate: seasons.airDate, episodeCount: seasons.episodeCount, episodes: count(episodes.id) })
+        .select({ id: genres.id, slug: genres.slug, name: genres.name, provider: titleGenres.provider, shown: sql<boolean>`${ownGenres}` })
+        .from(titleGenres)
+        .innerJoin(genres, eq(genres.id, titleGenres.genreId))
+        .where(eq(titleGenres.titleId, id)),
+      this.db
+        .select({
+          id: seasons.id,
+          seasonNumber: seasons.seasonNumber,
+          name: seasons.name,
+          airDate: seasons.airDate,
+          episodeCount: seasons.episodeCount,
+          episodes: count(episodes.id),
+          sources: sql<SourceProvider[]>`coalesce((SELECT array_agg(DISTINCT ss.provider) FROM season_sources ss WHERE ss.season_id = ${seasons.id}), '{}')`,
+        })
         .from(seasons)
         .leftJoin(episodes, eq(episodes.seasonId, seasons.id))
         .where(eq(seasons.titleId, id))
@@ -179,7 +200,7 @@ export class CatalogueEditor {
         .where(eq(credits.titleId, id))
         .orderBy(asc(credits.role), asc(credits.ord))
         .limit(40),
-      this.db.select({ site: videos.site, key: videos.key, type: videos.type, name: videos.name, official: videos.official }).from(videos).where(eq(videos.titleId, id)),
+      this.db.select({ site: videos.site, key: videos.key, type: videos.type, name: videos.name, official: videos.official, provider: videos.provider }).from(videos).where(eq(videos.titleId, id)).orderBy(asc(videos.ord)),
       this.db.select({ language: titleTranslations.language }).from(titleTranslations).where(eq(titleTranslations.titleId, id)),
     ]);
     const [stills] = await this.db.select({ n: count() }).from(images).where(and(eq(images.titleId, id), sql`${images.episodeId} IS NOT NULL`));
@@ -187,11 +208,18 @@ export class CatalogueEditor {
     for (const f of files) copiesOf.set(f.imageId, [...(copiesOf.get(f.imageId) ?? []), { size: f.size, stored: !!f.stored, bytes: f.bytes, error: f.error }]);
     const titleImages = pictures.filter((p) => !p.image.seasonId).map((p) => p.image);
     const pickOf = new Map(picks.map((p) => [p.slot, p.imageId]));
+    const manual = sourceRows.find((s) => s.provider === "manual");
+    const fetched = sourceRows.filter((s) => s.provider !== "manual");
+    const rank = (p: SourceProvider) => SOURCE_ORDER.indexOf(p);
     return {
       title,
-      locks: locks.map((l) => l.field),
+      // What the backoffice set over what the sites have (none on a title only it keeps).
+      locks: manual && fetched.length ? EDITABLE_FIELDS.filter((f) => manual[f] !== null) : [],
+      /** Each site's details of the title as they came, and what the backoffice set: the title is these merged. */
+      sources: sourceRows.sort((a, b) => rank(a.provider) - rank(b.provider)),
       links,
-      genres: genreRows,
+      genres: genreRows.filter((g) => g.shown).map(({ shown, ...g }) => g),
+      genreSources: genreRows.map(({ shown, ...g }) => g),
       seasons: seasonRows,
       images: pictures
         .map(({ image, seasonNumber }) => ({
@@ -217,50 +245,76 @@ export class CatalogueEditor {
     };
   }
 
-  /** A title neither TMDB nor AniList has, made by hand. */
+  /** A title no site has, made by hand: kept up in the backoffice, unless it's linked to one later. */
   async create(input: { kind: TitleKind; title: string; originalTitle?: string; overview?: string | null; releaseDate?: string | null; isAnime?: boolean; originalLanguage?: string | null; links?: { provider: string; externalId: string }[] }) {
     const id = uuidv7();
     const now = Date.now();
+    const fields = {
+      title: input.title,
+      originalTitle: input.originalTitle || input.title,
+      overview: input.overview ?? null,
+      releaseDate: input.releaseDate ?? null,
+      isAnime: !!input.isAnime,
+      originalLanguage: input.originalLanguage ?? null,
+    };
     await this.db.transaction(async (tx) => {
-      await tx.insert(titles).values({
-        id,
-        kind: input.kind,
-        dataSource: "manual",
-        title: input.title,
-        originalTitle: input.originalTitle || input.title,
-        overview: input.overview ?? null,
-        releaseDate: input.releaseDate ?? null,
-        isAnime: !!input.isAnime,
-        originalLanguage: input.originalLanguage ?? null,
-        detailLevel: "full",
-        editedAt: now,
-        updatedAt: now,
-      });
+      await tx.insert(titles).values({ id, kind: input.kind, dataSource: "manual", ...fields, detailLevel: "full", editedAt: now, updatedAt: now });
+      await tx.insert(titleSources).values({ titleId: id, provider: "manual", ...fields, fetchedAt: now });
       for (const link of input.links ?? []) await this.insertLink(tx, id, link);
+      await consolidate(tx, id, { titleOnly: true });
     });
     return id;
   }
 
-  /** Changes a title's fields. On a title from TMDB or AniList each one changed is locked against refreshes. */
+  /** Sets a title's fields over what its sites have: a refresh leaves them. Null gives one back to the sites. */
   async update(id: string, patch: TitlePatch & { kind?: TitleKind }) {
     const title = await this.title(id);
     if (patch.kind && patch.kind !== title.kind && title.dataSource !== "manual") throw new CatalogueError("Only a title made by hand can change between film and show.", 409);
     const now = Date.now();
+    const fields = Object.fromEntries(EDITABLE_FIELDS.filter((f) => f in patch).map((f) => [f, patch[f] ?? null]));
     await this.db.transaction(async (tx) => {
-      await tx.update(titles).set({ ...patch, editedAt: now, updatedAt: now }).where(eq(titles.id, id));
-      const fields = Object.keys(patch).filter((k): k is EditableField => (EDITABLE_FIELDS as readonly string[]).includes(k));
-      if (title.dataSource !== "manual" && fields.length) {
+      await tx
+        .update(titles)
+        .set({ ...(patch.kind ? { kind: patch.kind } : {}), editedAt: now, updatedAt: now })
+        .where(eq(titles.id, id));
+      if (Object.keys(fields).length) {
         await tx
-          .insert(titleLocks)
-          .values(fields.map((field) => ({ titleId: id, field, lockedAt: now })))
-          .onConflictDoUpdate({ target: [titleLocks.titleId, titleLocks.field], set: { lockedAt: now } });
+          .insert(titleSources)
+          .values({ titleId: id, provider: "manual", ...fields, fetchedAt: now })
+          .onConflictDoUpdate({ target: [titleSources.titleId, titleSources.provider], set: { ...fields, fetchedAt: now } });
+        await this.dropEmptyManual(tx, id);
       }
+      await consolidate(tx, id, { titleOnly: true });
     });
   }
 
-  /** Lets refreshes set a field again (the next one puts the source's value back). */
+  /** Gives a field back to the title's sites: their value shows again. A title only the backoffice keeps has none to give it to. */
   async unlock(id: string, field: string) {
-    await this.db.delete(titleLocks).where(and(eq(titleLocks.titleId, id), eq(titleLocks.field, field)));
+    if (!(EDITABLE_FIELDS as readonly string[]).includes(field)) throw new CatalogueError("That isn't a field of a title.", 400);
+    await this.db.transaction(async (tx) => {
+      const others = await tx.select({ provider: titleSources.provider }).from(titleSources).where(and(eq(titleSources.titleId, id), sql`${titleSources.provider} <> 'manual'`));
+      if (!others.length) return;
+      await tx
+        .update(titleSources)
+        .set({ [field]: null })
+        .where(and(eq(titleSources.titleId, id), eq(titleSources.provider, "manual")));
+      await this.dropEmptyManual(tx, id);
+      await consolidate(tx, id, { titleOnly: true });
+    });
+  }
+
+  /** What the backoffice set of a title the sites also have, once none of it is left. */
+  private async dropEmptyManual(tx: Tx, id: string) {
+    await tx
+      .delete(titleSources)
+      .where(
+        and(
+          eq(titleSources.titleId, id),
+          eq(titleSources.provider, "manual"),
+          sql`EXISTS (SELECT 1 FROM title_sources o WHERE o.title_id = ${id} AND o.provider <> 'manual')`,
+          ...EDITABLE_FIELDS.map((f) => isNull(titleSources[f])),
+        ),
+      );
   }
 
   /** Removes a title with everything of it, its kept pictures included. */
@@ -278,13 +332,46 @@ export class CatalogueEditor {
     await this.db.transaction((tx) => this.insertLink(tx, id, link));
   }
 
+  /**
+   * Unlinks a site's id, and what the title had from it: its details of the title, its
+   * seasons and its episodes. A title left with no site's details is kept by hand from
+   * then on, as it is.
+   */
   async removeLink(id: string, provider: string, externalId: string) {
     const title = await this.title(id);
-    if (SOURCE_LINK[title.dataSource].includes(provider)) throw new CatalogueError("That's where the title's details come from: it can't be unlinked.", 409);
-    await this.db.delete(titleLinks).where(and(eq(titleLinks.titleId, id), eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)));
+    const source = FETCHED_LINKS[provider];
+    await this.db.transaction(async (tx) => {
+      const gone = await tx
+        .delete(titleLinks)
+        .where(and(eq(titleLinks.titleId, id), eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)))
+        .returning({ provider: titleLinks.provider });
+      if (!gone.length || !source) return;
+      // TMDB's details are the title's TMDB link's; AniList's and Kitsu's are each entry's.
+      const own = source === "tmdb" ? sql`TRUE` : sql`external_id = ${externalId}`;
+      const [titleSource] = await tx
+        .delete(titleSources)
+        .where(and(eq(titleSources.titleId, id), eq(titleSources.provider, source), own))
+        .returning({ provider: titleSources.provider });
+      if (titleSource) {
+        await tx.delete(titleGenres).where(and(eq(titleGenres.titleId, id), eq(titleGenres.provider, source)));
+        await tx.delete(videos).where(and(eq(videos.titleId, id), eq(videos.provider, source)));
+      }
+      await tx.execute(sql`DELETE FROM season_sources WHERE provider = ${source} AND ${own} AND season_id IN (SELECT id FROM seasons WHERE title_id = ${id})`);
+      await tx.execute(sql`DELETE FROM episode_sources WHERE provider = ${source} AND ${source === "tmdb" ? sql`TRUE` : own} AND episode_id IN (SELECT id FROM episodes WHERE title_id = ${id})`);
+      const left = await tx.select({ provider: titleSources.provider }).from(titleSources).where(eq(titleSources.titleId, id));
+      if (!left.some((s) => s.provider !== "manual")) {
+        // Kept by hand from now on: what it shows is the backoffice's.
+        const fields = Object.fromEntries(EDITABLE_FIELDS.map((f) => [f, title[f]]));
+        await tx
+          .insert(titleSources)
+          .values({ titleId: id, provider: "manual", ...fields, fetchedAt: Date.now() })
+          .onConflictDoUpdate({ target: [titleSources.titleId, titleSources.provider], set: Object.fromEntries(EDITABLE_FIELDS.map((f) => [f, sql`coalesce(${titleSources[f]}, excluded.${sql.raw(snake(f))})`])) });
+      }
+      await consolidate(tx, id);
+    });
   }
 
-  private async insertLink(tx: Parameters<Parameters<Db["transaction"]>[0]>[0], titleId: string, link: { provider: string; externalId: string; seasonNumber?: number | null; episodeOffset?: number }) {
+  private async insertLink(tx: Tx, titleId: string, link: { provider: string; externalId: string; seasonNumber?: number | null; episodeOffset?: number }) {
     const pattern = LINK_PROVIDERS[link.provider];
     if (!pattern) throw new CatalogueError(`Strata doesn't know ${link.provider} ids.`, 400);
     if (!pattern.test(link.externalId)) throw new CatalogueError(`That isn't a ${link.provider} id.`, 400);
@@ -307,63 +394,109 @@ export class CatalogueEditor {
 
   // MARK: Seasons and episodes
 
+  /** A season's episodes, and who lists each (sites, and the backoffice: `manual`). */
   async episodes(seasonId: string) {
-    return this.db.select().from(episodes).where(eq(episodes.seasonId, seasonId)).orderBy(asc(episodes.episodeNumber));
+    return this.db
+      .select({
+        ...getTableColumns(episodes),
+        sources: sql<SourceProvider[]>`coalesce((SELECT array_agg(DISTINCT es.provider) FROM episode_sources es WHERE es.episode_id = ${episodes.id}), '{}')`,
+      })
+      .from(episodes)
+      .where(eq(episodes.seasonId, seasonId))
+      .orderBy(asc(episodes.episodeNumber));
   }
 
   async addSeason(id: string, input: { seasonNumber?: number; name?: string | null; airDate?: string | null; episodes?: number }) {
-    const title = await this.handEdited(id);
+    const title = await this.title(id);
     if (title.kind !== "show") throw new CatalogueError("Only shows have seasons.", 400);
     const [last] = await this.db.select({ n: max(seasons.seasonNumber) }).from(seasons).where(eq(seasons.titleId, id));
     const seasonNumber = input.seasonNumber ?? (last?.n ?? 0) + 1;
-    const made = await this.db.insert(seasons).values({ titleId: id, seasonNumber, name: input.name ?? `Season ${seasonNumber}`, airDate: input.airDate ?? null }).onConflictDoNothing().returning({ id: seasons.id });
-    if (!made.length) throw new CatalogueError(`There's a season ${seasonNumber} already.`, 409);
-    if (input.episodes) await this.addEpisodes(made[0]!.id, input.episodes);
-    return made[0]!.id;
+    const name = input.name ?? `Season ${seasonNumber}`;
+    const seasonId = await this.db.transaction(async (tx) => {
+      const made = await tx.insert(seasons).values({ titleId: id, seasonNumber, name, airDate: input.airDate ?? null }).onConflictDoNothing().returning({ id: seasons.id });
+      if (!made.length) throw new CatalogueError(`There's a season ${seasonNumber} already.`, 409);
+      await tx.insert(seasonSources).values({ seasonId: made[0]!.id, provider: "manual", name, airDate: input.airDate ?? null, fetchedAt: Date.now() });
+      return made[0]!.id;
+    });
+    if (input.episodes) await this.addEpisodes(seasonId, input.episodes);
+    return seasonId;
   }
 
-  async updateSeason(seasonId: string, patch: { name?: string | null; overview?: string | null; airDate?: string | null }) {
-    await this.handEdited((await this.season(seasonId)).titleId);
-    await this.db.update(seasons).set(patch).where(eq(seasons.id, seasonId));
+  /** Sets a season's fields over its sites'; null gives one back to them. */
+  async updateSeason(seasonId: string, patch: { name?: string | null; overview?: string | null; airDate?: string | null; episodeCount?: number | null; posterPath?: string | null }) {
+    const season = await this.season(seasonId);
+    const now = Date.now();
+    await this.db.transaction(async (tx) => {
+      await tx
+        .insert(seasonSources)
+        .values({ seasonId, provider: "manual", ...patch, fetchedAt: now })
+        .onConflictDoUpdate({ target: [seasonSources.seasonId, seasonSources.provider, seasonSources.externalId], set: { ...patch, fetchedAt: now } });
+      await consolidate(tx, season.titleId, { seasonId });
+    });
   }
 
   async removeSeason(seasonId: string) {
-    await this.handEdited((await this.season(seasonId)).titleId);
+    await this.season(seasonId);
+    await this.notListed(sql`SELECT provider FROM season_sources WHERE season_id = ${seasonId} AND provider <> 'manual'`, "season");
     await this.db.delete(seasons).where(eq(seasons.id, seasonId));
   }
 
   /** Adds `n` episodes after the season's last, numbered on. */
   async addEpisodes(seasonId: string, n: number) {
     const season = await this.season(seasonId);
-    await this.handEdited(season.titleId);
-    const [last] = await this.db.select({ n: max(episodes.episodeNumber) }).from(episodes).where(eq(episodes.seasonId, seasonId));
-    const from = (last?.n ?? 0) + 1;
-    await this.db.insert(episodes).values(Array.from({ length: n }, (_, i) => ({ titleId: season.titleId, seasonId, episodeNumber: from + i })));
-    await this.countEpisodes(seasonId);
+    await this.db.transaction(async (tx) => {
+      const [last] = await tx.select({ n: max(episodes.episodeNumber) }).from(episodes).where(eq(episodes.seasonId, seasonId));
+      const from = (last?.n ?? 0) + 1;
+      await tx.insert(episodes).values(Array.from({ length: n }, (_, i) => ({ titleId: season.titleId, seasonId, episodeNumber: from + i })));
+      // The season counts its episodes from here on.
+      await tx.insert(seasonSources).values({ seasonId, provider: "manual", fetchedAt: Date.now() }).onConflictDoNothing();
+      await consolidate(tx, season.titleId, { seasonId });
+    });
   }
 
+  /** Sets an episode's fields over its sites'; null gives one back to them. Only one no site lists can be renumbered. */
   async updateEpisode(episodeId: string, patch: { episodeNumber?: number; name?: string | null; overview?: string | null; airDate?: string | null; runtimeMin?: number | null }) {
-    const [episode] = await this.db.select({ titleId: episodes.titleId, seasonId: episodes.seasonId }).from(episodes).where(eq(episodes.id, episodeId));
+    const [episode] = await this.db.select({ titleId: episodes.titleId, seasonId: episodes.seasonId, number: episodes.episodeNumber }).from(episodes).where(eq(episodes.id, episodeId));
     if (!episode) throw new CatalogueError("There's no such episode.", 404);
-    await this.handEdited(episode.titleId);
-    try {
-      await this.db.update(episodes).set(patch).where(eq(episodes.id, episodeId));
-    } catch (err) {
-      if (patch.episodeNumber !== undefined) throw new CatalogueError(`The season has an episode ${patch.episodeNumber} already.`, 409);
-      throw err;
-    }
+    const { episodeNumber: asked, ...fields } = patch;
+    const episodeNumber = asked === episode.number ? undefined : asked;
+    if (episodeNumber !== undefined) await this.notListed(sql`SELECT provider FROM episode_sources WHERE episode_id = ${episodeId} AND provider <> 'manual'`, "episode", "renumber");
+    const now = Date.now();
+    await this.db.transaction(async (tx) => {
+      if (episodeNumber !== undefined) {
+        try {
+          await tx.update(episodes).set({ episodeNumber }).where(eq(episodes.id, episodeId));
+        } catch {
+          throw new CatalogueError(`The season has an episode ${episodeNumber} already.`, 409);
+        }
+      }
+      if (Object.keys(fields).length) {
+        await tx
+          .insert(episodeSources)
+          .values({ episodeId, provider: "manual", ...fields, fetchedAt: now })
+          .onConflictDoUpdate({ target: [episodeSources.episodeId, episodeSources.provider], set: { ...fields, fetchedAt: now } });
+      }
+      await consolidate(tx, episode.titleId, { seasonId: episode.seasonId });
+    });
   }
 
   async removeEpisode(episodeId: string) {
     const [episode] = await this.db.select({ titleId: episodes.titleId, seasonId: episodes.seasonId }).from(episodes).where(eq(episodes.id, episodeId));
     if (!episode) throw new CatalogueError("There's no such episode.", 404);
-    await this.handEdited(episode.titleId);
-    await this.db.delete(episodes).where(eq(episodes.id, episodeId));
-    await this.countEpisodes(episode.seasonId);
+    await this.notListed(sql`SELECT provider FROM episode_sources WHERE episode_id = ${episodeId} AND provider <> 'manual'`, "episode");
+    await this.db.transaction(async (tx) => {
+      await tx.delete(episodes).where(eq(episodes.id, episodeId));
+      await consolidate(tx, episode.titleId, { seasonId: episode.seasonId });
+    });
   }
 
-  private async countEpisodes(seasonId: string) {
-    await this.db.execute(sql`UPDATE seasons SET episode_count = (SELECT count(*) FROM episodes WHERE season_id = ${seasonId}) WHERE id = ${seasonId}`);
+  /** Refuses to take away (or renumber) a season or episode a site lists: its next refresh would bring it back. */
+  private async notListed(query: SQL, what: "season" | "episode", action = "remove") {
+    const rows = rowsOf<{ provider: string }>(await this.db.execute(query));
+    if (!rows.length) return;
+    const names: Record<string, string> = { tmdb: "TMDB", anilist: "AniList", kitsu: "Kitsu" };
+    const by = [...new Set(rows.map((r) => names[r.provider] ?? r.provider))].join(" and ");
+    throw new CatalogueError(`This ${what} comes from ${by}: its next refresh would bring it back, so it can't be ${action === "remove" ? "removed" : "renumbered"}.`, 409);
   }
 
   // MARK: Artwork
@@ -421,14 +554,9 @@ export class CatalogueEditor {
     if (!season) throw new CatalogueError("There's no such season.", 404);
     return season;
   }
-
-  /** A title whose seasons and episodes the backoffice keeps: not TMDB's. */
-  private async handEdited(id: string) {
-    const title = await this.title(id);
-    if (title.dataSource === "tmdb") throw new CatalogueError("This show's seasons and episodes come from TMDB.", 409);
-    return title;
-  }
 }
+
+const snake = (field: string) => field.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 
 /** A search that's an id: ours, IMDb's, or "provider:id". */
 function idQuery(q: string): SQL | null {

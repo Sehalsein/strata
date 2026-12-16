@@ -174,7 +174,8 @@ export const api = {
     /** Brings a title in from TMDB or AniList (or finds it, if it's here already). */
     import: (input: { source: "tmdb"; kind: CatalogueKind; id: number } | { source: "anilist"; id: number }) => request<{ id: string }>("POST", "/admin/catalogue/import", input),
     update: (id: string, patch: TitlePatch) => request<CatalogueDetail>("PATCH", `/admin/catalogue/titles/${encodeURIComponent(id)}`, patch),
-    refresh: (id: string) => request<CatalogueDetail>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/refresh`),
+    /** Fetches it again from every site it's linked to; those that failed are listed. */
+    refresh: (id: string) => request<CatalogueDetail & { failed: { link: string; message: string }[] }>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/refresh`),
     remove: (id: string) => request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}`),
     unlock: (id: string, field: string) => request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}/locks/${encodeURIComponent(field)}`),
     addLink: (id: string, link: { provider: string; externalId: string; seasonNumber?: number | null; episodeOffset?: number }) =>

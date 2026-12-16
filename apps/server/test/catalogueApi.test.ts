@@ -58,7 +58,11 @@ test("a show made by hand, with a season, and a poster uploaded for it that anyo
   expect(detail.title.dataSource).toBe("manual");
   expect(detail.seasons).toMatchObject([{ seasonNumber: 1, episodes: 4 }]);
   expect(detail.storage).toBe("folder");
-  // Nothing to refresh it from.
+  // AniList hasn't got it; unlinked, there's nothing to refresh it from.
+  const refreshed = await api(`/titles/${id}/refresh`, { method: "POST" });
+  expect(refreshed.status).toBe(502);
+  expect((await json(refreshed)).error).toContain("anilist:424242");
+  expect((await api(`/titles/${id}/links/anilist/424242`, { method: "DELETE" })).status).toBe(204);
   expect((await api(`/titles/${id}/refresh`, { method: "POST" })).status).toBe(409);
 
   // A poster larger than the API's usual limit on a request.

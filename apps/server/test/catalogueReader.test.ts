@@ -335,6 +335,8 @@ describe("the apps read the catalogue", () => {
   });
 
   test("an old title is sent at once and fetched again behind it", async () => {
+    // Its TMDB details are due, and so is it.
+    await db.update(titleLinks).set({ refreshAfter: 0 }).where(and(eq(titleLinks.provider, "tmdb_movie"), eq(titleLinks.externalId, "600")));
     await db.update(titles).set({ refreshAfter: 0 }).where(eq(titles.id, await titleOf("tmdb_movie", 600)));
     const before = asked("/movie/600");
     expect((await tmdb.movie(600)).title).toBe("The Long Reel");

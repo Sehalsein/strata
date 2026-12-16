@@ -255,7 +255,7 @@ function ByHand({ onAdded, onCancel }: { onAdded: (id: string, what: string) => 
           Anime
         </label>
       </div>
-      <p className="text-muted-foreground text-xs">A title made by hand is never refreshed: its details, seasons and pictures are all yours to keep. Add seasons and artwork once it's made.</p>
+      <p className="text-muted-foreground text-xs">A title made by hand is yours to keep: its details, seasons and pictures. Add seasons and artwork once it's made. Linked to TMDB, AniList or Kitsu later, it takes their details too, with yours winning.</p>
       <InlineError error={error && (typeof error === "string" ? error : errorMessage(error))} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onCancel}>

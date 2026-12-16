@@ -507,7 +507,10 @@ export interface PageLayout {
 
 // MARK: Catalogue (backoffice)
 
-export type CatalogueSource = "tmdb" | "anilist" | "manual";
+/** Where a title's details mainly come from: the first site it has any from, or the backoffice alone (`manual`). */
+export type CatalogueSource = "tmdb" | "anilist" | "kitsu" | "manual";
+/** One source of a title's details: a site, or what the backoffice set (`manual`), which wins. */
+export type SourceProvider = "manual" | "tmdb" | "anilist" | "kitsu";
 export type CatalogueKind = "movie" | "show";
 
 /** A title in the backoffice's catalogue search. */
@@ -553,7 +556,31 @@ export interface CatalogueTitle {
   updatedAt: number;
 }
 
-/** The fields the backoffice may change; changing one on a TMDB or AniList title locks it. */
+/** A title as one source has it; the title is its sources merged, each field from the first that has it. */
+export interface CatalogueTitleSource {
+  provider: SourceProvider;
+  /** The id there; empty for the backoffice's. */
+  externalId: string;
+  title: string | null;
+  originalTitle: string | null;
+  originalLanguage: string | null;
+  overview: string | null;
+  tagline: string | null;
+  releaseDate: string | null;
+  lastAirDate: string | null;
+  status: string | null;
+  runtimeMin: number | null;
+  posterPath: string | null;
+  backdropPath: string | null;
+  popularity: number | null;
+  voteAverage: number | null;
+  voteCount: number | null;
+  adult: boolean | null;
+  isAnime: boolean | null;
+  fetchedAt: number;
+}
+
+/** The fields the backoffice may change; what it sets wins over every site's until it's cleared. */
 export const EDITABLE_FIELDS = ["title", "originalTitle", "originalLanguage", "overview", "tagline", "releaseDate", "lastAirDate", "status", "runtimeMin", "isAnime", "adult"] as const;
 export type EditableField = (typeof EDITABLE_FIELDS)[number];
 export type TitlePatch = Partial<Pick<CatalogueTitle, EditableField | "kind">>;
@@ -608,6 +635,9 @@ export interface CatalogueLink {
   externalId: string;
   seasonNumber: number | null;
   episodeOffset: number;
+  /** For a site details come from (TMDB, AniList, Kitsu): when they last were, and are due again. */
+  fetchedAt: number | null;
+  refreshAfter: number | null;
 }
 
 export interface CatalogueSeason {
@@ -617,6 +647,8 @@ export interface CatalogueSeason {
   airDate: string | null;
   episodeCount: number | null;
   episodes: number;
+  /** Who lists it: sites, and the backoffice (`manual`). */
+  sources: SourceProvider[];
 }
 
 export interface CatalogueEpisode {
@@ -629,13 +661,28 @@ export interface CatalogueEpisode {
   overview: string | null;
   airDate: string | null;
   runtimeMin: number | null;
+  /** Who lists it: sites, and the backoffice (`manual`). */
+  sources: SourceProvider[];
+}
+
+export interface CatalogueGenre {
+  id: string;
+  slug: string;
+  name: string;
+  provider: SourceProvider;
 }
 
 export interface CatalogueDetail {
   title: CatalogueTitle;
+  /** Fields the backoffice set over what the sites have. */
   locks: EditableField[];
+  /** Each site's details of the title as they came, and the backoffice's, in the order they win. */
+  sources: CatalogueTitleSource[];
   links: CatalogueLink[];
-  genres: { id: string; slug: string; name: string }[];
+  /** The genres shown: the first source's that has any. */
+  genres: CatalogueGenre[];
+  /** Every source's. */
+  genreSources: CatalogueGenre[];
   seasons: CatalogueSeason[];
   images: CatalogueImage[];
   /** How many episode stills it has (not listed). */
@@ -643,7 +690,7 @@ export interface CatalogueDetail {
   artwork: ArtworkSlotInfo[];
   certifications: { country: string; rating: string; seasonId: string | null }[];
   credits: { role: string; ord: number; name: string; character: string | null; job: string | null }[];
-  videos: { site: string; key: string; type: string | null; name: string | null; official: boolean }[];
+  videos: { site: string; key: string; type: string | null; name: string | null; official: boolean; provider: SourceProvider }[];
   translations: string[];
   /** Where the server keeps its copies of pictures: null, it doesn't (they load from the source). */
   storage: "folder" | "r2" | "memory" | null;

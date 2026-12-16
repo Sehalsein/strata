@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ExternalLink, LoaderCircle, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { relativeTime } from "@/lib/format";
 import { queryKeys, useApiMutation } from "@/lib/query";
 import type { CatalogueDetail } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
@@ -9,12 +10,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { PROVIDERS } from "./shared";
+import { FETCHED_LINKS, PROVIDERS } from "./shared";
 
-/** The link a title's details come from: it stays. */
-const SOURCE_LINK = { tmdb: ["tmdb_movie", "tmdb_show"], anilist: ["anilist"], manual: [] as string[] };
-
-/** The title on other sites: how files, add-ons and anime trackers find it, and anime seasons listed on their own. */
+/**
+ * The title on other sites: how files, add-ons and anime trackers find it, anime seasons
+ * listed on their own, and where its details come from (TMDB, AniList, Kitsu: each
+ * fetched when it's due, and merged).
+ */
 export function LinksTab({ detail }: { detail: CatalogueDetail }) {
   const id = detail.title.id;
   const show = detail.title.kind === "show";
@@ -42,11 +44,10 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
     },
   );
   const remove = useApiMutation(({ provider, externalId }: { provider: string; externalId: string }) => api.catalogue.removeLink(id, provider, externalId), {
-    success: "Link removed",
-    invalidate: [queryKeys.catalogueTitle(id)],
+    success: (_, l) => (FETCHED_LINKS[l.provider] ? "Link removed, with what the title had from it" : "Link removed"),
+    invalidate: [queryKeys.catalogueTitle(id), queryKeys.catalogueAll],
   });
 
-  const fixed = SOURCE_LINK[detail.title.dataSource];
   return (
     <div className="flex flex-col gap-4">
       <Card className="py-0">
@@ -56,6 +57,7 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
               <TableHead className="pl-4">Site</TableHead>
               <TableHead>Id</TableHead>
               {show && <TableHead>Season</TableHead>}
+              <TableHead>Details</TableHead>
               <TableHead className="pr-4">
                 <span className="sr-only">Actions</span>
               </TableHead>
@@ -65,17 +67,10 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
             {detail.links.map((l) => {
               const site = PROVIDERS[l.provider];
               const url = site?.url?.(l.externalId);
-              const source = fixed.includes(l.provider);
+              const fetched = !!FETCHED_LINKS[l.provider];
               return (
                 <TableRow key={`${l.provider}:${l.externalId}`}>
-                  <TableCell className="pl-4">
-                    {site?.label ?? l.provider}
-                    {source && (
-                      <Badge variant="secondary" className="ml-2 text-[0.65rem]">
-                        Its details come from here
-                      </Badge>
-                    )}
-                  </TableCell>
+                  <TableCell className="pl-4">{site?.label ?? l.provider}</TableCell>
                   <TableCell className="font-mono text-xs">
                     {url ? (
                       <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline-offset-2 hover:underline">
@@ -97,19 +92,40 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
                       )}
                     </TableCell>
                   )}
-                  <TableCell className="pr-4 text-right">
-                    {!source && (
-                      <Button size="icon-sm" variant="ghost" aria-label={`Remove the ${site?.label ?? l.provider} link`} disabled={remove.isPending} onClick={() => remove.mutate({ provider: l.provider, externalId: l.externalId })}>
-                        <Trash2 />
-                      </Button>
+                  <TableCell className="text-sm">
+                    {!fetched ? (
+                      <span className="text-muted-foreground">—</span>
+                    ) : l.fetchedAt ? (
+                      <span title={l.refreshAfter ? `Due again ${new Date(l.refreshAfter).toLocaleString()}` : undefined}>
+                        <Badge variant="secondary" className="text-[0.65rem]">
+                          Fetched {relativeTime(l.fetchedAt)}
+                        </Badge>
+                      </span>
+                    ) : (
+                      <Badge variant="outline" className="text-[0.65rem]">
+                        When next opened
+                      </Badge>
                     )}
+                  </TableCell>
+                  <TableCell className="pr-4 text-right">
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`Remove the ${site?.label ?? l.provider} link`}
+                      disabled={remove.isPending}
+                      onClick={() => {
+                        if (!fetched || confirm(`Unlink ${site?.label ?? l.provider} ${l.externalId}? What the title has from it goes with it.`)) remove.mutate({ provider: l.provider, externalId: l.externalId });
+                      }}
+                    >
+                      <Trash2 />
+                    </Button>
                   </TableCell>
                 </TableRow>
               );
             })}
             {detail.links.length === 0 && (
               <TableRow>
-                <TableCell colSpan={4} className="text-muted-foreground py-6 text-center text-sm">
+                <TableCell colSpan={5} className="text-muted-foreground py-6 text-center text-sm">
                   Not linked anywhere yet
                 </TableCell>
               </TableRow>
@@ -123,8 +139,8 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
           <CardTitle>Add a link</CardTitle>
           <CardDescription>
             {show
-              ? "Give a season when the other site lists one season of this show as a title of its own, as AniList, MyAnimeList and Kitsu do with anime: watching it there then counts here, on that season. An offset says where its episode 1 falls in the season."
-              : "Other sites' ids for it, so files, add-ons and trackers find it."}
+              ? "Give a season when the other site lists one season of this show as a title of its own, as AniList, MyAnimeList and Kitsu do with anime: watching it there then counts here, on that season. An offset says where its episode 1 falls in the season. TMDB, AniList and Kitsu links also bring their details in, merged with the rest."
+              : "Other sites' ids for it, so files, add-ons and trackers find it. TMDB, AniList and Kitsu links also bring their details in, merged with the rest."}
           </CardDescription>
         </CardHeader>
         <CardContent>

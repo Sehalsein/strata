@@ -2,7 +2,8 @@ import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { SLOTS } from "../../catalog/store/artwork";
-import { EDITABLE_FIELDS, LINK_PROVIDERS } from "../../catalog/store/editor";
+import { LINK_PROVIDERS } from "../../catalog/store/editor";
+import { EDITABLE_FIELDS, FETCHED_LINKS } from "../../catalog/store/sources";
 import { CatalogueError } from "../../catalog/store/errors";
 import { TmdbError } from "../../catalog/tmdb";
 import { ImageError, SIZE_CLASSES } from "../../images/copies";
@@ -74,7 +75,7 @@ export const catalogueRoutes = new Hono<Env>()
   .use("*", requireAuth, requireServerAdmin)
 
   .get("/titles", async (c) => {
-    const source = z.enum(["tmdb", "anilist", "manual"]).optional().safeParse(c.req.query("source") || undefined);
+    const source = z.enum(["tmdb", "anilist", "kitsu", "manual"]).optional().safeParse(c.req.query("source") || undefined);
     const kind = z.enum(["movie", "show"]).optional().safeParse(c.req.query("kind") || undefined);
     return c.json(
       await c.var.services.catalogue.editor.search({
@@ -109,7 +110,7 @@ export const catalogueRoutes = new Hono<Env>()
     const input = await body(c, z.discriminatedUnion("source", [z.object({ source: z.literal("tmdb"), kind: z.enum(["movie", "show"]), id: z.number().int().positive() }), z.object({ source: z.literal("anilist"), id: z.number().int().positive() })]));
     const { importer } = c.var.services.catalogue;
     const h = c.var.household;
-    const id = await answer(() => (input.source === "tmdb" ? importer.fromTmdb(h.tmdb, input.kind, input.id) : importer.fromAnilist(h.anilist, input.id)));
+    const id = await answer(() => (input.source === "tmdb" ? importer.fromTmdb(h.tmdb, input.kind, input.id) : importer.fromAnilist(input.id, h.tmdb)));
     return c.json({ id });
   })
 
@@ -126,18 +127,15 @@ export const catalogueRoutes = new Hono<Env>()
     return c.body(null, 204);
   })
 
-  // Brings the title's details in again from where they come from (fields locked stay).
+  // Brings the title's details in again from every site it's linked to (what the backoffice set stays).
   .post("/titles/:id/refresh", requireHousehold, async (c) => {
     const { editor, importer } = c.var.services.catalogue;
-    const detail = await answer(() => editor.get(idParam(c)));
-    const h = c.var.household;
-    const { title, links } = detail;
-    const tmdb = links.find((l) => l.provider === (title.kind === "movie" ? "tmdb_movie" : "tmdb_show"));
-    const anilist = links.find((l) => l.provider === "anilist");
-    if (title.dataSource === "tmdb" && tmdb) await answer(() => importer.fromTmdb(h.tmdb, title.kind, Number(tmdb.externalId)));
-    else if (title.dataSource === "anilist" && anilist) await answer(() => importer.fromAnilist(h.anilist, Number(anilist.externalId)));
-    else throw new HTTPException(409, { message: "This title is kept by hand: there's nothing to refresh it from." });
-    return c.json(await editor.get(title.id));
+    const id = idParam(c);
+    const { links } = await answer(() => editor.get(id));
+    if (!links.some((l) => FETCHED_LINKS[l.provider])) throw new HTTPException(409, { message: "This title is kept by hand: there's nothing to refresh it from." });
+    const { fetched, failed } = await answer(() => importer.refresh(id, c.var.household.tmdb, { force: true, seasons: "all" }));
+    if (failed.length && !fetched.length) throw new HTTPException(502, { message: failed.map((f) => `${f.link}: ${f.message}`).join(" ") });
+    return c.json({ ...(await editor.get(id)), failed });
   })
 
   .delete("/titles/:id/locks/:field", async (c) => {

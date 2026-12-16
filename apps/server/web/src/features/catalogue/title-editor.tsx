@@ -22,7 +22,13 @@ import { ArtworkTab } from "./artwork-tab";
 import { LinksTab } from "./links-tab";
 import { MoreTab } from "./more-tab";
 import { SeasonsTab } from "./seasons-tab";
-import { KIND_LABEL, SOURCE_LABEL, SourceBadge, Textarea, yearOf } from "./shared";
+import { FETCHED_LINKS, KIND_LABEL, listOf, SOURCE_LABEL, SourceBadge, Textarea, yearOf } from "./shared";
+import { SourcesTab } from "./sources-tab";
+
+/** The sites a title's details come from, by name ("TMDB and AniList"). */
+const sitesOf = (d: CatalogueDetail) => listOf(d.sources.filter((s) => s.provider !== "manual").map((s) => SOURCE_LABEL[s.provider]));
+/** Whether it's linked to any site details are fetched from. */
+const fetchable = (d: CatalogueDetail) => d.links.some((l) => FETCHED_LINKS[l.provider]);
 
 /** Everything about one title, to change. */
 export function TitleEditor({ id }: { id: string }) {
@@ -30,7 +36,7 @@ export function TitleEditor({ id }: { id: string }) {
   const [removing, setRemoving] = useState(false);
 
   const refresh = useApiMutation(() => api.catalogue.refresh(id), {
-    success: "Brought in again (fields you changed stayed as you set them)",
+    success: (d) => (d.failed.length ? `Brought in again, but not from ${d.failed.map((f) => f.link).join(", ")}: ${d.failed[0]!.message}` : "Brought in again from every site (what you set stayed)"),
     onSuccess: (d) => queryClient.setQueryData(queryKeys.catalogueTitle(id), d),
     invalidate: [queryKeys.catalogueAll],
   });
@@ -62,21 +68,23 @@ export function TitleEditor({ id }: { id: string }) {
               <SourceBadge source={t.dataSource} />
               {t.isAnime && <Badge variant="outline">Anime</Badge>}
               {t.detailLevel === "stub" && <Badge variant="secondary">Stub</Badge>}
-              {t.editedAt && t.dataSource !== "manual" && <Badge variant="accent">Edited {relativeTime(t.editedAt)}</Badge>}
+              {t.editedAt && d.locks.length > 0 && <Badge variant="accent">Edited {relativeTime(t.editedAt)}</Badge>}
               <span className="text-muted-foreground text-xs">
-                {t.dataSource === "manual"
-                  ? "Kept by hand: never refreshed."
-                  : t.detailsAt
-                    ? `Details from ${SOURCE_LABEL[t.dataSource]} ${relativeTime(t.detailsAt)}.`
-                    : `Only what a list or search gave so far.`}
+                {!sitesOf(d)
+                  ? fetchable(d)
+                    ? "Linked, but not fetched yet."
+                    : "Kept by hand: never refreshed."
+                  : t.detailLevel === "full"
+                    ? `Details from ${sitesOf(d)}.`
+                    : "Only what a list or search gave so far."}
               </span>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            {t.dataSource !== "manual" && (
+            {fetchable(d) && (
               <Button variant="outline" onClick={() => refresh.mutate()} disabled={refresh.isPending}>
                 {refresh.isPending ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-                Refresh from {SOURCE_LABEL[t.dataSource]}
+                Refresh
               </Button>
             )}
             <Button variant="outline" className="text-destructive" onClick={() => setRemoving(true)}>
@@ -90,6 +98,7 @@ export function TitleEditor({ id }: { id: string }) {
         <div className="-mx-1 overflow-x-auto px-1">
           <TabsList>
             <TabsTrigger value="details">Details</TabsTrigger>
+            <TabsTrigger value="sources">Sources</TabsTrigger>
             <TabsTrigger value="artwork">Artwork</TabsTrigger>
             {t.kind === "show" && <TabsTrigger value="seasons">Seasons</TabsTrigger>}
             <TabsTrigger value="links">Links</TabsTrigger>
@@ -98,6 +107,9 @@ export function TitleEditor({ id }: { id: string }) {
         </div>
         <TabsContent value="details">
           <DetailsTab key={t.updatedAt} detail={d} />
+        </TabsContent>
+        <TabsContent value="sources">
+          <SourcesTab detail={d} />
         </TabsContent>
         <TabsContent value="artwork">
           <ArtworkTab detail={d} />
@@ -120,9 +132,9 @@ export function TitleEditor({ id }: { id: string }) {
         onOpenChange={setRemoving}
         title={`Delete ${t.title}?`}
         description={
-          t.dataSource === "manual"
+          !fetchable(d)
             ? "It's gone for good, with its seasons, episodes and pictures, and anything watched in it loses its place."
-            : `It's taken out with its pictures and your changes. It comes back from ${SOURCE_LABEL[t.dataSource]} the next time someone opens or searches for it.`
+            : `It's taken out with its pictures and your changes. It comes back from ${sitesOf(d) || "the sites it's linked to"} the next time someone opens or searches for it.`
         }
         confirmLabel="Delete"
         onConfirm={async () => {
@@ -189,7 +201,8 @@ function DetailsTab({ detail }: { detail: CatalogueDetail }) {
   const changed = EDITABLE_FIELDS.filter((f) => draft[f] !== original[f]);
   const dirty = changed.length > 0 || kind !== t.kind;
   const locked = new Set(detail.locks);
-  const fromSource = t.dataSource !== "manual";
+  const sites = sitesOf(detail);
+  const fromSource = !!sites;
 
   const save = useApiMutation(
     () => {
@@ -201,7 +214,7 @@ function DetailsTab({ detail }: { detail: CatalogueDetail }) {
       return api.catalogue.update(t.id, patch);
     },
     {
-      success: fromSource ? "Saved. The fields you changed are locked against refreshes." : "Saved",
+      success: fromSource ? `Saved. What you changed wins over ${sites}'s.` : "Saved",
       silentError: true,
       onSuccess: (d) => {
         queryClient.setQueryData(queryKeys.catalogueTitle(t.id), d);
@@ -213,8 +226,8 @@ function DetailsTab({ detail }: { detail: CatalogueDetail }) {
   );
 
   const unlock = useApiMutation((field: EditableField) => api.catalogue.unlock(t.id, field), {
-    success: (_, f) => `${FIELD_LABEL[f]} unlocked: the next refresh brings ${SOURCE_LABEL[t.dataSource]}'s back`,
-    invalidate: [queryKeys.catalogueTitle(t.id)],
+    success: (_, f) => `${FIELD_LABEL[f]} given back to ${sites}`,
+    invalidate: [queryKeys.catalogueTitle(t.id), queryKeys.catalogueAll],
   });
 
   const set = (field: EditableField) => (v: string | boolean) => setDraft((d) => ({ ...d, [field]: v }));
@@ -230,7 +243,7 @@ function DetailsTab({ detail }: { detail: CatalogueDetail }) {
             </button>
           </TooltipTrigger>
           <TooltipContent>
-            Changed here, so refreshes leave it. Click to unlock and take {SOURCE_LABEL[t.dataSource]}'s again.
+            Set here, so it wins over {sites}. Click to give it back to them.
           </TooltipContent>
         </Tooltip>
       )}
@@ -253,7 +266,7 @@ function DetailsTab({ detail }: { detail: CatalogueDetail }) {
           <CardDescription>
             {fromSource ? (
               <>
-                From {SOURCE_LABEL[t.dataSource]}. A field you change here is locked <Lock className="inline size-3" />, so refreshes keep your version until you unlock it <LockOpen className="inline size-3" />.
+                From {sites}, merged (see Sources). A field you change here wins over theirs <Lock className="inline size-3" />, through every refresh, until you give it back <LockOpen className="inline size-3" />.
               </>
             ) : (
               "Made by hand: every field is yours."
@@ -268,7 +281,7 @@ function DetailsTab({ detail }: { detail: CatalogueDetail }) {
               save.mutate(undefined, { onError: setError });
             }}
           >
-            {!fromSource && (
+            {t.dataSource === "manual" && (
               <div className="flex flex-col gap-2">
                 <Label>Type</Label>
                 <ToggleGroup type="single" variant="outline" value={kind} onValueChange={(v) => v && setKind(v as CatalogueKind)} className="self-start">
@@ -349,7 +362,7 @@ function DetailsTab({ detail }: { detail: CatalogueDetail }) {
               {t.popularity?.toFixed(1) ?? "—"}
             </KeyValue>
             <KeyValue k="Languages">{detail.translations.length ? `${detail.translations.length} translations` : "—"}</KeyValue>
-            <KeyValue k="Next refresh">{t.dataSource === "manual" ? "Never" : t.refreshAfter ? (t.refreshAfter < Date.now() ? "When next opened" : new Date(t.refreshAfter).toLocaleDateString()) : "When first opened"}</KeyValue>
+            <KeyValue k="Next refresh">{!fetchable(detail) ? "Never" : t.refreshAfter ? (t.refreshAfter < Date.now() ? "When next opened" : new Date(t.refreshAfter).toLocaleDateString()) : "When first opened"}</KeyValue>
             <KeyValue k="Changed">{t.editedAt ? relativeTime(t.editedAt) : "Never"}</KeyValue>
           </KeyValueList>
         </CardContent>

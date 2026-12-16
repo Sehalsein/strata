@@ -103,8 +103,6 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   const once = new FetchOnce(new PostgresLeases(db));
   const imageStore = overrides.imageStore !== undefined ? overrides.imageStore : profile.localState ? new FolderImages(join(paths.root, "images")) : null;
   const imageCopies = new ImageCopies(db, imageStore, once, fetchImpl);
-  const importer = new CatalogueImporter(db, imageCopies);
-  const catalogue = { editor: new CatalogueEditor(db, imageCopies), importer, reader: new CatalogueReader(db, importer, once) };
   const throttle = new Throttle(db);
   const auth = createAuth({ db, profile, secretKey: box.signingKey(), baseURL: process.env.STRATA_PUBLIC_URL || undefined, port: config.port });
   const hasAccounts = async () => (await db.select({ id: user.id }).from(user).limit(1)).length > 0;
@@ -121,6 +119,9 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     anilist: new Anilist(cache, fetchImpl, anilistRelayFromEnv()),
     kitsu: new Kitsu(cache, fetchImpl),
   };
+  // Titles come from TMDB, AniList and Kitsu alike, each a source of what the catalogue shows.
+  const importer = new CatalogueImporter(db, imageCopies, anime);
+  const catalogue = { editor: new CatalogueEditor(db, imageCopies), importer, reader: new CatalogueReader(db, importer, once) };
   const trackingLinks = new TrackingLinks(db, anime.ids);
   const progress = new ProgressStore(db, trackingLinks);
   const picks = new SourcePicks(db);

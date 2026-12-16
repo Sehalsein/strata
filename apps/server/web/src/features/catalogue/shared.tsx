@@ -3,7 +3,11 @@ import type { CatalogueImage, CatalogueKind, CatalogueSource, ImageKind } from "
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 
-export const SOURCE_LABEL: Record<CatalogueSource, string> = { tmdb: "TMDB", anilist: "AniList", manual: "By hand" };
+export const SOURCE_LABEL: Record<CatalogueSource, string> = { tmdb: "TMDB", anilist: "AniList", kitsu: "Kitsu", manual: "By hand" };
+/** Links details are fetched from, and whose source each one fills. */
+export const FETCHED_LINKS: Record<string, Exclude<CatalogueSource, "manual">> = { tmdb_movie: "tmdb", tmdb_show: "tmdb", anilist: "anilist", kitsu: "kitsu" };
+/** "TMDB, AniList and Kitsu". */
+export const listOf = (names: string[]) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 export const KIND_LABEL: Record<CatalogueKind, string> = { movie: "Movie", show: "Show" };
 
 export function SourceBadge({ source }: { source: CatalogueSource }) {

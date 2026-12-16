@@ -1,10 +1,11 @@
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count as count_, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "../../db";
 import {
   certifications,
   collections,
   credits,
   episodes,
+  episodeSources,
   episodeTranslations,
   genres,
   genreTranslations,
@@ -18,28 +19,41 @@ import {
   searchResults,
   searches,
   seasons,
+  seasonSources,
   seasonTranslations,
   syncState,
   titleGenres,
   titleLinks,
-  titleLocks,
   titleReleases,
   titles,
+  titleSources,
   titleTranslations,
   videos,
   type ImageKind,
+  type SourceProvider,
   type TitleDataSource,
   type TitleKind,
 } from "../../db/schema";
 import { uuidv7 } from "../../db/uuid7";
 import { storedSize, type ImageCopies } from "../../images/copies";
-import type { Anilist, AnilistDate } from "../anime/anilist";
+import { logger } from "../../log";
+import type { Anilist, AnilistDate, AnilistTitle } from "../anime/anilist";
+import type { AnimeEntry, AnimeIds } from "../anime/ids";
+import type { Kitsu, KitsuDetails, KitsuEpisode } from "../anime/kitsu";
 import type { Tmdb, TmdbCredits, TmdbListItem, TmdbPersonCredit } from "../tmdb";
 import { bestFit, SLOT_RULES, SLOTS } from "./artwork";
 import { CatalogueError } from "./errors";
+import { consolidate, FETCHED_LINKS, SOURCE_ORDER } from "./sources";
+
+const log = logger("catalogue");
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type TitleRow = typeof titles.$inferInsert;
+/** A title's fields as one site has them (`titleSources`). */
+type SourceFields = Partial<Pick<typeof titleSources.$inferInsert, (typeof SOURCE_COLUMNS)[number]>>;
+const SOURCE_COLUMNS = ["title", "originalTitle", "originalLanguage", "overview", "tagline", "releaseDate", "lastAirDate", "status", "runtimeMin", "posterPath", "backdropPath", "popularity", "voteAverage", "voteCount", "adult", "isAnime"] as const;
+const EMPTY_SOURCE = Object.fromEntries(SOURCE_COLUMNS.map((c) => [c, null])) as Record<(typeof SOURCE_COLUMNS)[number], null>;
+const pickSource = (fields: SourceFields): SourceFields => Object.fromEntries(SOURCE_COLUMNS.filter((c) => fields[c] !== undefined).map((c) => [c, fields[c]]));
 
 const DAY = 86_400_000;
 /** Cast kept per title, in billing order. */
@@ -139,17 +153,43 @@ export interface TmdbFound {
 /** Another server made the title between this one's look and its write: the import runs again. */
 class MadeElsewhere extends Error {}
 
+/** The anime sites a title's details also come from, and the id list that ties them to TMDB. */
+export interface AnimeClients {
+  ids: AnimeIds;
+  anilist: Anilist;
+  kitsu: Kitsu;
+}
+
+/** Where an AniList or Kitsu entry sits in the catalogue: a title, and the season its episode 1 is `offset + 1` of (none for a film, or a show numbered straight through). */
+interface EntryTarget {
+  titleId: string;
+  seasonId: string | null;
+  seasonNumber: number | null;
+  offset: number;
+}
+
+/** AniList formats that are a show's season, whose prequel is the season before. */
+const SEASON_FORMATS = new Set(["TV", "TV_SHORT", "ONA"]);
+/** How far back a season's prequels are followed to find its show. */
+const MAX_PREQUELS = 8;
+/** A Kitsu entry's episodes are fetched (20 to a request) when it has no more than this many. */
+const KITSU_MAX_EPISODES = 100;
+/** A link whose fetch failed is tried again after this long. */
+const FAILED_RETRY = 60 * 60_000;
+
 /**
- * Brings titles into the catalogue tables from TMDB or AniList, or refreshes them: every
- * field, season, episode, credit, video and picture, in one transaction. Fields someone
- * set in the backoffice (`titleLocks`) are left as they are, and so are titles kept by
- * hand. Rows are updated in place, never deleted and made again, so their ids, and
- * whatever points at them, stay.
+ * Brings titles into the catalogue tables, or refreshes them, from every site they're
+ * linked to: TMDB, AniList, Kitsu. Each site's details are kept as its source
+ * (`titleSources`, `seasonSources`, `episodeSources`) and merged into the titles (see
+ * sources.ts), with what someone set in the backoffice winning. An anime's AniList and
+ * Kitsu entries are its seasons, each linked to the season it is. Rows are updated in
+ * place, never deleted and made again, so their ids, and whatever points at them, stay.
  */
 export class CatalogueImporter {
   constructor(
     private readonly db: Db,
     private readonly copies: ImageCopies,
+    private readonly anime?: AnimeClients,
   ) {}
 
   /**
@@ -162,6 +202,8 @@ export class CatalogueImporter {
     const all = (opts.seasons ?? "all") === "all";
     // All or nothing: a season missing would look like its episodes had gone.
     const seasonList = kind === "show" && all ? await Promise.all((detail.seasons ?? []).map((s) => tmdb.catalogueSeason<TmdbCatalogueSeason>(tmdbId, s.season_number))) : [];
+    // Which anime entries are its seasons, to link them.
+    await this.anime?.ids.ready().catch((err) => log.warn("The anime id list isn't available", err));
     const id = await this.retryOnce(() => this.db.transaction((tx) => this.writeTmdb(tx, kind, detail, seasonList, all)));
     await this.copyArtwork(id);
     return id;
@@ -170,7 +212,6 @@ export class CatalogueImporter {
   /** Fills or refreshes one season of a TMDB show (bringing the show in first if it isn't here); the season's id. */
   async fromTmdbSeason(tmdb: Tmdb, showId: number, seasonNumber: number): Promise<string> {
     const show = await this.linked("tmdb_show", String(showId));
-    if (show && show.dataSource !== "tmdb") throw new CatalogueError("That show's seasons are kept in the backoffice.", 409);
     const titleId = show?.id ?? (await this.fromTmdb(tmdb, "show", showId, { seasons: "none" }));
     const season = await tmdb.catalogueSeason<TmdbCatalogueSeason>(showId, seasonNumber);
     return this.db.transaction(async (tx) => {
@@ -178,71 +219,437 @@ export class CatalogueImporter {
       await tx.execute(sql`UPDATE episodes SET episode_number = -episode_number - 1 WHERE tmdb_id IS NOT NULL AND season_id IN (SELECT id FROM seasons WHERE title_id = ${titleId} AND season_number = ${seasonNumber})`);
       const seasonId = await this.writeSeason(tx, titleId, season, undefined);
       await tx.execute(sql`DELETE FROM episodes WHERE season_id = ${seasonId} AND tmdb_id IS NOT NULL AND episode_number < 0`);
+      await consolidate(tx, titleId, { seasonId });
       return seasonId;
     });
   }
 
-  /** Imports or refreshes an AniList anime; the catalogue's id for it (a TMDB show's, if this is one of its seasons). */
-  async fromAnilist(anilist: Anilist, anilistId: number): Promise<string> {
-    const linked = await this.linked("anilist", String(anilistId));
-    if (linked && linked.dataSource !== "anilist") return linked.id;
+  // MARK: - Refreshing
+
+  /**
+   * Fetches a title again from each site it's linked to that's due (every one with
+   * `force`), then merges what they have. A site that fails is noted and tried again in an
+   * hour; the rest still count. `tmdb` is the household's client: without one, TMDB's
+   * details wait for the next refresh that has one. The links fetched, and those that failed.
+   */
+  async refresh(titleId: string, tmdb: Tmdb | undefined, opts: { force?: boolean; seasons?: "all" | "none" } = {}): Promise<{ fetched: string[]; failed: { link: string; message: string }[] }> {
+    const now = Date.now();
+    const [title] = await this.db.select({ kind: titles.kind }).from(titles).where(eq(titles.id, titleId));
+    if (!title) throw new CatalogueError("There's no such title.", 404);
+    const links = (await this.db.select().from(titleLinks).where(eq(titleLinks.titleId, titleId)))
+      .filter((l) => FETCHED_LINKS[l.provider] && (opts.force || (l.refreshAfter ?? 0) <= now))
+      .sort((a, b) => SOURCE_ORDER.indexOf(FETCHED_LINKS[a.provider]!) - SOURCE_ORDER.indexOf(FETCHED_LINKS[b.provider]!));
+    const fetched: string[] = [];
+    const failed: { link: string; message: string }[] = [];
+    for (const link of links) {
+      const name = `${link.provider}:${link.externalId}`;
+      try {
+        const id = Number(link.externalId);
+        if (link.provider === "tmdb_movie" || link.provider === "tmdb_show") {
+          if (!tmdb) continue;
+          await this.fromTmdb(tmdb, link.provider === "tmdb_movie" ? "movie" : "show", id, { seasons: opts.seasons ?? "none" });
+        } else if (link.provider === "anilist") await this.fromAnilist(id, tmdb);
+        else if (link.provider === "kitsu") await this.fromKitsu(id, tmdb);
+        fetched.push(name);
+      } catch (err) {
+        log.warn(`Couldn't refresh ${name}`, err);
+        failed.push({ link: name, message: err instanceof Error ? err.message : String(err) });
+        await this.db
+          .update(titleLinks)
+          .set({ refreshAfter: Date.now() + FAILED_RETRY })
+          .where(and(eq(titleLinks.provider, link.provider), eq(titleLinks.externalId, link.externalId)));
+      }
+    }
+    // The title is due when its soonest link is (none fetched: it may have been marked due by hand).
+    if (failed.length || !fetched.length) await this.db.transaction((tx) => consolidate(tx, titleId, { titleOnly: true }));
+    return { fetched, failed };
+  }
+
+  // MARK: - AniList
+
+  /**
+   * Imports or refreshes an AniList entry; the id of the title it's part of. An entry is a
+   * season (or part of one) of a show, or a film: TMDB's, when the anime id list says
+   * which (brought in from TMDB first, with `tmdb`); else the show its prequels are seasons
+   * of; else a title of its own.
+   */
+  async fromAnilist(anilistId: number, tmdb?: Tmdb, depth = 0): Promise<string> {
+    const { anilist } = this.animeClients();
     const media = await anilist.title(anilistId);
     if (!media) throw new CatalogueError("AniList has no anime with that id.", 404);
-    const id = await this.retryOnce(() =>
-      this.db.transaction(async (tx) => {
+    const target = await this.anilistTarget(anilistId, media, tmdb, depth);
+    await this.retryOnce(() => this.db.transaction((tx) => this.writeAnilist(tx, anilistId, media, target)));
+    await this.copyArtwork(target.titleId);
+    return target.titleId;
+  }
+
+  private async anilistTarget(anilistId: number, media: AnilistTitle, tmdb: Tmdb | undefined, depth: number): Promise<EntryTarget> {
+    const known = await this.target("anilist", String(anilistId));
+    if (known) return known;
+    const { ids } = this.animeClients();
+    await ids.ready().catch((err) => log.warn("The anime id list isn't available", err));
+    const onTmdb = await this.entryOnTmdb(ids.anilist(anilistId), tmdb);
+    if (onTmdb) {
+      const target = await this.target("anilist", String(anilistId));
+      if (target) return target;
+    }
+    // A later season AniList lists on its own: the season after its prequel's.
+    const prequel = SEASON_FORMATS.has(media.format ?? "")
+      ? media.relations?.edges.find((e) => e.relationType === "PREQUEL" && e.node?.type === "ANIME" && SEASON_FORMATS.has(e.node.format ?? ""))?.node
+      : undefined;
+    if (prequel && depth < MAX_PREQUELS) {
+      await this.fromAnilist(prequel.id, tmdb, depth + 1);
+      const before = await this.target("anilist", String(prequel.id));
+      if (before?.seasonNumber != null) {
+        await this.db.transaction(async (tx) => {
+          const seasonId = await this.seasonRow(tx, before.titleId, before.seasonNumber! + 1);
+          await tx.insert(titleLinks).values({ provider: "anilist", externalId: String(anilistId), titleId: before.titleId, seasonId }).onConflictDoNothing();
+        });
+        return (await this.target("anilist", String(anilistId)))!;
+      }
+    }
+    // A title of its own.
+    try {
+      return await this.db.transaction(async (tx) => {
+        const fields = anilistFields(anilistId, media);
         const kind: TitleKind = media.format === "MOVIE" ? "movie" : "show";
-        const fields: TitleRow = {
-          kind,
-          dataSource: "anilist",
-          isAnime: true,
-          title: media.title.english || media.title.romaji || media.title.native || `AniList ${anilistId}`,
-          originalTitle: media.title.native || media.title.romaji || media.title.english || `AniList ${anilistId}`,
-          originalLanguage: "ja",
-          overview: plainText(media.description),
-          releaseDate: dateOf(media.startDate),
-          lastAirDate: dateOf(media.endDate),
-          status: ANILIST_STATUS[media.status ?? ""] ?? null,
-          runtimeMin: media.duration ?? null,
-          posterPath: media.coverImage?.extraLarge ?? media.coverImage?.large ?? null,
-          backdropPath: media.bannerImage ?? null,
-          voteAverage: media.averageScore != null ? media.averageScore / 10 : null,
-          adult: !!media.isAdult,
-        };
-        const titleId = await this.upsertTitle(tx, "anilist", String(anilistId), fields, refreshAfter(media.status === "FINISHED" ? "Ended" : "Returning Series"));
-        if (media.idMal) await tx.insert(titleLinks).values({ provider: "mal", externalId: String(media.idMal), titleId }).onConflictDoNothing();
-        await this.setGenres(tx, titleId, kind, (media.genres ?? []).map((name) => ({ name })));
-        if (kind === "show") {
-          const [season] = await tx
-            .insert(seasons)
-            .values({ titleId, seasonNumber: 1, episodeCount: media.episodes ?? null, airDate: dateOf(media.startDate) })
-            .onConflictDoUpdate({ target: [seasons.titleId, seasons.seasonNumber], set: { episodeCount: media.episodes ?? null } })
-            .returning({ id: seasons.id });
-          await tx.update(titleLinks).set({ seasonId: season!.id }).where(and(eq(titleLinks.provider, "anilist"), eq(titleLinks.externalId, String(anilistId))));
-          const airing = new Map((media.airingSchedule?.nodes ?? []).map((n) => [n.episode, new Date(n.airingAt * 1000).toISOString().slice(0, 10)]));
-          const count = Math.max(media.episodes ?? 0, media.nextAiringEpisode ? media.nextAiringEpisode.episode - 1 : 0, ...airing.keys());
-          if (count > 0) {
-            // Numbers only, and when the next ones air: AniList has no episode names. Names
-            // someone wrote in the backoffice stay.
-            await tx
-              .insert(episodes)
-              .values(Array.from({ length: count }, (_, i) => ({ titleId, seasonId: season!.id, episodeNumber: i + 1, airDate: airing.get(i + 1) ?? null })))
-              .onConflictDoUpdate({ target: [episodes.seasonId, episodes.episodeNumber], set: { airDate: sql`coalesce(excluded.air_date, ${episodes.airDate})` } });
-          }
-        }
-        const pictures: ImageInput[] = [];
-        const cover = media.coverImage?.extraLarge ?? media.coverImage?.large;
-        if (cover) pictures.push({ kind: "poster", source: "anilist", sourceRef: cover, language: "ja" });
-        if (media.bannerImage) pictures.push({ kind: "banner", source: "anilist", sourceRef: media.bannerImage, language: null });
-        await this.upsertImages(tx, titleId, pictures);
-        if (media.trailer?.id && media.trailer.site === "youtube") {
-          await tx.delete(videos).where(eq(videos.titleId, titleId));
-          await tx.insert(videos).values({ titleId, site: "YouTube", key: media.trailer.id, type: "Trailer", name: "Trailer", official: true });
-        }
-        return titleId;
-      }),
-    );
-    await this.copyArtwork(id);
-    return id;
+        const titleId = uuidv7();
+        await tx.insert(titles).values({ id: titleId, kind, dataSource: "anilist", isAnime: true, title: fields.title!, originalTitle: fields.originalTitle!, updatedAt: Date.now() });
+        const seasonId = kind === "show" ? await this.seasonRow(tx, titleId, 1) : null;
+        const made = await tx.insert(titleLinks).values({ provider: "anilist", externalId: String(anilistId), titleId, seasonId }).onConflictDoNothing().returning({ id: titleLinks.titleId });
+        if (!made.length) throw new MadeElsewhere();
+        return { titleId, seasonId, seasonNumber: seasonId ? 1 : null, offset: 0 };
+      });
+    } catch (err) {
+      if (err instanceof MadeElsewhere) return (await this.target("anilist", String(anilistId)))!;
+      throw err;
+    }
+  }
+
+  /**
+   * Links an anime entry (and its Kitsu, MAL and AniDB ids) to the TMDB title the anime id
+   * list puts it in, bringing that in first if it isn't here. Whether it could.
+   */
+  private async entryOnTmdb(entry: AnimeEntry | undefined, tmdb: Tmdb | undefined): Promise<boolean> {
+    const kind: TitleKind | null = entry?.tmdbTv ? "show" : entry?.tmdbMovie ? "movie" : null;
+    if (!entry || !kind) return false;
+    const tmdbId = kind === "show" ? entry.tmdbTv! : entry.tmdbMovie!;
+    const here = await this.linked(kind === "show" ? "tmdb_show" : "tmdb_movie", String(tmdbId));
+    if (!here && !tmdb) return false;
+    const titleId = here?.id ?? (await this.fromTmdb(tmdb!, kind, tmdbId, { seasons: "none" }));
+    // Linked by the import if TMDB lists its season; if not (yet), to a season of its own number.
+    await this.db.transaction((tx) => this.linkEntries(tx, titleId, kind, [entry], { makeSeasons: true }));
+    return true;
+  }
+
+  private async writeAnilist(tx: Tx, anilistId: number, media: AnilistTitle, target: EntryTarget) {
+    const now = Date.now();
+    const { titleId, seasonId, offset } = target;
+    const [title] = await tx.select({ kind: titles.kind }).from(titles).where(eq(titles.id, titleId));
+    if (!title) throw new CatalogueError("There's no such title.", 404);
+    const fields = anilistFields(anilistId, media);
+    const place = await this.entryPlace(tx, "anilist", target);
+
+    if (place.first) {
+      // The show's own details are its first season's (or the film's).
+      await this.keepSource(tx, titleId, "anilist", String(anilistId), fields);
+      await this.setGenres(tx, titleId, title.kind, "anilist", (media.genres ?? []).map((name) => ({ name })));
+      const pictures: ImageInput[] = [];
+      if (fields.posterPath) pictures.push({ kind: "poster", source: "anilist", sourceRef: fields.posterPath, language: "ja" });
+      if (fields.backdropPath) pictures.push({ kind: "banner", source: "anilist", sourceRef: fields.backdropPath, language: null });
+      await this.upsertImages(tx, titleId, pictures);
+      await tx.delete(videos).where(and(eq(videos.titleId, titleId), eq(videos.provider, "anilist")));
+      if (media.trailer?.id && media.trailer.site === "youtube") {
+        await tx.insert(videos).values({ titleId, site: "YouTube", key: media.trailer.id, type: "Trailer", name: "Trailer", official: true, ord: 1_000, provider: "anilist" }).onConflictDoNothing();
+      }
+      await tx.update(titles).set({ detailLevel: "full", detailsAt: now, updatedAt: now }).where(eq(titles.id, titleId));
+    } else if (place.last) {
+      // A later season says how the show stands now.
+      await tx.update(titleSources).set({ status: fields.status, lastAirDate: fields.lastAirDate }).where(and(eq(titleSources.titleId, titleId), eq(titleSources.provider, "anilist")));
+    }
+
+    const airing = new Map((media.airingSchedule?.nodes ?? []).map((n) => [n.episode, new Date(n.airingAt * 1000).toISOString().slice(0, 10)]));
+    const count = Math.max(media.episodes ?? 0, media.nextAiringEpisode ? media.nextAiringEpisode.episode - 1 : 0, ...airing.keys());
+    if (seasonId) {
+      await this.keepSeasonSource(tx, seasonId, "anilist", String(anilistId), {
+        name: fields.title,
+        overview: fields.overview,
+        airDate: fields.releaseDate,
+        episodeCount: count || null,
+        posterPath: fields.posterPath,
+      });
+      if (fields.posterPath) await this.upsertImages(tx, titleId, [{ kind: "poster", source: "anilist", sourceRef: fields.posterPath, language: "ja", seasonId }]);
+      // Its episodes are the season's from the offset on; AniList has no names, only when the next ones air.
+      const rows = await this.entryEpisodes(tx, titleId, seasonId, offset, count);
+      await this.keepEpisodeSources(
+        tx,
+        "anilist",
+        String(anilistId),
+        rows.flatMap((r) => (airing.has(r.n) ? [{ episodeId: r.id, airDate: airing.get(r.n)! }] : [])),
+      );
+    } else if (title.kind === "show" && airing.size) {
+      // Numbered straight through the show: each episode where that count puts it.
+      const at = await this.absoluteEpisodes(tx, titleId, offset, [...airing.keys()]);
+      await this.keepEpisodeSources(
+        tx,
+        "anilist",
+        String(anilistId),
+        [...at].map(([n, episodeId]) => ({ episodeId, airDate: airing.get(n)! })),
+      );
+    }
+
+    // Its other ids, linked where it is.
+    const entry = this.anime?.ids.anilist(anilistId);
+    const others = [media.idMal ? { provider: "mal", externalId: String(media.idMal) } : null, entry?.kitsuId ? { provider: "kitsu", externalId: String(entry.kitsuId) } : null].filter((l) => !!l);
+    if (others.length) await tx.insert(titleLinks).values(others.map((l) => ({ ...l, titleId, seasonId, episodeOffset: offset }))).onConflictDoNothing();
+    await this.fetched(tx, "anilist", String(anilistId), refreshAfter(ANILIST_STATUS[media.status ?? ""]));
+    await consolidate(tx, titleId);
+  }
+
+  // MARK: - Kitsu
+
+  /**
+   * Imports or refreshes a Kitsu entry: like an AniList one, a season (or part of one) or a
+   * film, and the one site with English episode names for much anime. Only an entry the
+   * anime id list or a link places: Kitsu makes no titles of its own.
+   */
+  async fromKitsu(kitsuId: number, tmdb?: Tmdb): Promise<string> {
+    const { kitsu, ids } = this.animeClients();
+    let target = await this.target("kitsu", String(kitsuId));
+    if (!target) {
+      await ids.ready().catch((err) => log.warn("The anime id list isn't available", err));
+      const entry = ids.kitsu(kitsuId);
+      if (entry?.anilistId) await this.fromAnilist(entry.anilistId, tmdb);
+      else await this.entryOnTmdb(entry, tmdb);
+      target = await this.target("kitsu", String(kitsuId));
+    }
+    if (!target) throw new CatalogueError("That Kitsu entry isn't any title's here.", 404);
+    const anime = await kitsu.anime(kitsuId);
+    if (!anime) throw new CatalogueError("Kitsu has no anime with that id.", 404);
+    const list = target.seasonId && (anime.episodeCount ?? 0) <= KITSU_MAX_EPISODES ? await kitsu.episodes(kitsuId, KITSU_MAX_EPISODES) : [];
+    await this.db.transaction((tx) => this.writeKitsu(tx, anime, list, target));
+    return target.titleId;
+  }
+
+  private async writeKitsu(tx: Tx, anime: KitsuDetails, list: KitsuEpisode[], target: EntryTarget) {
+    const { titleId, seasonId, offset } = target;
+    const t = anime.titles;
+    const name = t.en || t.en_us || anime.canonicalTitle || t.en_jp || null;
+    const fields: SourceFields = {
+      title: name,
+      originalTitle: t.ja_jp || t.en_jp || null,
+      originalLanguage: "ja",
+      overview: anime.synopsis,
+      releaseDate: anime.startDate,
+      lastAirDate: anime.endDate,
+      status: KITSU_STATUS[anime.status ?? ""] ?? null,
+      runtimeMin: anime.episodeLength,
+      posterPath: anime.poster,
+      backdropPath: anime.cover,
+      voteAverage: anime.averageRating !== null ? anime.averageRating / 10 : null,
+      adult: anime.nsfw,
+      isAnime: true,
+    };
+    const place = await this.entryPlace(tx, "kitsu", target);
+    if (place.first) await this.keepSource(tx, titleId, "kitsu", String(anime.id), fields);
+    else if (place.last) await tx.update(titleSources).set({ status: fields.status, lastAirDate: fields.lastAirDate }).where(and(eq(titleSources.titleId, titleId), eq(titleSources.provider, "kitsu")));
+    if (seasonId) {
+      await this.keepSeasonSource(tx, seasonId, "kitsu", String(anime.id), { name, overview: anime.synopsis, airDate: anime.startDate, episodeCount: anime.episodeCount, posterPath: anime.poster });
+      const count = Math.max(anime.episodeCount ?? 0, ...list.map((e) => e.number));
+      const rows = new Map((await this.entryEpisodes(tx, titleId, seasonId, offset, count)).map((r) => [r.n, r.id]));
+      await this.keepEpisodeSources(
+        tx,
+        "kitsu",
+        String(anime.id),
+        list.flatMap((e) =>
+          rows.has(e.number) ? [{ episodeId: rows.get(e.number)!, name: e.title, overview: e.synopsis, airDate: e.airdate, runtimeMin: e.length, stillPath: e.thumbnail }] : [],
+        ),
+      );
+    }
+    await this.fetched(tx, "kitsu", String(anime.id), refreshAfter(fields.status));
+    await consolidate(tx, titleId);
+  }
+
+  // MARK: - Anime entries
+
+  private animeClients(): AnimeClients {
+    if (!this.anime) throw new CatalogueError("This server can't fetch anime details.", 503);
+    return this.anime;
+  }
+
+  /** Where a link puts its entry, if it's linked. */
+  private async target(provider: string, externalId: string, tx: Tx | Db = this.db): Promise<EntryTarget | undefined> {
+    const [row] = await tx
+      .select({ titleId: titleLinks.titleId, seasonId: titleLinks.seasonId, offset: titleLinks.episodeOffset, seasonNumber: seasons.seasonNumber })
+      .from(titleLinks)
+      .leftJoin(seasons, eq(seasons.id, titleLinks.seasonId))
+      .where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)));
+    return row ? { titleId: row.titleId, seasonId: row.seasonId, seasonNumber: row.seasonNumber, offset: row.offset } : undefined;
+  }
+
+  /**
+   * Whether an entry is its title's first of that site (the show's details are its first
+   * season's), or its last (how the show stands now): by season, then offset. An entry
+   * for the whole title (a film, a show numbered straight through) is both.
+   */
+  private async entryPlace(tx: Tx, provider: string, target: EntryTarget): Promise<{ first: boolean; last: boolean }> {
+    if (target.seasonNumber === null) return { first: true, last: true };
+    const all = await tx
+      .select({ n: seasons.seasonNumber, offset: titleLinks.episodeOffset })
+      .from(titleLinks)
+      .innerJoin(seasons, eq(seasons.id, titleLinks.seasonId))
+      .where(and(eq(titleLinks.titleId, target.titleId), eq(titleLinks.provider, provider)));
+    const order = (x: { n: number; offset: number }) => (x.n > 0 ? x.n : 10_000) * 100_000 + x.offset;
+    const mine = order({ n: target.seasonNumber, offset: target.offset });
+    const orders = all.map(order);
+    return { first: orders.every((o) => o >= mine), last: orders.every((o) => o <= mine) };
+  }
+
+  /** A title's season by number, made if it hasn't one; its id. */
+  private async seasonRow(tx: Tx, titleId: string, seasonNumber: number): Promise<string> {
+    await tx.insert(seasons).values({ titleId, seasonNumber }).onConflictDoNothing();
+    const [row] = await tx.select({ id: seasons.id }).from(seasons).where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, seasonNumber)));
+    return row!.id;
+  }
+
+  /**
+   * An entry's episodes 1…`count` in its season (from `offset` on); each one's id and
+   * number in the entry. Ones the season hasn't yet are made, unless TMDB lists it: then
+   * its episodes are TMDB's (an entry the id list misplaces would add ones it hasn't).
+   */
+  private async entryEpisodes(tx: Tx, titleId: string, seasonId: string, offset: number, count: number): Promise<{ id: string; n: number }[]> {
+    if (count <= 0) return [];
+    const [tmdbListed] = await tx.select({ n: count_() }).from(seasonSources).where(and(eq(seasonSources.seasonId, seasonId), eq(seasonSources.provider, "tmdb")));
+    if (!tmdbListed?.n) {
+      await tx
+        .insert(episodes)
+        .values(Array.from({ length: count }, (_, i) => ({ titleId, seasonId, episodeNumber: offset + i + 1 })))
+        .onConflictDoNothing({ target: [episodes.seasonId, episodes.episodeNumber] });
+    }
+    const rows = await tx
+      .select({ id: episodes.id, number: episodes.episodeNumber })
+      .from(episodes)
+      .where(and(eq(episodes.seasonId, seasonId), gt(episodes.episodeNumber, offset), lte(episodes.episodeNumber, offset + count)));
+    return rows.map((r) => ({ id: r.id, n: r.number - offset }));
+  }
+
+  /** Episodes of an entry numbered straight through a show (its `n`s, counted from after `offset`), where its seasons' counts put them; by `n`. */
+  private async absoluteEpisodes(tx: Tx, titleId: string, offset: number, ns: number[]): Promise<Map<number, string>> {
+    const list = await tx
+      .select({ id: seasons.id, n: seasons.seasonNumber, count: seasons.episodeCount })
+      .from(seasons)
+      .where(and(eq(seasons.titleId, titleId), gt(seasons.seasonNumber, 0)))
+      .orderBy(asc(seasons.seasonNumber));
+    const places = ns.flatMap((n) => {
+      let remaining = offset + n;
+      for (const s of list) {
+        if (!s.count) return [];
+        if (remaining <= s.count) return [{ n, seasonId: s.id, episode: remaining }];
+        remaining -= s.count;
+      }
+      return [];
+    });
+    if (!places.length) return new Map();
+    const rows = await tx
+      .select({ id: episodes.id, seasonId: episodes.seasonId, number: episodes.episodeNumber })
+      .from(episodes)
+      .where(inArray(episodes.seasonId, [...new Set(places.map((p) => p.seasonId))]));
+    const byPlace = new Map(rows.map((r) => [`${r.seasonId}:${r.number}`, r.id]));
+    return new Map(places.flatMap((p) => (byPlace.has(`${p.seasonId}:${p.episode}`) ? [[p.n, byPlace.get(`${p.seasonId}:${p.episode}`)!] as const] : [])));
+  }
+
+  /**
+   * Links anime entries (AniList, Kitsu, MAL and AniDB ids) to the seasons of a TMDB title
+   * the anime id list puts them in, from their offsets, or to the title when they're
+   * numbered straight through. A link someone made to another title stays. A season TMDB
+   * doesn't list is left out, or made with `makeSeasons`.
+   */
+  private async linkEntries(tx: Tx, titleId: string, kind: TitleKind, entries: AnimeEntry[], opts: { makeSeasons?: boolean } = {}) {
+    if (!entries.length) return;
+    const seasonIds = new Map((await tx.select({ id: seasons.id, n: seasons.seasonNumber }).from(seasons).where(eq(seasons.titleId, titleId))).map((s) => [s.n, s.id]));
+    const rows: (typeof titleLinks.$inferInsert)[] = [];
+    for (const e of entries) {
+      let seasonId: string | null = null;
+      if (kind === "show" && e.tmdbSeason !== undefined) {
+        seasonId = seasonIds.get(e.tmdbSeason) ?? (opts.makeSeasons ? await this.seasonRow(tx, titleId, e.tmdbSeason) : null);
+        if (!seasonId) continue;
+      }
+      const episodeOffset = kind === "show" ? e.tmdbOffset : 0;
+      for (const [provider, id] of [["anilist", e.anilistId], ["kitsu", e.kitsuId], ["mal", e.malId], ["anidb", e.anidbId]] as const) {
+        if (id) rows.push({ provider, externalId: String(id), titleId, seasonId, episodeOffset });
+      }
+    }
+    if (!rows.length) return;
+    await tx
+      .insert(titleLinks)
+      .values(uniqueBy(rows, (r) => `${r.provider}:${r.externalId}`))
+      .onConflictDoUpdate({
+        target: [titleLinks.provider, titleLinks.externalId],
+        set: { seasonId: sql`excluded.season_id`, episodeOffset: sql`excluded.episode_offset` },
+        setWhere: sql`${titleLinks.titleId} = excluded.title_id`,
+      });
+  }
+
+  // MARK: - Sources
+
+  /** Keeps a site's details of a title, all of them: a field it no longer has is cleared. */
+  private async keepSource(tx: Tx, titleId: string, provider: Exclude<SourceProvider, "manual">, externalId: string, fields: SourceFields) {
+    const values = { ...EMPTY_SOURCE, ...pickSource(fields), externalId, fetchedAt: Date.now() };
+    await tx
+      .insert(titleSources)
+      .values({ titleId, provider, ...values })
+      .onConflictDoUpdate({ target: [titleSources.titleId, titleSources.provider], set: values });
+  }
+
+  private async keepSeasonSource(tx: Tx, seasonId: string, provider: Exclude<SourceProvider, "manual">, externalId: string, fields: Omit<typeof seasonSources.$inferInsert, "seasonId" | "provider" | "externalId" | "fetchedAt">) {
+    const values = { name: null, overview: null, airDate: null, episodeCount: null, posterPath: null, ...fields, fetchedAt: Date.now() };
+    await tx
+      .insert(seasonSources)
+      .values({ seasonId, provider, externalId, ...values })
+      .onConflictDoUpdate({ target: [seasonSources.seasonId, seasonSources.provider, seasonSources.externalId], set: values });
+  }
+
+  /** Keeps a site's details of episodes. */
+  private async keepEpisodeSources(tx: Tx, provider: Exclude<SourceProvider, "manual">, externalId: string | null, list: (Omit<typeof episodeSources.$inferInsert, "provider" | "fetchedAt" | "externalId"> & { externalId?: string })[]) {
+    const now = Date.now();
+    const rows = uniqueBy(list, (r) => r.episodeId).map((r) => ({
+      name: null,
+      overview: null,
+      airDate: null,
+      runtimeMin: null,
+      stillPath: null,
+      voteAverage: null,
+      ...r,
+      provider,
+      externalId: r.externalId ?? externalId ?? "",
+      fetchedAt: now,
+    }));
+    for (let i = 0; i < rows.length; i += 500) {
+      await tx
+        .insert(episodeSources)
+        .values(rows.slice(i, i + 500))
+        .onConflictDoUpdate({
+          target: [episodeSources.episodeId, episodeSources.provider],
+          set: {
+            externalId: sql`excluded.external_id`,
+            name: sql`excluded.name`,
+            overview: sql`excluded.overview`,
+            airDate: sql`excluded.air_date`,
+            runtimeMin: sql`excluded.runtime_min`,
+            stillPath: sql`excluded.still_path`,
+            voteAverage: sql`excluded.vote_average`,
+            fetchedAt: now,
+          },
+        });
+    }
+  }
+
+  /** Notes that a link was just fetched, and when it's due again. */
+  private async fetched(tx: Tx, provider: string, externalId: string, refreshAt: number) {
+    await tx
+      .update(titleLinks)
+      .set({ fetchedAt: Date.now(), refreshAfter: refreshAt })
+      .where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)));
   }
 
   // MARK: - People
@@ -439,7 +846,9 @@ export class CatalogueImporter {
       adult: !!d.adult,
       collectionId,
     };
-    const titleId = await this.upsertTitle(tx, provider, String(d.id), fields, refreshAfter(d.status, d.last_air_date || d.release_date));
+    const titleId = await this.upsertTitle(tx, provider, String(d.id), fields);
+    await this.keepSource(tx, titleId, "tmdb", String(d.id), fields);
+    await this.fetched(tx, provider, String(d.id), refreshAfter(d.status, d.last_air_date || d.release_date));
 
     // Other sites' ids. One already given to another title stays with it.
     const ext = d.external_ids ?? {};
@@ -447,7 +856,7 @@ export class CatalogueImporter {
     const links = [imdb ? { provider: "imdb", externalId: imdb } : null, ext.tvdb_id ? { provider: "tvdb", externalId: String(ext.tvdb_id) } : null].filter((l) => !!l);
     if (links.length) await tx.insert(titleLinks).values(links.map((l) => ({ ...l, titleId }))).onConflictDoNothing();
 
-    await this.setGenres(tx, titleId, kind, d.genres ?? []);
+    await this.setGenres(tx, titleId, kind, "tmdb", d.genres ?? []);
 
     await tx.delete(titleTranslations).where(eq(titleTranslations.titleId, titleId));
     const translations = (d.translations?.translations ?? [])
@@ -466,9 +875,14 @@ export class CatalogueImporter {
 
     await this.setCredits(tx, titleId, d);
 
-    await tx.delete(videos).where(eq(videos.titleId, titleId));
-    const clips = (d.videos?.results ?? []).map((v, ord) => ({ titleId, site: v.site, key: v.key, type: v.type, name: v.name ?? null, official: v.official ?? null, publishedAt: v.published_at ? Date.parse(v.published_at) || null : null, ord }));
-    if (clips.length) await tx.insert(videos).values(uniqueBy(clips, (v) => `${v.site}:${v.key}`));
+    await tx.delete(videos).where(and(eq(videos.titleId, titleId), eq(videos.provider, "tmdb")));
+    const clips = (d.videos?.results ?? []).map((v, ord) => ({ titleId, site: v.site, key: v.key, type: v.type, name: v.name ?? null, official: v.official ?? null, publishedAt: v.published_at ? Date.parse(v.published_at) || null : null, ord, provider: "tmdb" as const }));
+    // One AniList has too becomes TMDB's, in TMDB's place.
+    if (clips.length)
+      await tx
+        .insert(videos)
+        .values(uniqueBy(clips, (v) => `${v.site}:${v.key}`))
+        .onConflictDoUpdate({ target: [videos.titleId, videos.site, videos.key], set: { ord: sql`excluded.ord`, provider: "tmdb" } });
 
     const pictures: ImageInput[] = [
       ...(d.images?.posters ?? []).map((i) => tmdbPicture("poster", i)),
@@ -483,24 +897,29 @@ export class CatalogueImporter {
       if (allSeasons) await this.writeSeasons(tx, titleId, d, seasonList);
       else await this.writeSeasonList(tx, titleId, d);
     }
+    // Its anime entries (AniList's, Kitsu's…), each linked to the season it is.
+    const ids = this.anime?.ids;
+    if (ids) await this.linkEntries(tx, titleId, kind, kind === "show" ? ids.show(d.id) : [ids.movie(d.id)].filter((e) => !!e));
+    await consolidate(tx, titleId);
     return titleId;
   }
 
-  /** The title for `provider`'s id, made if there's none, with these fields (less any someone locked). */
-  private async upsertTitle(tx: Tx, provider: string, externalId: string, fields: TitleRow, refresh: number): Promise<string> {
+  /**
+   * The title for `provider`'s id, made with these fields if there's none. One that's here
+   * takes them as a source (merged after, see sources.ts), and its film series.
+   */
+  private async upsertTitle(tx: Tx, provider: string, externalId: string, fields: TitleRow): Promise<string> {
     const now = Date.now();
     const found = await this.linked(provider, externalId, tx);
     if (found) {
-      if (found.dataSource !== fields.dataSource) {
-        throw new CatalogueError(found.dataSource === "manual" ? "That title is kept by hand in the backoffice: it isn't refreshed." : `That title's details come from ${found.dataSource === "tmdb" ? "TMDB" : "AniList"}.`, 409);
-      }
-      const locked = new Set((await tx.select({ field: titleLocks.field }).from(titleLocks).where(eq(titleLocks.titleId, found.id))).map((l) => l.field));
-      const set = Object.fromEntries(Object.entries(fields).filter(([key]) => !locked.has(key))) as Partial<TitleRow>;
-      await tx.update(titles).set({ ...set, detailLevel: "full", detailsAt: now, refreshAfter: refresh, updatedAt: now }).where(eq(titles.id, found.id));
+      await tx
+        .update(titles)
+        .set({ detailLevel: "full", detailsAt: now, updatedAt: now, ...(fields.collectionId !== undefined ? { collectionId: fields.collectionId } : {}) })
+        .where(eq(titles.id, found.id));
       return found.id;
     }
     const id = uuidv7();
-    await tx.insert(titles).values({ ...fields, id, detailLevel: "full", detailsAt: now, refreshAfter: refresh, updatedAt: now });
+    await tx.insert(titles).values({ ...fields, id, detailLevel: "full", detailsAt: now, updatedAt: now });
     const made = await tx.insert(titleLinks).values({ provider, externalId, titleId: id }).onConflictDoNothing().returning({ id: titleLinks.titleId });
     if (!made.length) throw new MadeElsewhere();
     return id;
@@ -533,9 +952,9 @@ export class CatalogueImporter {
     return row!.id;
   }
 
-  /** Genres by name (one row per slug, whoever named it first), with TMDB's id when it has one. */
-  private async setGenres(tx: Tx, titleId: string, kind: TitleKind, list: { id?: number; name: string }[]) {
-    await tx.delete(titleGenres).where(eq(titleGenres.titleId, titleId));
+  /** A source's genres for a title, by name (one row per slug, whoever named it first), with TMDB's id when it has one. */
+  private async setGenres(tx: Tx, titleId: string, kind: TitleKind, provider: Exclude<SourceProvider, "manual">, list: { id?: number; name: string }[]) {
+    await tx.delete(titleGenres).where(and(eq(titleGenres.titleId, titleId), eq(titleGenres.provider, provider)));
     const named = uniqueBy(list.map((g) => ({ ...g, slug: slugOf(g.name) })).filter((g) => g.slug), (g) => g.slug);
     if (!named.length) return;
     const rows = await tx
@@ -550,7 +969,7 @@ export class CatalogueImporter {
         },
       })
       .returning({ id: genres.id });
-    await tx.insert(titleGenres).values(rows.map((g) => ({ titleId, genreId: g.id }))).onConflictDoNothing();
+    await tx.insert(titleGenres).values(rows.map((g) => ({ titleId, genreId: g.id, provider }))).onConflictDoNothing();
   }
 
   private async setCredits(tx: Tx, titleId: string, d: TmdbCatalogueTitle) {
@@ -612,6 +1031,10 @@ export class CatalogueImporter {
     if (missing.length) {
       const made = missing.map((e) => ({ ...e, id: uuidv7() }));
       await tx.insert(titles).values(made.map((m) => ({ id: m.id, kind: m.kind, dataSource: "tmdb" as const, ...stubFields(m.item), updatedAt: Date.now() })));
+      await tx
+        .insert(titleSources)
+        .values(made.map((m) => ({ titleId: m.id, provider: "tmdb" as const, externalId: String(m.item.id), ...EMPTY_SOURCE, ...stubFields(m.item), fetchedAt: Date.now() })))
+        .onConflictDoNothing();
       const linked = await tx
         .insert(titleLinks)
         .values(made.map((m) => ({ provider: providerOf(m.kind), externalId: String(m.item.id), titleId: m.id })))
@@ -633,10 +1056,15 @@ export class CatalogueImporter {
           const f = stubFields(e.item);
           return sql`(${known.get(keyOf(e))!.id}::uuid, ${f.title}::text, ${f.overview}::text, ${f.posterPath}::text, ${f.backdropPath}::text, ${f.popularity}::real, ${f.voteAverage}::real, ${f.voteCount}::int)`;
         });
+        await tx.execute(sql`UPDATE title_sources SET title = v.title, overview = coalesce(v.overview, title_sources.overview), poster_path = coalesce(v.poster, title_sources.poster_path),
+            backdrop_path = coalesce(v.backdrop, title_sources.backdrop_path), popularity = v.popularity, vote_average = v.vote_average, vote_count = v.vote_count, fetched_at = ${Date.now()}
+          FROM (VALUES ${sql.join(rows, sql`, `)}) AS v(id, title, overview, poster, backdrop, popularity, vote_average, vote_count)
+          WHERE title_sources.title_id = v.id AND title_sources.provider = 'tmdb'`);
+        // The titles too, unless the backoffice set something of theirs (merged at the next full import).
         await tx.execute(sql`UPDATE titles SET title = v.title, overview = coalesce(v.overview, titles.overview), poster_path = coalesce(v.poster, titles.poster_path),
             backdrop_path = coalesce(v.backdrop, titles.backdrop_path), popularity = v.popularity, vote_average = v.vote_average, vote_count = v.vote_count
           FROM (VALUES ${sql.join(rows, sql`, `)}) AS v(id, title, overview, poster, backdrop, popularity, vote_average, vote_count)
-          WHERE titles.id = v.id AND titles.detail_level = 'stub' AND NOT EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = titles.id)`);
+          WHERE titles.id = v.id AND titles.detail_level = 'stub' AND NOT EXISTS (SELECT 1 FROM title_sources m WHERE m.title_id = titles.id AND m.provider = 'manual')`);
       }
     }
     if (!english) {
@@ -716,7 +1144,7 @@ export class CatalogueImporter {
         if (genreId) byTmdb.set(id, genreId);
       }
     }
-    const links = made.flatMap((m) => [...new Set(m.item.genre_ids ?? [])].flatMap((g) => (byTmdb.has(g) ? [{ titleId: m.id, genreId: byTmdb.get(g)! }] : [])));
+    const links = made.flatMap((m) => [...new Set(m.item.genre_ids ?? [])].flatMap((g) => (byTmdb.has(g) ? [{ titleId: m.id, genreId: byTmdb.get(g)!, provider: "tmdb" as const }] : [])));
     if (links.length) await tx.insert(titleGenres).values(links).onConflictDoNothing();
   }
 
@@ -746,10 +1174,12 @@ export class CatalogueImporter {
   private async writeSeasonList(tx: Tx, titleId: string, d: TmdbCatalogueTitle) {
     for (const s of d.seasons ?? []) {
       const values = { titleId, seasonNumber: s.season_number, name: s.name || null, overview: s.overview || null, airDate: s.air_date || null, episodeCount: s.episode_count ?? null, posterPath: s.poster_path ?? null };
-      await tx
+      const [row] = await tx
         .insert(seasons)
         .values(values)
-        .onConflictDoUpdate({ target: [seasons.titleId, seasons.seasonNumber], set: { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath } });
+        .onConflictDoUpdate({ target: [seasons.titleId, seasons.seasonNumber], set: { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath } })
+        .returning({ id: seasons.id });
+      await this.keepSeasonSource(tx, row!.id, "tmdb", "", { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath });
     }
     const keep = async (e: TmdbCatalogueEpisode | null | undefined): Promise<string | null> => {
       if (!e) return null;
@@ -757,13 +1187,18 @@ export class CatalogueImporter {
       if (!season) return null;
       const [here] = await tx.select({ id: episodes.id, tmdbId: episodes.tmdbId }).from(episodes).where(and(eq(episodes.seasonId, season.id), eq(episodes.episodeNumber, e.episode_number)));
       const fields = { name: e.name || null, overview: e.overview || null, airDate: e.air_date || null, runtimeMin: e.runtime ?? null, stillPath: e.still_path ?? null, voteAverage: e.vote_average ?? null };
+      const source = (episodeId: string) => this.keepEpisodeSources(tx, "tmdb", null, [{ episodeId, externalId: e.id ? String(e.id) : "", ...fields }]);
       if (here) {
         // The season's own fill keeps it up to date; until then, what the show says of it.
-        if (here.tmdbId === null || here.tmdbId === e.id) await tx.update(episodes).set({ ...fields, tmdbId: e.id ?? here.tmdbId }).where(eq(episodes.id, here.id));
+        if (here.tmdbId === null || here.tmdbId === e.id) {
+          await tx.update(episodes).set({ ...fields, tmdbId: e.id ?? here.tmdbId }).where(eq(episodes.id, here.id));
+          await source(here.id);
+        }
         return here.id;
       }
       if (e.id && (await tx.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, e.id))).length) return null; // renumbered: the season's fill sorts it out
       const [made] = await tx.insert(episodes).values({ titleId, seasonId: season.id, episodeNumber: e.episode_number, tmdbId: e.id ?? null, ...fields }).returning({ id: episodes.id });
+      await source(made!.id);
       return made!.id;
     };
     await tx.update(titles).set({ lastEpisodeId: await keep(d.last_episode_to_air), nextEpisodeId: await keep(d.next_episode_to_air) }).where(eq(titles.id, titleId));
@@ -792,6 +1227,7 @@ export class CatalogueImporter {
       })
       .returning({ id: seasons.id });
     const seasonId = season!.id;
+    await this.keepSeasonSource(tx, seasonId, "tmdb", "", { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath });
     const list = uniqueBy(s.episodes, (e) => e.episode_number);
     if (list.length) {
       // Episodes made before the show came from TMDB (by hand, or AniList's) become TMDB's.
@@ -830,6 +1266,16 @@ export class CatalogueImporter {
         })
         .returning({ id: episodes.id, tmdbId: episodes.tmdbId });
       const episodeOf = new Map(rows.map((r) => [r.tmdbId, r.id]));
+      await this.keepEpisodeSources(
+        tx,
+        "tmdb",
+        null,
+        list.flatMap((e) =>
+          episodeOf.has(e.id)
+            ? [{ episodeId: episodeOf.get(e.id)!, externalId: String(e.id), name: e.name || null, overview: e.overview || null, airDate: e.air_date || null, runtimeMin: e.runtime ?? null, stillPath: e.still_path ?? null, voteAverage: e.vote_average ?? null }]
+            : [],
+        ),
+      );
       await this.upsertImages(
         tx,
         titleId,
@@ -969,6 +1415,26 @@ function refreshAfter(status: string | null | undefined, lastDate?: string | nul
 }
 
 const ANILIST_STATUS: Record<string, string> = { FINISHED: "Ended", RELEASING: "Returning Series", NOT_YET_RELEASED: "Planned", CANCELLED: "Canceled", HIATUS: "On Hiatus" };
+const KITSU_STATUS: Record<string, string> = { finished: "Ended", current: "Returning Series", upcoming: "Planned", unreleased: "Planned", tba: "Planned" };
+
+/** An AniList entry's details, as a title's source. */
+function anilistFields(anilistId: number, media: AnilistTitle): SourceFields {
+  return {
+    title: media.title.english || media.title.romaji || media.title.native || `AniList ${anilistId}`,
+    originalTitle: media.title.native || media.title.romaji || media.title.english || `AniList ${anilistId}`,
+    originalLanguage: "ja",
+    overview: plainText(media.description),
+    releaseDate: dateOf(media.startDate),
+    lastAirDate: dateOf(media.endDate),
+    status: ANILIST_STATUS[media.status ?? ""] ?? null,
+    runtimeMin: media.duration ?? null,
+    posterPath: media.coverImage?.extraLarge ?? media.coverImage?.large ?? null,
+    backdropPath: media.bannerImage ?? null,
+    voteAverage: media.averageScore != null ? media.averageScore / 10 : null,
+    adult: !!media.isAdult,
+    isAnime: true,
+  };
+}
 
 const dateOf = (d: AnilistDate | null | undefined) => (d?.year ? `${d.year}-${String(d.month ?? 1).padStart(2, "0")}-${String(d.day ?? 1).padStart(2, "0")}` : null);
 
