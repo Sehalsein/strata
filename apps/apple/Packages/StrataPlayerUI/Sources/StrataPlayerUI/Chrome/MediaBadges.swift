@@ -23,13 +23,14 @@ public struct MediaBadge: Hashable, Identifiable, Sendable {
     public var id: String { "\(style)-\(text)" }
 
     /// The player's Info card, in the TV app's order: the rating, the picture, the sound, then
-    /// captions and audio description.
-    static func badges(certification: String?, session: PlayResponse?) -> [MediaBadge] {
+    /// captions and audio description. `audio` is the track playing (`PlayerEngine.playingAudio`),
+    /// which changes with the Audio menu; the session's own pick when none is given.
+    static func badges(certification: String?, session: PlayResponse?, audio playing: AudioTrack? = nil) -> [MediaBadge] {
         var badges = rated(certification)
         guard let session else { return badges }
         let file = session.candidate
         badges += picture(file, stripped: session.remux?.stripDolbyVision == true)
-        if let audio = session.selectedAudio {
+        if let audio = playing ?? session.selectedAudio {
             badges += sound(codec: audio.codec, channels: audio.channels, names: [audio.title, file.name])
         }
 
@@ -124,9 +125,30 @@ public struct MediaBadge: Hashable, Identifiable, Sendable {
         return badges
     }
 
-    private static func mentions(_ texts: [String?], any words: [String]) -> Bool {
-        let text = texts.compactMap { $0?.lowercased() }.joined(separator: " ")
-        return words.contains { text.contains($0) }
+    /// Whether any of `words` appears as whole words in `texts`: "Atmos" in
+    /// "TrueHD.Atmos.7.1", not in "Atmosphere.2026". Dots, dashes, colons and brackets
+    /// separate words, as do letters meeting digits ("DDP5.1Atmos").
+    static func mentions(_ texts: [String?], any words: [String]) -> Bool {
+        let text = Self.words(in: texts.compactMap { $0 }.joined(separator: " "))
+        return words.contains { text.contains(Self.words(in: $0)) }
+    }
+
+    /// The words of `text`, lowercased, each with a space on either side.
+    private static func words(in text: String) -> String {
+        var out = " "
+        var last: Character?
+        for c in text.lowercased() {
+            guard c.isLetter || c.isNumber else {
+                if out.last != " " { out.append(" ") }
+                last = nil
+                continue
+            }
+            if let last, last.isNumber != c.isNumber, out.last != " " { out.append(" ") }
+            out.append(c)
+            last = c
+        }
+        if out.last != " " { out.append(" ") }
+        return out
     }
 }
 

@@ -63,6 +63,11 @@ public struct PlayerChrome: View {
     #elseif os(iOS)
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
+    #if !os(tvOS)
+    /// The top bar's width: a narrow window (iPad Split View) leaves Share out, so Close, the
+    /// group and the open volume still fit.
+    @State private var topBarWidth: CGFloat = 0
+    #endif
 
     public var body: some View {
         #if os(tvOS)
@@ -240,7 +245,7 @@ public struct PlayerChrome: View {
                     .frame(width: 30, height: 30)
                     .padding(7)
                     .glassEffect(.clear.interactive(), in: .circle)
-                if let shareURL {
+                if let shareURL, topBarWidth == 0 || topBarWidth >= 440 {
                     ShareLink(item: shareURL, subject: Text(shareTitle), message: Text(shareTitle)) {
                         PlayerIcon(systemImage: "square.and.arrow.up", size: .regular)
                     }
@@ -250,9 +255,12 @@ public struct PlayerChrome: View {
             }
             Spacer(minLength: Metrics.space2)
             #if os(iOS)
+            // First to the room left, so its bar narrows only when the window is narrow.
             PlayerVolume(engine: engine)
+                .layoutPriority(1)
             #endif
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { topBarWidth = $0 }
     }
 
     private var centerControls: some View {
@@ -278,19 +286,28 @@ public struct PlayerChrome: View {
     private var isWaiting: Bool { engine.isBuffering || engine.status == .loading }
 
     /// The player is landscape on iPhone (`PlayerOrientation`), so one layout: the title
-    /// across from the track menus, the scrubber, then the buttons that need words.
+    /// across from the track menus, the scrubber, then the buttons that need words. A narrow
+    /// window (iPad Split View) puts the track menus under the title.
     private var bottomBar: some View {
         VStack(alignment: .leading, spacing: Metrics.space3) {
-            HStack(alignment: .bottom, spacing: Metrics.space4) {
-                // One line on a phone, so the bar can't grow up into the play button.
-                nowPlaying(titleLines: isShort ? 1 : 2)
-                Spacer(minLength: Metrics.space2)
+            if isNarrow {
+                nowPlaying(titleLines: 2)
                 trackMenus
+            } else {
+                HStack(alignment: .bottom, spacing: Metrics.space4) {
+                    // One line on a phone, so the bar can't grow up into the play button.
+                    nowPlaying(titleLines: isShort ? 1 : 2)
+                    Spacer(minLength: Metrics.space2)
+                    trackMenus
+                }
             }
             PlaybackProgress(engine: engine, onScrubbing: onScrubbing)
             wordButtons
         }
     }
+
+    /// A narrow window: too little room for the title beside the track menus.
+    private var isNarrow: Bool { topBarWidth > 0 && topBarWidth < 500 }
 
     /// The episode over the title, and the chapter playing.
     private func nowPlaying(titleLines: Int) -> some View {
@@ -325,8 +342,18 @@ public struct PlayerChrome: View {
         }
     }
 
-    /// Info, Change Source, Episodes and Next Episode, in words, as on the TV.
+    /// Info, Change Source, Episodes and Next Episode, in words, as on the TV. In a window
+    /// too narrow for them all, they scroll sideways rather than break their words.
     private var wordButtons: some View {
+        ViewThatFits(in: .horizontal) {
+            wordButtonRow
+            ScrollView(.horizontal) { wordButtonRow }
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
+        }
+    }
+
+    private var wordButtonRow: some View {
         HStack(spacing: Metrics.space2) {
             wordButton(String(localized: "Info", bundle: .module), action: onDetails)
             if let onSources { wordButton(String(localized: "Change Source", bundle: .module), action: onSources) }
@@ -339,6 +366,8 @@ public struct PlayerChrome: View {
         Button(action: action) {
             Text(title)
                 .font(.body.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, Metrics.space1)
                 .frame(minHeight: 30)
         }

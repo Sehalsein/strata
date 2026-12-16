@@ -36,7 +36,9 @@ struct PlayerVolume: View {
                         closeLater()
                     }
                 }
-                .frame(width: 132, height: 30)
+                // Narrower in a narrow window, rather than pushing the bar off the screen.
+                .frame(minWidth: 44, maxWidth: 132)
+                .frame(height: 30)
                 .opacity(engine.isMuted ? 0.4 : 1)
                 .transition(.opacity.combined(with: .scale(scale: 0.4, anchor: .trailing)))
             }

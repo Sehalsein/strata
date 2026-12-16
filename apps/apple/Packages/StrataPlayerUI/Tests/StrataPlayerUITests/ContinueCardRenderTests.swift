@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 import XCTest
 import StrataDesign
@@ -40,3 +41,4 @@ final class ContinueCardRenderTests: XCTestCase {
         try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("continue-cards-\(device).png"))
     }
 }
+#endif

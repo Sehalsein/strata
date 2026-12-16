@@ -117,6 +117,10 @@ public final class PlayerEngine {
     public private(set) var subtitleTracks: [SubtitleTrack] = []
     /// ffprobe index of the playing audio track.
     public private(set) var activeAudioIndex: Int?
+    /// The audio track playing: the one chosen in the Audio menu, else the server's pick.
+    public var playingAudio: AudioTrack? {
+        audioTracks.first { $0.index == activeAudioIndex } ?? session?.selectedAudio
+    }
     /// Id of the shown subtitle track (`SubtitleTrack.id`), nil when off.
     public private(set) var activeSubtitleId: String?
     public var captionsEnabled: Bool { activeSubtitleId != nil }
@@ -745,9 +749,13 @@ public final class PlayerEngine {
 
     /// Seeks to a media time. A file is seeked in place. The server's HLS is seeked in place
     /// inside what the stream reaches; otherwise the server restarts the stream there (rapid
-    /// scrubs are coalesced).
-    public func seek(to seconds: TimeInterval) async {
-        guard let current = session, didStartPlayback else { return }
+    /// scrubs are coalesced). `thenPlay` plays from there, even from paused: a restarted
+    /// stream starts playing rather than taking the paused state it was asked in.
+    public func seek(to seconds: TimeInterval, thenPlay: Bool = false) async {
+        guard let current = session, didStartPlayback else {
+            if thenPlay { play() }
+            return
+        }
         let target = timeline.clamp(seconds)
         guard current.mode.isHLS else {
             restartTask?.cancel()
@@ -755,6 +763,7 @@ public final class PlayerEngine {
             await aether.seek(to: target)
             if status == .ended { status = .paused }
             reportProgress(force: true)
+            if thenPlay { play() }
             return
         }
         let reach = max(aether.duration, aether.clock.bufferedPosition, aether.clock.currentTime)
@@ -766,10 +775,11 @@ public final class PlayerEngine {
             await aether.seek(to: stream)
             if status == .ended { status = .paused }
             reportProgress(force: true)
+            if thenPlay { play() }
         case .restart(let media):
             position = media
             restartTarget = media
-            scheduleRestart(at: media, audioIndex: activeAudioIndex)
+            scheduleRestart(at: media, audioIndex: activeAudioIndex, play: thenPlay)
         }
     }
 
@@ -797,12 +807,12 @@ public final class PlayerEngine {
 
     /// Asks the server for the stream again from `media` (an HLS seek past what it reaches,
     /// or another audio track), and plays it in place of the current one.
-    private func scheduleRestart(at media: TimeInterval, audioIndex: Int?, debounce: Bool = true) {
+    private func scheduleRestart(at media: TimeInterval, audioIndex: Int?, debounce: Bool = true, play: Bool = false) {
         restartTask?.cancel()
         startToken += 1
         let gen = generation
         let token = startToken
-        let wasPlaying = status == .playing || status == .ended || status == .ready
+        let wasPlaying = play || status == .playing || status == .ended || status == .ready
         restartTask = Task { [weak self] in
             guard let self else { return }
             if debounce {

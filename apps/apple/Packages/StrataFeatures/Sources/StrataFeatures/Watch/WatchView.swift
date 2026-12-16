@@ -455,10 +455,7 @@ struct WatchView: View {
         watchingCredits = false
         withAnimation(.easeOut(duration: 0.2)) { showDetails = false }
         setChrome(false)
-        Task {
-            await engine.seek(to: 0)
-            engine.play()
-        }
+        Task { await engine.seek(to: 0, thenPlay: true) }
     }
 
     /// The movie's or the show's page, in place of the player.

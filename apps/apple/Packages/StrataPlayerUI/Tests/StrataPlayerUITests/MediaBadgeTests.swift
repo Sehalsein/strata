@@ -100,6 +100,27 @@ final class MediaBadgeTests: XCTestCase {
         XCTAssertTrue(MediaBadge.badges(certification: "  ", session: nil).isEmpty)
     }
 
+    /// "Atmos" is a word in a file's name, not any part of one: a film called Atmosphere in
+    /// plain Dolby Digital Plus 5.1 is just that.
+    func testFormatWordsAreWholeWords() throws {
+        let film = try session(name: "Atmosphere.2026.1080p.WEB-DL.mkv", resolution: 1080, codec: "eac3", channels: 6).candidate
+        XCTAssertEqual(texts(MediaBadge.titleBadges(certification: nil, file: film)), ["1080p", "Dolby Digital Plus", "5.1"])
+        let glued = try session(name: "Film.2024.2160p.WEB-DL.DDP5.1Atmos.mkv", resolution: 2160, codec: "eac3", channels: 6).candidate
+        XCTAssertEqual(texts(MediaBadge.titleBadges(certification: nil, file: glued)), ["4K", "Dolby Atmos"])
+        XCTAssertTrue(MediaBadge.mentions(["English [SDH]"], any: ["sdh"]))
+        XCTAssertTrue(MediaBadge.mentions(["DTS-HD.MA.7.1"], any: ["dts-hd"]))
+        XCTAssertFalse(MediaBadge.mentions(["Subtitles (Swedish)"], any: ["sdh"]))
+    }
+
+    /// The Audio menu's choice, not the session's first pick, names the sound.
+    func testBadgesFollowTheAudioPlaying() throws {
+        let s = try session(name: "Film.2160p.TrueHD.Atmos.7.1.mkv", resolution: 2160, codec: "truehd", channels: 8)
+        let stereo = try JSONDecoder().decode(AudioTrack.self, from: Data(#"{"index": 9, "codec": "aac", "channels": 2, "title": "Commentary", "selected": false}"#.utf8))
+        XCTAssertEqual(texts(MediaBadge.badges(certification: nil, session: s)), ["4K", "Dolby Atmos"])
+        XCTAssertEqual(texts(MediaBadge.badges(certification: nil, session: s, audio: stereo)), ["4K"])
+    }
+
+#if canImport(UIKit)
     /// The TV app's row ("2024 · 45min", 18+, 4K, Dolby Vision, Dolby Atmos, CC, SDH, AD) set
     /// with our badges, without Dolby's symbol and with it, to set beside a screenshot of the TV app's.
     @MainActor
@@ -178,4 +199,5 @@ final class MediaBadgeTests: XCTestCase {
         let image = try XCTUnwrap(renderer.uiImage?.pngData())
         try image.write(to: URL(fileURLWithPath: dir).appendingPathComponent("media-badges.png"))
     }
+#endif
 }

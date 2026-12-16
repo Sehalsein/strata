@@ -415,7 +415,7 @@ public struct PlayerInfoPanel: View {
     /// "Animation · 23m · 1990", then the badges.
     private var factsRow: some View {
         let facts = (details?.facts ?? []) + (details == nil ? [Formatting.runtime(ms: engine.session?.durationMs)].compactMap { $0 } : [])
-        let badges = MediaBadge.badges(certification: details?.certification, session: engine.session)
+        let badges = MediaBadge.badges(certification: details?.certification, session: engine.session, audio: engine.playingAudio)
         return HStack(spacing: Metrics.space3) {
             if !facts.isEmpty {
                 Text(facts.joined(separator: " · ")).font(factsFont).opacity(0.85).lineLimit(1)
@@ -473,7 +473,7 @@ public struct PlayerInfoPanel: View {
 
     /// The track playing, and how many there are when there's a choice.
     private func audioSummary(_ session: PlayResponse) -> String {
-        guard let playing = session.selectedAudio?.displayTitle else { return "" }
+        guard let playing = (engine.playingAudio ?? session.selectedAudio)?.displayTitle else { return "" }
         let count = session.audioTracks.count
         return count > 1 ? "\(playing) · " + String(localized: "\(count) tracks", bundle: .module) : playing
     }

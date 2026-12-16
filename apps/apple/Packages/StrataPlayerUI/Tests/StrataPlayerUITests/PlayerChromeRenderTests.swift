@@ -5,8 +5,8 @@ import XCTest
 import StrataDesign
 @testable import StrataPlayerUI
 
-/// The iPhone and iPad player controls as pictures, for a look: landscape (and portrait on
-/// iPad; the player is landscape on iPhone), in a
+/// The iPhone and iPad player controls as pictures, for a look: landscape (and on iPad
+/// portrait, and a narrow Split View window; the player is landscape on iPhone), in a
 /// window, over a plain backdrop with a made-up title.
 /// TEST_RUNNER_STRATA_SHOTS=<dir> writes `player-<phone|pad>-<landscape|portrait>.png` there.
 final class PlayerChromeRenderTests: XCTestCase {
@@ -21,12 +21,16 @@ final class PlayerChromeRenderTests: XCTestCase {
         let pad = UIDevice.current.userInterfaceIdiom == .pad
         let screen = pad ? CGSize(width: 1376, height: 1032) : CGSize(width: 956, height: 440)
         var shots = [("landscape", screen)]
-        if pad { shots.append(("portrait", CGSize(width: screen.height, height: screen.width))) }
+        if pad {
+            shots.append(("portrait", CGSize(width: screen.height, height: screen.width)))
+            shots.append(("narrow", CGSize(width: 320, height: screen.height)))
+        }
         for (name, size) in shots {
             let chrome = ZStack {
                 LinearGradient(colors: [Color(red: 0.16, green: 0.22, blue: 0.3), Color(red: 0.05, green: 0.06, blue: 0.09)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
-                PlayerChrome(engine: engine, onClose: {}, onDetails: {}, onPiP: {}, onSources: {}, onEpisodes: {}, onNext: {})
+                PlayerChrome(engine: engine, onClose: {}, onDetails: {}, onPiP: {}, onSources: {}, onEpisodes: {}, onNext: {},
+                             shareURL: URL(string: "strata://title/movie-1"), shareTitle: "The Lighthouse Keepers")
             }
             .environment(\.colorScheme, .dark)
             let host = UIHostingController(rootView: chrome)
