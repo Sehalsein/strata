@@ -4,6 +4,7 @@ import { Pool } from "@neondatabase/serverless";
 import { drizzle } from "drizzle-orm/neon-serverless";
 import { hashArgon2id, verifyArgon2id } from "./argon2";
 import anitomyModule from "../vendor/anitomy/anitomy_ng_bg.wasm";
+import { workersEdgeCache } from "./edgeCache";
 import type { DbClient, Runtime } from "./types";
 
 /**
@@ -67,4 +68,5 @@ export const runtime: Runtime = {
   verifyPassword: verifyArgon2id,
   anitomyWasm: () => anitomyModule as unknown as WebAssembly.Module,
   openClient: async () => ({ db, kind: "server", close: async () => {} }),
+  edgeCache: workersEdgeCache,
 };

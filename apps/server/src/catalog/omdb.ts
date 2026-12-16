@@ -110,15 +110,16 @@ export class Omdb {
     const day = new Date().toISOString().slice(0, 10);
     // Counted per key: each household's key has OMDb's daily limit of its own.
     const usageKey = `omdb:usage:${day}:${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
-    const used = ((await this.cache.read(usageKey))?.value as { used: number; blocked?: boolean } | undefined) ?? { used: 0 };
+    // A counter: always the database's (a data center's copy would hold it back).
+    const used = ((await this.cache.read(usageKey, { edge: false }))?.value as { used: number; blocked?: boolean } | undefined) ?? { used: 0 };
     if (used.blocked || used.used >= OMDB_DAILY_BUDGET) throw new Error("OMDb daily limit reached");
-    await this.cache.write(usageKey, { used: used.used + 1 });
+    await this.cache.write(usageKey, { used: used.used + 1 }, { edge: false });
     const res = await this.fetchImpl(`${BASE}?${new URLSearchParams({ ...params, apikey: key })}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     const text = await res.text();
     const body = (res.headers.get("Content-Type")?.includes("json") || text.startsWith("{") ? JSON.parse(text) : { Response: "False" }) as T;
     if (/limit reached/i.test(body.Error ?? "")) {
       log.warn("OMDb says the key's daily limit is reached; no more lookups until tomorrow (UTC)");
-      await this.cache.write(usageKey, { used: used.used + 1, blocked: true });
+      await this.cache.write(usageKey, { used: used.used + 1, blocked: true }, { edge: false });
       throw new Error("OMDb daily limit reached");
     }
     // "Incorrect IMDb ID" / "Series or season not found" are answers worth caching;
