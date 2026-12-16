@@ -1359,6 +1359,12 @@ export class CatalogService {
       logoUrl: logoUrl(m.images, this.tmdb.language),
       cast: castOf(m.credits),
       directors: m.credits?.crew.filter((c) => c.job === "Director").map((c) => c.name) ?? [],
+      /** Who made it, with photos: directors, then writers. Absent from older servers. */
+      crew: crewOf(m.credits),
+      /** ISO 639-1 codes ("en"), and ISO 3166-1 codes ("US") for where it was made. */
+      originalLanguage: m.original_language || null,
+      spokenLanguages: languageCodes(m.spoken_languages),
+      regions: (m.production_countries ?? []).map((c) => c.iso_3166_1),
       trailer: trailerOf(m.videos),
       videos: videosOf(m.videos),
       collection: m.belongs_to_collection ? { id: m.belongs_to_collection.id, name: m.belongs_to_collection.name } : null,
@@ -1406,6 +1412,12 @@ export class CatalogService {
       /** The title as artwork, for the page's hero; null when TMDB has none. */
       logoUrl: logoUrl(s.images, this.tmdb.language),
       cast: castOf(s.credits),
+      /** Who made it, with photos: its creators, then directors and writers. Absent from older servers. */
+      crew: crewOf(s.credits, s.created_by),
+      /** ISO 639-1 codes ("en"), and ISO 3166-1 codes ("US") for where it was made. */
+      originalLanguage: s.original_language || null,
+      spokenLanguages: languageCodes(s.spoken_languages),
+      regions: s.origin_country?.length ? s.origin_country : (s.production_countries ?? []).map((c) => c.iso_3166_1),
       trailer: trailerOf(s.videos),
       videos: videosOf(s.videos),
       seasons: s.seasons.map((season) => ({
@@ -1854,6 +1866,35 @@ export class CatalogService {
 
 function castOf(credits?: TmdbCredits) {
   return (credits?.cast ?? []).slice(0, 20).map((c) => ({ id: c.id, name: c.name, character: c.character ?? null, profileUrl: imageUrl(c.profile_path, "w185") }));
+}
+
+/** The jobs a title page lists under Crew, in this order, as the TV app's Cast & Crew does. */
+const CREW_JOBS = ["Creator", "Director", "Screenplay", "Writer", "Story", "Novel", "Characters"];
+
+/**
+ * A title's makers in the cast's shape (`character` is the job): a show's creators, then
+ * directors and writers. One entry a person, with their jobs joined ("Director, Writer").
+ */
+export function crewOf(credits?: TmdbCredits, creators: { id: number; name: string; profile_path?: string | null }[] = []) {
+  const people = new Map<number, { id: number; name: string; jobs: string[]; profile_path?: string | null }>();
+  const add = (p: { id: number; name: string; profile_path?: string | null }, job: string) => {
+    const known = people.get(p.id);
+    if (known) {
+      if (!known.jobs.includes(job)) known.jobs.push(job);
+    } else {
+      people.set(p.id, { id: p.id, name: p.name, jobs: [job], profile_path: p.profile_path });
+    }
+  };
+  for (const c of creators) add(c, "Creator");
+  const crew = (credits?.crew ?? []).filter((c) => CREW_JOBS.includes(c.job));
+  crew.sort((a, b) => CREW_JOBS.indexOf(a.job) - CREW_JOBS.indexOf(b.job));
+  for (const c of crew) add(c, c.job);
+  return [...people.values()].slice(0, 8).map((p) => ({ id: p.id, name: p.name, character: p.jobs.join(", "), profileUrl: imageUrl(p.profile_path, "w185") }));
+}
+
+/** ISO 639-1 codes, in TMDB's order, without repeats or blanks. */
+function languageCodes(languages?: { iso_639_1: string }[]) {
+  return [...new Set((languages ?? []).map((l) => l.iso_639_1).filter((code) => code && code !== "xx"))];
 }
 
 /** AniList relations shown as "Other seasons" on a title page, in order, with their labels. */

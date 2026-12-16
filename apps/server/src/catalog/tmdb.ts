@@ -73,6 +73,10 @@ export interface TmdbMovie {
   backdrop_path?: string | null;
   vote_average?: number;
   belongs_to_collection?: { id: number; name: string; poster_path?: string | null } | null;
+  /** ISO 639-1, e.g. "en". */
+  original_language?: string;
+  spoken_languages?: { iso_639_1: string; english_name?: string; name?: string }[];
+  production_countries?: { iso_3166_1: string; name?: string }[];
   credits?: TmdbCredits;
   recommendations?: TmdbPage;
   release_dates?: { results: { iso_3166_1: string; release_dates: { certification: string; type: number; release_date?: string; note?: string }[] }[] };
@@ -97,6 +101,12 @@ export interface TmdbShow {
   vote_average?: number;
   number_of_seasons?: number;
   seasons: { season_number: number; name: string; episode_count: number; air_date?: string | null; poster_path?: string | null; overview?: string }[];
+  /** ISO 639-1, e.g. "en". */
+  original_language?: string;
+  spoken_languages?: TmdbMovie["spoken_languages"];
+  origin_country?: string[];
+  production_countries?: TmdbMovie["production_countries"];
+  created_by?: { id: number; name: string; profile_path?: string | null }[];
   last_episode_to_air?: { season_number: number; episode_number: number; air_date?: string } | null;
   next_episode_to_air?: { season_number: number; episode_number: number; air_date?: string } | null;
   credits?: TmdbCredits;
