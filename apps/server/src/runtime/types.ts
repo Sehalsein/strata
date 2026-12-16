@@ -22,6 +22,18 @@ export interface Runtime {
   anitomyWasm(): WebAssembly.Module;
   /** A Postgres client for `target` (see db/index.ts). */
   openClient(target: string): Promise<DbClient>;
+  /**
+   * A copy of cached service answers kept in the data center running the request, read
+   * before the database (Workers' Cache API). None on Bun: one long-lived process keeps
+   * what it reads in memory. See catalog/apiCache.ts.
+   */
+  edgeCache?: EdgeCache;
+}
+
+/** Cached service answers by key, as `api_cache` stores them (catalog/apiCache.ts). */
+export interface EdgeCache {
+  get(key: string): Promise<{ fetchedAt: number; json: string } | null>;
+  put(key: string, entry: { fetchedAt: number; json: string }): Promise<void>;
 }
 
 export interface DbClient {
