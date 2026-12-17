@@ -107,6 +107,11 @@ describe("setup and auth", () => {
     // Members watch; they don't run the household.
     expect((await server.request("/api/home", { token: bob })).status).toBe(200);
     expect((await server.request("/api/admin/settings", { token: bob })).status).toBe(403);
+    // Nothing in the back office answers them, or anyone signed out, not even a path no route has.
+    for (const path of ["/api/admin/catalogue/titles", "/api/admin/logs", "/api/admin/update", "/api/admin/no-such-page", "/api/admin"]) {
+      expect((await server.request(path, { token: bob })).status).toBe(403);
+      expect((await server.request(path)).status).toBe(401);
+    }
   });
 
   test("a member's QR sign-in code signs a device in as them, once, to watch", async () => {

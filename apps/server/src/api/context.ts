@@ -41,6 +41,8 @@ export type Env = {
 
 /** A signed-in account (Better Auth session, from the bearer token or cookie). */
 export const requireAuth: MiddlewareHandler<Env> = createMiddleware<Env>(async (c, next) => {
+  // Already checked further out (the back office's guard): once per request is enough.
+  if (c.get("session")) return next();
   const result = await c.var.services.auth.api.getSession({ headers: c.req.raw.headers }).catch(() => null);
   if (!result) throw new HTTPException(401, { message: "Not signed in" });
   const u = result.user as typeof result.user & { username?: string | null; role?: string | null; banned?: boolean | null; mustChangePassword?: boolean | null };
@@ -78,6 +80,7 @@ export const requireAuth: MiddlewareHandler<Env> = createMiddleware<Env>(async (
  * account belongs to. Loads that household's services for the route.
  */
 export const requireHousehold: MiddlewareHandler<Env> = createMiddleware<Env>(async (c, next) => {
+  if (c.get("household")) return next();
   const session = c.var.session;
   if (!session.organizationId) throw new HTTPException(409, { message: "Choose a household first" });
   const [row] = await c.var.services.db
@@ -91,8 +94,8 @@ export const requireHousehold: MiddlewareHandler<Env> = createMiddleware<Env>(as
 });
 
 /** What the signed-in device may do in its household (see auth/permissions.ts). */
-export function permissions(c: Context<Env>): Permissions {
-  const { viewerOnly, role, user } = c.var.session;
+export function permissions(c: Context<Env>, role: string | null = c.var.session.role): Permissions {
+  const { viewerOnly, user } = c.var.session;
   return permissionsOf(c.var.services.profile, { viewerOnly, role, isServerAdmin: user.isServerAdmin });
 }
 
@@ -103,6 +106,27 @@ export const requireHouseholdAdmin: MiddlewareHandler<Env> = createMiddleware<En
   const may = permissions(c);
   if (!may.change) throw new HTTPException(403, { message: DEMO_REFUSAL });
   if (!may.administerHousehold) throw new HTTPException(403, { message: "Only the household's owner or admins can do that" });
+  await next();
+});
+
+/**
+ * The back office's guard, in front of everything under /api/admin: only the server's admin
+ * or a household's owner or admins, signed in with a password, get past it, whatever the
+ * route behind it asks for besides (the catalogue, logs and updates are the server admin's
+ * alone). A path no route answers is refused like any other, never a 404 to strangers.
+ */
+export const requireAdmin: MiddlewareHandler<Env> = createMiddleware<Env>(async (c, next) => {
+  const session = c.var.session;
+  if (!permissions(c).change) throw new HTTPException(403, { message: DEMO_REFUSAL });
+  if (!session.user.isServerAdmin || session.viewerOnly) {
+    const [row] = session.organizationId
+      ? await c.var.services.db
+          .select({ role: member.role })
+          .from(member)
+          .where(and(eq(member.organizationId, session.organizationId), eq(member.userId, session.user.id)))
+      : [];
+    if (!permissions(c, row?.role ?? null).administerHousehold) throw new HTTPException(403, { message: "Only admins can use the back office" });
+  }
   await next();
 });
 

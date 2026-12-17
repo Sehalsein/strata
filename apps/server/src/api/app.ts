@@ -12,7 +12,7 @@ import { TorboxError } from "../sources/torbox/client";
 import { NotReadyError } from "../sources/discovery";
 import type { Services } from "../services";
 import { logger } from "../log";
-import type { Env } from "./context";
+import { requireAdmin, requireAuth, type Env } from "./context";
 import { adminRoutes, serverAdminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { avatarRoutes } from "./routes/avatars";
@@ -66,6 +66,10 @@ export function createApp(services: Services) {
   app.route("/api", avatarRoutes);
   app.route("/api", imageRoutes);
   app.route("/api", streamRoutes);
+  // The back office: signed in, and an admin (the server's, or a household's), before any
+  // of its routes runs; each then asks for what it needs on top.
+  app.use("/api/admin/*", requireAuth, requireAdmin);
+  app.use("/api/admin", requireAuth, requireAdmin);
   app.route("/api/admin/catalogue", catalogueRoutes);
   app.route("/api/admin", systemRoutes);
   app.route("/api/admin", serverAdminRoutes);
