@@ -1,7 +1,7 @@
 import { runtime } from "#runtime";
 import { timed } from "../api/timing";
 import type { Library } from "../library";
-import type { ProgressStore } from "../progress";
+import type { ProgressStore, TrackedTitle } from "../progress";
 import type { Anilist } from "./anime/anilist";
 import type { TitleRef, TitleTarget } from "./ref";
 import { imageUrl, type TmdbSeason } from "./tmdb";
@@ -9,7 +9,7 @@ import type { CatalogueTitle, CatalogueTmdb } from "./store/reader";
 import type { CatalogueIds } from "./store/ids";
 import { filmReleases, movieUpcoming, RELEASE_TYPES, REMINDER_DAYS, showUpcoming, type Upcoming } from "./upcoming";
 
-const DAY_S = 86_400;
+export const DAY_S = 86_400;
 /** How far back and ahead the calendar reaches. */
 export const CALENDAR_PAST_DAYS = 7;
 export const CALENDAR_FUTURE_DAYS = 30;
@@ -33,10 +33,10 @@ export interface CalendarEpisode {
   available: boolean;
 }
 
-const isoDate = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
+export const isoDate = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
 
 /** Shows someone is watching (any episode played this recently) are followed without being on My List. */
-const FOLLOW_WATCHING_DAYS = 90;
+export const FOLLOW_WATCHING_DAYS = 90;
 /** Recently out titles that are checked for being ready to play (each check may search for releases). */
 const READY_CHECKS = 8;
 const READY_RECENT_DAYS = 14;
@@ -80,13 +80,13 @@ export interface CalendarEntry {
  */
 export class CalendarService {
   constructor(
-    private readonly tmdb: CatalogueTmdb,
-    private readonly ids: CatalogueIds,
-    private readonly library: Library,
-    private readonly progress: ProgressStore,
-    private readonly anilist?: Anilist,
+    protected readonly tmdb: CatalogueTmdb,
+    protected readonly ids: CatalogueIds,
+    protected readonly library: Library,
+    protected readonly progress: ProgressStore,
+    protected readonly anilist?: Anilist,
     /** The profile's content limit: shows above it stay off its calendar. */
-    private readonly allowed: (userId: string, show: TitleRef) => Promise<boolean> = async () => true,
+    protected readonly allowed: (userId: string, show: TitleRef) => Promise<boolean> = async () => true,
     /** The household's region, for film release dates. */
     private readonly region: () => string = () => "US",
     /** Whether a released title can play now beyond the library (a ready release on TorBox). */
@@ -99,10 +99,12 @@ export class CalendarService {
    * notification for each.
    */
   async entries(userId: string, now = Date.now()): Promise<{ entries: CalendarEntry[]; episodes: CalendarEpisode[] }> {
+    const tracked = this.tracked(userId, now);
+    tracked.catch(() => undefined);
     const [episodes, movies, reminded] = await Promise.all([
-      this.episodes(userId, now),
-      this.movieReleases(userId, now).catch(() => [] as CalendarEntry[]),
-      this.reminded(userId, now).catch(() => [] as CalendarEntry[]),
+      this.episodes(userId, now, tracked),
+      this.movieReleases(userId, now, tracked).catch(() => [] as CalendarEntry[]),
+      this.reminded(userId, now, tracked).catch(() => [] as CalendarEntry[]),
     ]);
     const today = new Date(now).toISOString().slice(0, 10);
     const fromEpisodes = episodes.map((e): CalendarEntry => {
@@ -166,22 +168,34 @@ export class CalendarService {
     return this.tmdb.title(ref.id).catch(() => null);
   }
 
+  /** What a person tracks, read once for the whole calendar: My List and their reminders. */
+  protected async tracked(userId: string, _now: number): Promise<Tracked> {
+    const [watchlist, reminders] = await Promise.all([this.progress.watchlist(userId), this.progress.reminders(userId)]);
+    return { watchlist, reminders };
+  }
+
+  /** Titles the profile may see, by id (null: it may not, or it can't be had). */
+  protected async allowedTitles(userId: string, refs: TitleRef[]): Promise<Map<string, CatalogueTitle | null>> {
+    return new Map(await Promise.all(refs.map(async (ref) => [ref.id, await this.allowedTitle(userId, ref)] as const)));
+  }
+
   /**
    * Releases of the films on a person's list, in the household's region (else the US), in
    * the calendar's window; and of films they asked to be reminded of, up to a year ahead.
    */
-  private async movieReleases(userId: string, now: number): Promise<CalendarEntry[]> {
+  private async movieReleases(userId: string, now: number, tracked: Promise<Tracked>): Promise<CalendarEntry[]> {
     const today = Math.floor(now / 1000 / DAY_S) * DAY_S;
     const from = isoDate(today - CALENDAR_PAST_DAYS * DAY_S);
     const to = isoDate(today + (CALENDAR_FUTURE_DAYS + 1) * DAY_S);
     const remindTo = isoDate(today + REMINDER_DAYS * DAY_S);
-    const [onList, reminders] = await Promise.all([this.progress.watchlist(userId), this.progress.reminders(userId)]);
+    const { watchlist: onList, reminders } = await tracked;
     const reminded = new Set(reminders.filter((r) => r.type === "movie").map((r) => r.titleId));
     const listed = [...new Set([...onList.filter((r) => r.type === "movie").map((r) => r.titleId), ...reminded])];
     const region = this.region().toUpperCase();
+    const titles = await this.allowedTitles(userId, listed.map((id) => ({ id, type: "movie" })));
     const out = await Promise.all(
       listed.map(async (titleId) => {
-        const m = await this.allowedTitle(userId, { id: titleId, type: "movie" });
+        const m = titles.get(titleId) ?? null;
         if (m?.media_type !== "movie") return [];
         const until = reminded.has(titleId) ? remindTo : to;
         return filmReleases(m, region)
@@ -214,14 +228,16 @@ export class CalendarService {
    * site's), up to a year ahead. One entry each: a reminder isn't following the show,
    * which is what My List is for.
    */
-  private async reminded(userId: string, now: number): Promise<CalendarEntry[]> {
+  private async reminded(userId: string, now: number, tracked: Promise<Tracked>): Promise<CalendarEntry[]> {
     const today = Math.floor(now / 1000 / DAY_S) * DAY_S;
     const from = isoDate(today - CALENDAR_PAST_DAYS * DAY_S);
     const until = isoDate(today + REMINDER_DAYS * DAY_S);
     const region = this.region().toUpperCase();
+    const { reminders } = await tracked;
+    const titles = await this.allowedTitles(userId, reminders.map((r) => ({ id: r.titleId, type: r.type })));
     const out = await Promise.all(
-      (await this.progress.reminders(userId)).map(async (r): Promise<CalendarEntry | null> => {
-        const t = await this.allowedTitle(userId, { id: r.titleId, type: r.type });
+      reminders.map(async (r): Promise<CalendarEntry | null> => {
+        const t = titles.get(r.titleId) ?? null;
         if (!t) return null;
         let next: Upcoming | null;
         if (t.media_type === "movie") {
@@ -250,14 +266,14 @@ export class CalendarService {
     return out.filter((e): e is CalendarEntry => e !== null);
   }
 
-  async episodes(userId: string, now = Date.now()): Promise<CalendarEpisode[]> {
+  async episodes(userId: string, now = Date.now(), tracked?: Promise<Tracked>): Promise<CalendarEpisode[]> {
     // Whole days, so the window (and AniList's cache key) holds for a day.
     const today = Math.floor(now / 1000 / DAY_S) * DAY_S;
     const from = today - CALENDAR_PAST_DAYS * DAY_S;
     const to = today + (CALENDAR_FUTURE_DAYS + 1) * DAY_S;
     // Followed: shows on My List, and shows they've been watching lately.
     const watching = (await this.progress.history(userId)).filter((r) => r.mediaType === "episode" && r.updatedAt >= now - FOLLOW_WATCHING_DAYS * 86_400_000).map((r) => r.titleId);
-    const onList = (await this.progress.watchlist(userId)).filter((r) => r.type === "show").map((r) => r.titleId);
+    const onList = (tracked ? (await tracked).watchlist : await this.progress.watchlist(userId)).filter((r) => r.type === "show").map((r) => r.titleId);
     const listed = [...new Set([...onList, ...watching])];
     const shows = (await Promise.all(listed.map((id) => this.allowedTitle(userId, { id, type: "show" })))).filter((s): s is ShowTitle => s?.media_type === "tv");
     // Anime on AniList: its schedule, to the minute. The rest: the catalogue's air dates.
@@ -279,7 +295,7 @@ export class CalendarService {
   }
 
   /** Episodes airing on AniList, placed in their shows: each entry is a season (or part of one) of its show. */
-  private async animeEpisodes(shows: ShowTitle[], entries: Map<string, Awaited<ReturnType<CatalogueIds["entries"]>>>, from: number, to: number): Promise<CalendarEpisode[]> {
+  protected async animeEpisodes(shows: ShowTitle[], entries: Map<string, Awaited<ReturnType<CatalogueIds["entries"]>>>, from: number, to: number): Promise<CalendarEpisode[]> {
     const byEntry = new Map<number, { show: ShowTitle; season: number | null; offset: number }>();
     for (const show of shows) for (const e of entries.get(show.strata_id)!) byEntry.set(e.id, { show, season: e.season, offset: e.offset });
     if (!byEntry.size) return [];
@@ -301,7 +317,7 @@ export class CalendarService {
     );
   }
 
-  private async catalogueEpisodes(show: ShowTitle, from: string, to: string): Promise<CalendarEpisode[]> {
+  protected async catalogueEpisodes(show: ShowTitle, from: string, to: string): Promise<CalendarEpisode[]> {
     // The latest season, and the next episode's when it's a new one.
     const latest = Math.max(0, ...show.seasons.map((s) => s.season_number));
     const numbers = new Set([latest, show.next_episode_to_air?.season_number].filter((n): n is number => !!n));
@@ -312,7 +328,7 @@ export class CalendarService {
       .map((e) => this.entry(show, e.season_number, e.episode_number, e.name || null, null, e.air_date!));
   }
 
-  private entry(show: ShowTitle, season: number | null, episode: number, name: string | null, airsAt: string | null, airDate: string): CalendarEpisode {
+  protected entry(show: ShowTitle, season: number | null, episode: number, name: string | null, airsAt: string | null, airDate: string): CalendarEpisode {
     return {
       ref: show.strata_id,
       title: show.name,
@@ -328,4 +344,10 @@ export class CalendarService {
   }
 }
 
-type ShowTitle = CatalogueTitle & { media_type: "tv" };
+export type ShowTitle = CatalogueTitle & { media_type: "tv" };
+
+/** What a person tracks, for the calendar (`CalendarService.tracked`). */
+export interface Tracked {
+  watchlist: TrackedTitle[];
+  reminders: (TrackedTitle & { createdAt: number })[];
+}

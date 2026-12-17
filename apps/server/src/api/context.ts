@@ -18,6 +18,8 @@ export interface RequestSession {
   organizationId: string | null;
   /** "owner" | "admin" | "member" in the active household, once `requireHousehold` ran. */
   role: string | null;
+  /** The profile's content limit in the active household (read with `role`), once `requireHousehold` ran. */
+  contentLimit?: string | null;
   /** Joined without a password or a TV: can watch, never administer. */
   viewerOnly: boolean;
   /** Signed in with a temporary password: only /me works until a new one is chosen. */
@@ -84,11 +86,12 @@ export const requireHousehold: MiddlewareHandler<Env> = createMiddleware<Env>(as
   const session = c.var.session;
   if (!session.organizationId) throw new HTTPException(409, { message: "Choose a household first" });
   const [row] = await c.var.services.db
-    .select({ role: member.role })
+    .select({ role: member.role, contentLimit: member.contentLimit })
     .from(member)
     .where(and(eq(member.organizationId, session.organizationId), eq(member.userId, session.user.id)));
   if (!row) throw new HTTPException(403, { message: "You're not in this household" });
   session.role = row.role;
+  session.contentLimit = row.contentLimit;
   c.set("household", await c.var.services.households.get(session.organizationId));
   await next();
 });

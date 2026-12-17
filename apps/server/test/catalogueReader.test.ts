@@ -222,6 +222,7 @@ describe("the apps read the catalogue", () => {
   });
 
   test("in another language: TMDB's translation, and its genre names", async () => {
+    await reader.importer.genresIn(french, "tv", "fr-FR"); // the syncGenres job's work
     const show = await french.show(500);
     expect(show.name).toBe("Port de Nuit");
     expect(show.overview).toBe("Le dernier gardien de phare.");
@@ -253,7 +254,8 @@ describe("the apps read the catalogue", () => {
     expect((await tmdb.season(500, 1)).episodes.map((e) => e.name)).toEqual(["Fog", "The Lighthouse"]);
   });
 
-  test("genre lists come from the catalogue, named in the household's language", async () => {
+  test("genre lists come from the catalogue (the syncGenres job keeps them), named in the household's language", async () => {
+    for (const [client, language] of [[tmdb, "en-US"], [french, "fr-FR"]] as const) for (const type of ["movie", "tv"] as const) await reader.importer.genresIn(client, type, language);
     expect((await tmdb.genres("movie")).genres).toEqual([
       { id: 28, name: "Action" },
       { id: 35, name: "Comedy" },

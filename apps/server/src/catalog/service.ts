@@ -6,13 +6,13 @@ import { topGenres, watchStats } from "./watchStats";
 import { movieUpcoming, remindOf, showUpcoming } from "./upcoming";
 import { SharedWork } from "../inFlight";
 import { runtime } from "#runtime";
-import type { Library } from "../library";
+import type { FileRow, Library } from "../library";
 import { isResumable, type ProgressRow, type ProgressStore, type WatchItem } from "../progress";
 import type { Settings } from "../settings";
 import { findCandidates, type Candidate } from "../sources/resolver";
-import { fullSize, imageUrl, logoUrl, TmdbError, yearOf, type TmdbCredits, type TmdbEpisode, type TmdbListItem, type TmdbMovie } from "./tmdb";
+import { fullSize, imageUrl, logoUrl, TmdbError, yearOf, type TmdbCredits, type TmdbEpisode, type TmdbListItem, type TmdbMovie, type TmdbPerson } from "./tmdb";
 import type { CatalogueTitle, CatalogueTmdb } from "./store/reader";
-import type { CatalogueIds, EntryPlace } from "./store/ids";
+import type { CatalogueIds, EntryLink, EntryPlace } from "./store/ids";
 import { logger } from "../log";
 import { seasonOf, type Anilist, type AnilistHomeItem, type AnilistRankedList, type AnilistSeason } from "./anime/anilist";
 import type { AnimeIds } from "./anime/ids";
@@ -27,7 +27,7 @@ const log = logger("catalog");
  * can never collide with a TMDB genre id.
  */
 export const ANIME_GENRE_ID = -1;
-const ANIME_DISCOVER = { with_genres: "16", with_original_language: "ja" };
+export const ANIME_DISCOVER = { with_genres: "16", with_original_language: "ja" };
 /** Donghua and Korean animation: on the anime id list, but not what "Anime" means here. */
 const NOT_ANIME_LANGUAGES = new Set(["zh", "cn", "ko"]);
 
@@ -61,6 +61,8 @@ export interface TitleCard {
 }
 
 export interface EpisodeRef {
+  /** v2: the episode's catalogue id (what's played and kept progress of). */
+  id?: string;
   season: number;
   episode: number;
   name: string;
@@ -91,6 +93,8 @@ export interface Shelf {
   more?: string;
   /** The full list behind the rail ("See all"): a path on this server answering `{ title, items }`. */
   seeAll?: string;
+  /** v2: the rail's key, `GET /api/v2/rails/{key}` for it in full ("movie:popular", "me:watchlist"). */
+  key?: string;
 }
 
 export interface ProgressDto {
@@ -108,7 +112,7 @@ export interface PageOpts {
   /** Only this add-on row ("" for none): See all builds just the row it shows. */
   only?: string;
 }
-const FULL_PAGES = 3;
+export const FULL_PAGES = 3;
 const FULL_ADDON_ROW = 100;
 
 /** "For you" only recommends titles rated at least this well, by this many people. */
@@ -141,7 +145,7 @@ async function homeSafe<T>(label: string, fn: () => Promise<T>): Promise<T | nul
 }
 
 /** The Anime tab's rails after Trending, in order: the AniList list, how many on the rail. */
-const ANIME_LISTS: { id: Exclude<AnilistRankedList, "trending"> | "latest"; slug: string; title: string; rail: number; badge?: (i: AnilistHomeItem, at: EntryPlace) => string | undefined }[] = [
+export const ANIME_LISTS: { id: Exclude<AnilistRankedList, "trending"> | "latest"; slug: string; title: string; rail: number; badge?: (i: AnilistHomeItem, at: EntryPlace) => string | undefined }[] = [
   // Titled with the season itself ("Fall 2026 Anime"): see `animeListTitle`.
   { id: "season", slug: "this-season", title: "This Season", rail: 20 },
   { id: "latest", slug: "latest-episodes", title: "Latest Episodes", rail: 20, badge: (i, at) => (i.aired ? episodeLabel(at, i.aired.episode) : undefined) },
@@ -168,7 +172,7 @@ function onceEach<T extends { ref: string }>(cards: T[]): T[] {
 }
 
 /** A list's name on the Anime tab; this season's is the season itself ("Fall 2026 Anime"). */
-function animeListTitle(list: { id: string; title: string }, season: AnilistSeason): string {
+export function animeListTitle(list: { id: string; title: string }, season: AnilistSeason): string {
   if (list.id !== "season") return list.title;
   return `${season.season[0]}${season.season.slice(1).toLowerCase()} ${season.year} Anime`;
 }
@@ -183,19 +187,19 @@ const MIN_RELEASE_POPULARITY = 10;
 type CatalogueItem = TmdbListItem;
 
 /** One of each title, first kept (TMDB's pages can overlap as they shift). */
-function dedupe<T extends TmdbListItem>(items: T[]): T[] {
+export function dedupe<T extends TmdbListItem>(items: T[]): T[] {
   const seen = new Set<number>();
   return items.filter((i) => !seen.has(i.id) && !!seen.add(i.id));
 }
 
-type ShowTitle = CatalogueTitle & { media_type: "tv" };
+export type ShowTitle = CatalogueTitle & { media_type: "tv" };
 
 /**
  * Whether an episode is out: by its air date; one without a date, only on a title TMDB
  * doesn't list (an anime site's, which dates only what's to come), and not from the next
  * episode to air on.
  */
-function isOut(show: ShowTitle, e: TmdbEpisode, day: string): boolean {
+export function isOut(show: ShowTitle, e: TmdbEpisode, day: string): boolean {
   if (e.air_date) return e.air_date <= day;
   if (show.id) return false;
   const next = show.next_episode_to_air;
@@ -208,20 +212,26 @@ function isOut(show: ShowTitle, e: TmdbEpisode, day: string): boolean {
  * its catalogue id; TMDB's lists and AniList's and Kitsu's rankings say which.
  */
 export class CatalogService {
+  /**
+   * Whether answers name episodes, people and collections by their catalogue ids (v2's) or
+   * not at all / by TMDB's (v1's).
+   */
+  protected readonly catalogueIds: boolean = false;
+
   constructor(
-    private readonly tmdb: CatalogueTmdb,
-    private readonly ids: CatalogueIds,
-    private readonly library: Library,
-    private readonly progress: ProgressStore,
-    private readonly settings: () => Settings,
-    private readonly anime?: { ids: AnimeIds; anilist: Anilist; kitsu?: Kitsu },
-    private readonly omdb?: Omdb,
+    protected readonly tmdb: CatalogueTmdb,
+    protected readonly ids: CatalogueIds,
+    protected readonly library: Library,
+    protected readonly progress: ProgressStore,
+    protected readonly settings: () => Settings,
+    protected readonly anime?: { ids: AnimeIds; anilist: Anilist; kitsu?: Kitsu },
+    protected readonly omdb?: Omdb,
     /** More Home rows, after TMDB's own: the household's add-on catalogs. */
     private readonly rowSources: ShelfSource[] = [],
   ) {}
 
   /** IMDb / Rotten Tomatoes ratings, or null; like AniList, the page waits at most 1.5s. */
-  private ratings(imdbId: string | null | undefined): Promise<Ratings | null> {
+  protected ratings(imdbId: string | null | undefined): Promise<Ratings | null> {
     if (!this.omdb?.configured || !imdbId) return Promise.resolve(null);
     return Promise.race([this.omdb.ratings(imdbId).catch(() => null), runtime.sleep(1_500).then(() => null)]);
   }
@@ -242,13 +252,13 @@ export class CatalogService {
    * is slow to call uncached, and the page shouldn't wait on it; the answer is cached for
    * next time.
    */
-  private animeInfo(titleId: string) {
-    return Promise.race([this.animeInfoUncapped(titleId), runtime.sleep(1_500).then(() => null)]);
+  protected animeInfo(titleId: string, known?: EntryLink[]) {
+    return Promise.race([this.animeInfoUncapped(titleId, known), runtime.sleep(1_500).then(() => null)]);
   }
 
-  private async animeInfoUncapped(titleId: string) {
+  private async animeInfoUncapped(titleId: string, known?: EntryLink[]) {
     if (!this.anime) return null;
-    const entries = await this.ids.entries(titleId, "anilist");
+    const entries = known ?? (await this.ids.entries(titleId, "anilist"));
     const first = entries[0];
     if (!first) return null;
     const latest = entries[entries.length - 1]!;
@@ -271,16 +281,16 @@ export class CatalogService {
    * entries (its own seasons are its seasons, not these), sequels first, each labelled.
    * Waits at most 1.5s, like `animeInfo`: what isn't in the catalogue yet is there next time.
    */
-  private related(titleId: string): Promise<TitleCard[]> {
+  protected related(titleId: string, known?: EntryLink[]): Promise<TitleCard[]> {
     return Promise.race([
-      this.relatedUncapped(titleId).catch((err) => (log.debug("Related anime failed", err), [] as TitleCard[])),
+      this.relatedUncapped(titleId, known).catch((err) => (log.debug("Related anime failed", err), [] as TitleCard[])),
       runtime.sleep(1_500).then(() => [] as TitleCard[]),
     ]);
   }
 
-  private async relatedUncapped(titleId: string): Promise<TitleCard[]> {
+  private async relatedUncapped(titleId: string, known?: EntryLink[]): Promise<TitleCard[]> {
     if (!this.anime) return [];
-    const entries = await this.ids.entries(titleId, "anilist");
+    const entries = known ?? (await this.ids.entries(titleId, "anilist"));
     if (!entries.length) return [];
     const own = new Set(entries.map((e) => e.id));
     const pages = await Promise.all(entries.slice(0, 4).map((e) => this.anime!.anilist.title(e.id).catch(() => null)));
@@ -337,24 +347,26 @@ export class CatalogService {
     clearTimeout(timer);
     const isAnimeShow = (i: TmdbListItem) => this.isAnimeItem("show", i);
     const isAnimeFilm = (i: TmdbListItem) => this.isAnimeItem("movie", i);
-    const [trendingMovieList, trendingShows, trendingAnimeShows] = await Promise.all([
+    const trending = Promise.all([
       safe("trendingMovies", async () => (await this.tmdb.trending("movie")).results),
       safe("trendingShows", async () => await this.cards((await this.tmdb.trending("tv")).results.filter((i) => !isAnimeShow(i)), "show")),
       safe("trendingAnime", () => this.trendingThisWeek("show", isAnimeShow, ANIME_DISCOVER)),
     ]);
+    // "New" is the catalog's, not the library's: what's newly out to watch. Shows get the
+    // episodes that just aired, like the Anime tab's Latest Episodes; new anime only
+    // reaches the hero (the Anime tab has its own). Read alongside trending: neither needs the other.
+    const recent = Promise.all([
+      safe("recentMovies", () => this.newlyReleased("movie", (i) => !isAnimeFilm(i))).then((c) => c ?? []),
+      safe("latestEpisodes", () => this.latestEpisodes((i) => !isAnimeShow(i))).then((c) => c ?? []),
+      safe("recentAnime", () => this.newAnime()).then((c) => c ?? []),
+    ]);
+    const [trendingMovieList, trendingShows, trendingAnimeShows] = await trending;
     const trendingMovies = trendingMovieList ? await this.cards(trendingMovieList.filter((i) => !isAnimeFilm(i)), "movie") : null;
     // Anime films trending this week join the anime shows, every third card.
     const animeFilms = trendingMovieList ? await this.cards(trendingMovieList.filter(isAnimeFilm), "movie") : [];
     const trendingAnime = interleave(trendingAnimeShows ?? [], animeFilms, 3).slice(0, 20);
 
-    // "New" is the catalog's, not the library's: what's newly out to watch. Shows get the
-    // episodes that just aired, like the Anime tab's Latest Episodes; new anime only
-    // reaches the hero (the Anime tab has its own).
-    const [recentMovies, latestEpisodes, recentAnime] = await Promise.all([
-      safe("recentMovies", () => this.newlyReleased("movie", (i) => !isAnimeFilm(i))).then((c) => c ?? []),
-      safe("latestEpisodes", () => this.latestEpisodes((i) => !isAnimeShow(i))).then((c) => c ?? []),
-      safe("recentAnime", () => this.newAnime()).then((c) => c ?? []),
-    ]);
+    const [recentMovies, latestEpisodes, recentAnime] = await recent;
 
     const featured = await safe("featured", () =>
       this.featured([
@@ -380,7 +392,7 @@ export class CatalogService {
    * The Home hero carousel: a few titles from each source, taken in turns so the
    * carousel alternates between them. Each needs a backdrop.
    */
-  private async featured(sources: { label: string; cards: TitleCard[]; take: number }[]): Promise<TitleCard[]> {
+  protected async featured(sources: { label: string; cards: TitleCard[]; take: number }[]): Promise<TitleCard[]> {
     const picks = await Promise.all(
       sources.map(async (src) => {
         const full = await this.withLogos(src.cards.filter((c) => c.backdropUrl).slice(0, src.take));
@@ -421,7 +433,7 @@ export class CatalogService {
    * household's region's dates. Older films back as a new digital release, and ones
    * hardly anyone is watching, are left out.
    */
-  private async latestReleases(): Promise<TmdbListItem[]> {
+  protected async latestReleases(): Promise<TmdbListItem[]> {
     const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
     const pages = await Promise.all(
       [1, 2, 3].map((page) =>
@@ -444,7 +456,7 @@ export class CatalogService {
   }
 
   /** Films in the household's region's cinemas now, newest release first. */
-  private async inTheaters(): Promise<TmdbListItem[]> {
+  protected async inTheaters(): Promise<TmdbListItem[]> {
     const region = this.settings().region;
     const pages = await Promise.all([1, 2, 3].map((page) => this.tmdb.nowPlaying(region, page).then((r) => r.results).catch(() => [] as TmdbListItem[])));
     return dedupe(pages.flat())
@@ -491,7 +503,7 @@ export class CatalogService {
    * fill a rail from the overall chart, so it's topped up with the genre's most popular
    * titles out this week (shows with an episode in the last 7 days, films in the last 60).
    */
-  private async trendingThisWeek(type: TitleType, keep: (item: TmdbListItem) => boolean, discoverFilter: Record<string, string>): Promise<TitleCard[]> {
+  protected async trendingThisWeek(type: TitleType, keep: (item: TmdbListItem) => boolean, discoverFilter: Record<string, string>): Promise<TitleCard[]> {
     const tmdbType = type === "movie" ? "movie" : "tv";
     const pages = await Promise.all([1, 2, 3].map((p) => this.tmdb.trending(tmdbType, p).then((r) => r.results).catch(() => [] as TmdbListItem[])));
     // The chart can repeat a title across pages.
@@ -556,7 +568,7 @@ export class CatalogService {
    * Shows with an episode out in the last few days, most popular first, each labelled
    * with that episode ("S2 · E5", as the apps write it).
    */
-  private async latestEpisodes(keep: (item: TmdbListItem) => boolean): Promise<TitleCard[]> {
+  protected async latestEpisodes(keep: (item: TmdbListItem) => boolean): Promise<TitleCard[]> {
     const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
     const params = { sort_by: "popularity.desc", "air_date.gte": day(3), "air_date.lte": day(0), "vote_count.gte": "10", without_genres: "10763,10766,10767" };
     const pages = await Promise.all(
@@ -676,7 +688,7 @@ export class CatalogService {
    * (brought in the first time), once, where it first comes (a show's seasons are one
    * show), up to `limit`.
    */
-  private async anilistCards(items: AnilistHomeItem[], limit: number, badge?: (i: AnilistHomeItem, at: EntryPlace) => string | undefined): Promise<TitleCard[]> {
+  protected async anilistCards(items: AnilistHomeItem[], limit: number, badge?: (i: AnilistHomeItem, at: EntryPlace) => string | undefined): Promise<TitleCard[]> {
     const places = await this.placeInOrder("anilist", items.map((i) => i.id), limit, (id) => this.ids.anilist(this.tmdb, id));
     const firsts = new Map<string, string | undefined>();
     items.forEach((item, i) => {
@@ -688,7 +700,7 @@ export class CatalogService {
   }
 
   /** Cards for Kitsu's entries, in its order, as `anilistCards`. */
-  private async kitsuCards(kitsuIds: number[], limit: number): Promise<TitleCard[]> {
+  protected async kitsuCards(kitsuIds: number[], limit: number): Promise<TitleCard[]> {
     const places = await this.placeInOrder("kitsu", kitsuIds, limit, (id) => this.ids.kitsu(this.tmdb, id));
     return this.cardsFor([...new Set(places.flatMap((p) => (p ? [p.titleId] : [])))].slice(0, limit));
   }
@@ -719,7 +731,7 @@ export class CatalogService {
    * Cards with a full-size backdrop and logo from the title's details, for the Anime tab's
    * spotlight (AniList's banners are a thin strip).
    */
-  private async withBackdrops(cards: TitleCard[]): Promise<TitleCard[]> {
+  protected async withBackdrops(cards: TitleCard[]): Promise<TitleCard[]> {
     return Promise.all(
       cards.map(async (card) => {
         const detail = await this.tmdb.title(card.ref).catch(() => null);
@@ -737,7 +749,7 @@ export class CatalogService {
    * Cards with the title's logo from its details, for the apps to show in place of the name
    * (the hero) or on the artwork (the Top Shelf). Cards without a logo are left as they are.
    */
-  private async withLogos<T extends TitleCard>(cards: T[]): Promise<T[]> {
+  protected async withLogos<T extends TitleCard>(cards: T[]): Promise<T[]> {
     return Promise.all(
       cards.map(async (card) => {
         const detail = await this.tmdb.title(card.ref).catch(() => null);
@@ -784,7 +796,7 @@ export class CatalogService {
 
   private forYouMemo = new SharedWork<string, { home: Shelf[]; byType: Record<TitleType, TitleCard[]> }>({ remember: true, ttlMs: 30 * 60_000, max: 500 });
 
-  private async buildForYou(userId: string): Promise<{ home: Shelf[]; byType: Record<TitleType, TitleCard[]> }> {
+  protected async buildForYou(userId: string): Promise<{ home: Shelf[]; byType: Record<TitleType, TitleCard[]> }> {
     const none = { home: [], byType: { movie: [], show: [] } };
     const [history, listed, rated] = await Promise.all([this.progress.history(userId), this.progress.watchlist(userId), this.progress.ratings(userId)]);
     const seeds = tasteSeeds(history, listed, Date.now(), rated);
@@ -884,7 +896,7 @@ export class CatalogService {
   }
 
   /** TMDB list pages fetched in turn and joined, without repeats. */
-  private async pagesOf(fetchPage: (page: number) => Promise<{ results: TmdbListItem[] }>, pages: number): Promise<TmdbListItem[]> {
+  protected async pagesOf(fetchPage: (page: number) => Promise<{ results: TmdbListItem[] }>, pages: number): Promise<TmdbListItem[]> {
     const all = await Promise.all(Array.from({ length: pages }, (_, i) => fetchPage(i + 1).then((p) => p.results).catch(() => [] as TmdbListItem[])));
     return dedupe(all.flat());
   }
@@ -914,12 +926,12 @@ export class CatalogService {
   }
 
   /** How the household laid out a page (none yet: as built). */
-  private layout(page: PageId): PageLayout | undefined {
+  protected layout(page: PageId): PageLayout | undefined {
     return this.settings().pageLayouts?.[page];
   }
 
   /** The add-on rows a page shows: those its layout turns on (none until it's laid out). */
-  private async pageAddonRows(page: PageId, opts: PageOpts = {}): Promise<Shelf[]> {
+  protected async pageAddonRows(page: PageId, opts: PageOpts = {}): Promise<Shelf[]> {
     const on = addonRowsOn(this.layout(page), []);
     const ids = opts.only === undefined ? on : on.filter((id) => id === opts.only);
     if (!ids.length) return [];
@@ -929,7 +941,11 @@ export class CatalogService {
 
   /** A cast or crew member (by TMDB's id: people aren't titles) and the movies and shows they're known for, most popular first. */
   async person(id: number) {
-    const p = await this.tmdb.person(id);
+    return this.personAnswer(await this.tmdb.person(id));
+  }
+
+  /** A person's page from what the catalogue has of them (TMDB's shape). */
+  protected async personAnswer(p: TmdbPerson) {
     const acting = (p.known_for_department ?? "Acting") === "Acting";
     type Credit = CatalogueItem & { character?: string; job?: string };
     const credits = (acting ? (p.combined_credits?.cast ?? []) : (p.combined_credits?.crew.filter((c) => c.job === "Director" || c.job === "Creator" || c.job === "Writer") ?? [])) as Credit[];
@@ -961,7 +977,7 @@ export class CatalogService {
   }
 
   /** This person's own state for a title page, looked up together: on My List, reminded, and (for a film) how far in. */
-  private async mine(userId: string, ref: TitleRef, item?: WatchItem) {
+  protected async mine(userId: string, ref: TitleRef, item?: WatchItem) {
     const [listed, reminded, rating, progress] = await Promise.all([
       this.progress.inWatchlist(userId, ref),
       this.progress.isReminded(userId, ref),
@@ -972,15 +988,14 @@ export class CatalogService {
   }
 
   /** A title from the catalogue as the type asked for; a 404 when it's the other. */
-  private async titleOf<T extends "movie" | "tv">(ref: TitleRef, mediaType: T): Promise<CatalogueTitle & { media_type: T }> {
+  protected async titleOf<T extends "movie" | "tv">(ref: TitleRef, mediaType: T, _userId?: string): Promise<CatalogueTitle & { media_type: T }> {
     const t = await this.tmdb.title(ref.id);
     if (t.media_type !== mediaType) throw new TmdbError(`That title isn't a ${mediaType === "movie" ? "movie" : "show"}.`, 404);
     return t as CatalogueTitle & { media_type: T };
   }
 
-  async movie(userId: string, ref: TitleRef) {
-    const m = await this.titleOf(ref, "movie");
-    const imdbId = m.imdb_id ?? m.external_ids?.imdb_id ?? null;
+  /** What a film's page has besides the film: each read on its own (CatalogServiceV2 reads them together). */
+  protected async movieParts(userId: string, ref: TitleRef, m: CatalogueTitle, imdbId: string | null) {
     const [anime, related, ratings, sources, mine, recommendations] = await Promise.all([
       this.animeInfo(ref.id).catch(() => null),
       this.related(ref.id),
@@ -989,6 +1004,13 @@ export class CatalogService {
       this.mine(userId, ref, { titleId: ref.id, episodeId: null }),
       this.cards(m.recommendations?.results ?? [], "movie"),
     ]);
+    return { anime, related, ratings, sources, mine, recommendations };
+  }
+
+  async movie(userId: string, ref: TitleRef) {
+    const m = await this.titleOf(ref, "movie", userId);
+    const imdbId = m.imdb_id ?? m.external_ids?.imdb_id ?? null;
+    const { anime, related, ratings, sources, mine, recommendations } = await this.movieParts(userId, ref, m, imdbId);
     const region = this.settings().region;
     const certification = m.release_dates?.results.find((r) => r.iso_3166_1 === region)?.release_dates.find((d) => d.certification)?.certification ?? null;
     return {
@@ -1010,17 +1032,17 @@ export class CatalogService {
       backdropUrl: imageUrl(m.backdrop_path, "w1280"),
       /** The title as artwork, for the page's hero; null when there's none. */
       logoUrl: logoUrl(m.images, this.tmdb.language),
-      cast: castOf(m.credits),
+      cast: castOf(m.credits, this.catalogueIds),
       directors: m.credits?.crew.filter((c) => c.job === "Director").map((c) => c.name) ?? [],
       /** Who made it, with photos: directors, then writers. Absent from older servers. */
-      crew: crewOf(m.credits),
+      crew: crewOf(m.credits, [], this.catalogueIds),
       /** ISO 639-1 codes ("en"), and ISO 3166-1 codes ("US") for where it was made. */
       originalLanguage: m.original_language || null,
       spokenLanguages: languageCodes(m.spoken_languages),
       regions: (m.production_countries ?? []).map((c) => c.iso_3166_1),
       trailer: trailerOf(m.videos),
       videos: videosOf(m.videos),
-      collection: m.belongs_to_collection ? { id: m.belongs_to_collection.id, name: m.belongs_to_collection.name } : null,
+      collection: m.belongs_to_collection ? { id: this.catalogueIds ? (m.belongs_to_collection.strata_id ?? null) : m.belongs_to_collection.id, name: m.belongs_to_collection.name } : null,
       recommendations,
       /** An anime's other films and spin-offs (its own seasons are its seasons). */
       related,
@@ -1036,11 +1058,9 @@ export class CatalogService {
     };
   }
 
-  async show(userId: string, ref: TitleRef) {
-    const s = await this.titleOf(ref, "tv");
+  /** What a show's page has besides the show: each read on its own (CatalogServiceV2 reads them together). */
+  protected async showParts(userId: string, ref: TitleRef, s: ShowTitle, imdbId: string | null) {
     const [watched, available] = await Promise.all([this.progress.forShow(userId, ref.id), this.library.filesFor(ref)]);
-    const region = this.settings().region;
-    const imdbId = s.external_ids?.imdb_id ?? null;
     const [anime, related, ratings, upNext, mine, recommendations] = await Promise.all([
       this.animeInfo(ref.id).catch(() => null),
       this.related(ref.id),
@@ -1049,6 +1069,14 @@ export class CatalogService {
       this.mine(userId, ref),
       this.cards(s.recommendations?.results ?? [], "show"),
     ]);
+    return { available, anime, related, ratings, upNext, mine, recommendations };
+  }
+
+  async show(userId: string, ref: TitleRef) {
+    const s = await this.titleOf(ref, "tv", userId);
+    const region = this.settings().region;
+    const imdbId = s.external_ids?.imdb_id ?? null;
+    const { available, anime, related, ratings, upNext, mine, recommendations } = await this.showParts(userId, ref, s, imdbId);
     return {
       type: "show" as const,
       ref: ref.id,
@@ -1069,9 +1097,9 @@ export class CatalogService {
       backdropUrl: imageUrl(s.backdrop_path, "w1280"),
       /** The title as artwork, for the page's hero; null when there's none. */
       logoUrl: logoUrl(s.images, this.tmdb.language),
-      cast: castOf(s.credits),
+      cast: castOf(s.credits, this.catalogueIds),
       /** Who made it, with photos: its creators, then directors and writers. Absent from older servers. */
-      crew: crewOf(s.credits, s.created_by),
+      crew: crewOf(s.credits, s.created_by, this.catalogueIds),
       /** ISO 639-1 codes ("en"), and ISO 3166-1 codes ("US") for where it was made. */
       originalLanguage: s.original_language || null,
       spokenLanguages: languageCodes(s.spoken_languages),
@@ -1116,6 +1144,7 @@ export class CatalogService {
       airDate: season.air_date ?? null,
       posterUrl: imageUrl(season.poster_path, "w342"),
       episodes: season.episodes.map((e) => ({
+        ...(this.catalogueIds && e.strata_id ? { id: e.strata_id } : {}),
         season: e.season_number,
         episode: e.episode_number,
         name: e.name,
@@ -1139,7 +1168,7 @@ export class CatalogService {
    * What's part-watched, newest first, minus episodes already passed: a partial S1E4 is
    * stale once a later episode of the show was finished after it (Next Up has the show then).
    */
-  private async livePartials(userId: string): Promise<ProgressRow[]> {
+  protected async livePartials(userId: string): Promise<ProgressRow[]> {
     const [partial, completed] = await Promise.all([this.progress.inProgress(userId, 100), this.progress.recentlyCompletedEpisodes(userId, 500)]);
     const finished = new Map<string, ProgressRow[]>();
     for (const r of completed) finished.set(r.titleId, [...(finished.get(r.titleId) ?? []), r]);
@@ -1152,7 +1181,7 @@ export class CatalogService {
     });
   }
 
-  private async continueWatching(userId: string): Promise<ContinueCard[]> {
+  protected async continueWatching(userId: string): Promise<ContinueCard[]> {
     const hidden = await this.progress.hiddenFilter(userId);
     // One card a title: a show with several episodes part-watched shows the latest one.
     const seen = new Set<string>();
@@ -1161,16 +1190,9 @@ export class CatalogService {
   }
 
   /** Cards for progress rows, in their order, each with its episode; null for a title the catalogue hasn't got. */
-  private async continueCards(rows: ProgressRow[]): Promise<(ContinueCard | null)[]> {
+  protected async continueCards(rows: ProgressRow[]): Promise<(ContinueCard | null)[]> {
     const [cards, episodes] = await Promise.all([this.titleCards(rows.map((r) => r.titleId)), this.tmdb.episodes(rows.flatMap((r) => (r.episodeId ? [r.episodeId] : [])))]);
-    return rows.map((row) => {
-      const card = cards.get(row.titleId);
-      if (!card) return null;
-      const ep = row.episodeId ? episodes.get(row.episodeId) : undefined;
-      const episode =
-        row.mediaType === "episode" ? { episode: { season: row.season, episode: row.episode, name: ep?.name ?? `Episode ${row.episode}`, stillUrl: imageUrl(ep?.still_path, "w780") } } : {};
-      return { ...card, ...episode, positionMs: row.positionMs, durationMs: row.durationMs };
-    });
+    return continueCardsFrom(rows, cards, episodes, this.catalogueIds);
   }
 
   /**
@@ -1207,7 +1229,31 @@ export class CatalogService {
     return { allTime: s.allTime, thisYear: s.thisYear, byMonth: s.byMonth, topShows, topGenres: topGenres(genres) };
   }
 
-  private async nextUp(userId: string): Promise<ContinueCard[]> {
+  protected async nextUp(userId: string): Promise<ContinueCard[]> {
+    const latest = await this.nextUpRows(userId);
+    const found = await Promise.all(latest.map((row) => this.nextUpFor(userId, row)));
+    return this.nextUpCards(found.filter((f) => f !== null));
+  }
+
+  /** The episode after `row` for Up Next, unless it isn't out or this person has finished it. */
+  protected async nextUpFor(userId: string, row: ProgressRow): Promise<{ titleId: string; next: Omit<EpisodeRef, "id"> & { id: string | null } } | null> {
+    try {
+      const next = await this.episodeAfter(row.titleId, row.season, row.episode);
+      if (!next) return null;
+      const done = next.id ? await this.progress.get(userId, { titleId: row.titleId, episodeId: next.id }) : undefined;
+      return done?.completed ? null : { titleId: row.titleId, next };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Up Next's cards, in order. */
+  protected async nextUpCards(ready: { titleId: string; next: Omit<EpisodeRef, "id"> & { id: string | null } }[]): Promise<ContinueCard[]> {
+    return nextUpCardsFrom(ready, await this.titleCards(ready.map((f) => f.titleId)), this.catalogueIds);
+  }
+
+  /** Each show's furthest finished episode, for Up Next: shows with an episode under way and ones hidden left out, last watched first. */
+  protected async nextUpRows(userId: string): Promise<ProgressRow[]> {
     const inProgressShows = new Set((await this.livePartials(userId)).filter((r) => r.mediaType === "episode").map((r) => r.titleId));
     const hidden = await this.progress.hiddenFilter(userId);
     // From each show's furthest episode (not the one rewatched last); when it was last
@@ -1222,38 +1268,19 @@ export class CatalogService {
       if (r.season > had.row.season || (r.season === had.row.season && r.episode > had.row.episode)) had.row = r;
       had.lastAt = Math.max(had.lastAt, r.updatedAt);
     }
-    const latest = [...byShow.entries()]
+    return [...byShow.entries()]
       .filter(([titleId, { row }]) => !inProgressShows.has(titleId) && !hidden(row))
       .sort((a, b) => b[1].lastAt - a[1].lastAt)
       .slice(0, 30)
       .map(([, { row }]) => row);
-    const found = await Promise.all(
-      latest.map(async (row) => {
-        try {
-          const next = await this.episodeAfter(row.titleId, row.season, row.episode);
-          if (!next) return null;
-          const done = next.id ? await this.progress.get(userId, { titleId: row.titleId, episodeId: next.id }) : undefined;
-          return done?.completed ? null : { titleId: row.titleId, next };
-        } catch {
-          return null;
-        }
-      }),
-    );
-    const ready = found.filter((f) => f !== null);
-    const cards = await this.titleCards(ready.map((f) => f.titleId));
-    return ready.flatMap(({ titleId, next }) => {
-      const card = cards.get(titleId);
-      const { id: _, ...episode } = next;
-      return card ? [{ ...card, episode, positionMs: 0, durationMs: 0 }] : [];
-    });
   }
 
   /** The aired episode after S{season}E{episode} of a show, crossing into its next season; with its catalogue id. */
-  async nextEpisode(show: TitleRef, season: number, episode: number): Promise<(EpisodeRef & { id: string | null }) | null> {
+  async nextEpisode(show: TitleRef, season: number, episode: number): Promise<(Omit<EpisodeRef, "id"> & { id: string | null }) | null> {
     return this.episodeAfter(show.id, season, episode);
   }
 
-  private async episodeAfter(titleId: string, season: number, episode: number): Promise<(EpisodeRef & { id: string | null }) | null> {
+  protected async episodeAfter(titleId: string, season: number, episode: number): Promise<(Omit<EpisodeRef, "id"> & { id: string | null }) | null> {
     const show = await this.tmdb.title(titleId);
     if (show.media_type !== "tv") return null;
     const current = await this.tmdb.seasonOf(titleId, season).catch(() => null);
@@ -1268,8 +1295,8 @@ export class CatalogService {
   }
 
   /** `available`: the episode is in the library, so Play plays it (apps offer nothing else). */
-  private async showUpNext(ref: TitleRef, show: ShowTitle, watched: ProgressRow[]) {
-    const files = (await this.library.filesFor(ref)).filter((f) => f.season !== null && f.episode !== null);
+  protected async showUpNext(ref: TitleRef, show: ShowTitle, watched: ProgressRow[], known?: FileRow[]) {
+    const files = (known ?? (await this.library.filesFor(ref))).filter((f) => f.season !== null && f.episode !== null);
     const has = (season: number, episode: number) => files.some((f) => f.season === season && f.episode === episode);
     const at = (season: number, episode: number, positionMs = 0) => ({ season, episode, positionMs, available: has(season, episode) });
     const inProgress = watched.filter(isResumable).sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -1300,7 +1327,7 @@ export class CatalogService {
    * Newly out to watch, most popular first: films released digitally or on disc in the
    * last 60 days, and shows with an episode out this week.
    */
-  private async newlyReleased(type: TitleType, keep: (item: TmdbListItem) => boolean): Promise<TitleCard[]> {
+  protected async newlyReleased(type: TitleType, keep: (item: TmdbListItem) => boolean): Promise<TitleCard[]> {
     const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
     const params: Record<string, string> =
       type === "movie"
@@ -1313,7 +1340,7 @@ export class CatalogService {
   }
 
   /** New anime: this season's series as Kitsu ranks them, with recent anime films mixed in. */
-  private async newAnime(): Promise<TitleCard[]> {
+  protected async newAnime(): Promise<TitleCard[]> {
     const kitsu = this.anime?.kitsu;
     const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
     const [series, films] = await Promise.all([
@@ -1331,7 +1358,7 @@ export class CatalogService {
    * (Cyberpunk: Edgerunners is listed as English) unless TMDB says it's Chinese or
    * Korean animation, which the list includes but which isn't anime.
    */
-  private isAnimeItem(type: TitleType, i: TmdbListItem): boolean {
+  protected isAnimeItem(type: TitleType, i: TmdbListItem): boolean {
     if (i.original_language === "ja" && (i.genre_ids?.includes(16) ?? false)) return true;
     return this.isAnimeTitle(type, i.id) && !NOT_ANIME_LANGUAGES.has(i.original_language ?? "");
   }
@@ -1347,7 +1374,7 @@ export class CatalogService {
    * couldn't, from TMDB's own answer, is left out), each once, with what the library has
    * of each. `type` is for items that don't say.
    */
-  private async cards(items: CatalogueItem[], type: TitleType): Promise<TitleCard[]> {
+  protected async cards(items: CatalogueItem[], type: TitleType): Promise<TitleCard[]> {
     const seen = new Set<string>();
     const kept = items.filter((i): i is CatalogueItem & { strata_id: string } => !!i.strata_id && !seen.has(i.strata_id) && !!seen.add(i.strata_id));
     const avail = await this.library.availability(kept.map((i) => i.strata_id));
@@ -1365,8 +1392,8 @@ export class CatalogService {
   }
 }
 
-function castOf(credits?: TmdbCredits) {
-  return (credits?.cast ?? []).slice(0, 20).map((c) => ({ id: c.id, name: c.name, character: c.character ?? null, profileUrl: imageUrl(c.profile_path, "w185") }));
+function castOf(credits?: TmdbCredits, catalogueIds = false) {
+  return (credits?.cast ?? []).slice(0, 20).map((c) => ({ id: catalogueIds ? (c.strata_id ?? null) : c.id, name: c.name, character: c.character ?? null, profileUrl: imageUrl(c.profile_path, "w185") }));
 }
 
 /** The jobs a title page lists under Crew, in this order, as the TV app's Cast & Crew does. */
@@ -1376,21 +1403,21 @@ const CREW_JOBS = ["Creator", "Director", "Screenplay", "Writer", "Story", "Nove
  * A title's makers in the cast's shape (`character` is the job): a show's creators, then
  * directors and writers. One entry a person, with their jobs joined ("Director, Writer").
  */
-export function crewOf(credits?: TmdbCredits, creators: { id: number; name: string; profile_path?: string | null }[] = []) {
-  const people = new Map<number, { id: number; name: string; jobs: string[]; profile_path?: string | null }>();
-  const add = (p: { id: number; name: string; profile_path?: string | null }, job: string) => {
+export function crewOf(credits?: TmdbCredits, creators: { id: number; name: string; profile_path?: string | null }[] = [], catalogueIds = false) {
+  const people = new Map<number, { id: number; strata_id?: string; name: string; jobs: string[]; profile_path?: string | null }>();
+  const add = (p: { id: number; strata_id?: string; name: string; profile_path?: string | null }, job: string) => {
     const known = people.get(p.id);
     if (known) {
       if (!known.jobs.includes(job)) known.jobs.push(job);
     } else {
-      people.set(p.id, { id: p.id, name: p.name, jobs: [job], profile_path: p.profile_path });
+      people.set(p.id, { id: p.id, strata_id: p.strata_id, name: p.name, jobs: [job], profile_path: p.profile_path });
     }
   };
   for (const c of creators) add(c, "Creator");
   const crew = (credits?.crew ?? []).filter((c) => CREW_JOBS.includes(c.job));
   crew.sort((a, b) => CREW_JOBS.indexOf(a.job) - CREW_JOBS.indexOf(b.job));
   for (const c of crew) add(c, c.job);
-  return [...people.values()].slice(0, 8).map((p) => ({ id: p.id, name: p.name, character: p.jobs.join(", "), profileUrl: imageUrl(p.profile_path, "w185") }));
+  return [...people.values()].slice(0, 8).map((p) => ({ id: catalogueIds ? (p.strata_id ?? null) : p.id, name: p.name, character: p.jobs.join(", "), profileUrl: imageUrl(p.profile_path, "w185") }));
 }
 
 /** ISO 639-1 codes, in TMDB's order, without repeats or blanks. */
@@ -1439,4 +1466,26 @@ function interleave<T>(main: T[], extra: T[], every: number): T[] {
     if ((i + 1) % every === 0 && e < extra.length) out.push(extra[e++]!);
   });
   return out.concat(extra.slice(e));
+}
+
+/** Continue Watching's cards (and History's) from progress rows, their titles' cards and their episodes, in the rows' order; null for a title without a card. */
+export function continueCardsFrom(rows: ProgressRow[], cards: Map<string, TitleCard>, episodes: Map<string, TmdbEpisode>, withIds = false): (ContinueCard | null)[] {
+  return rows.map((row) => {
+    const card = cards.get(row.titleId);
+    if (!card) return null;
+    const ep = row.episodeId ? episodes.get(row.episodeId) : undefined;
+    const episode =
+      row.mediaType === "episode" ? { episode: { ...(withIds && row.episodeId ? { id: row.episodeId } : {}), season: row.season, episode: row.episode, name: ep?.name ?? `Episode ${row.episode}`, stillUrl: imageUrl(ep?.still_path, "w780") } } : {};
+    return { ...card, ...episode, positionMs: row.positionMs, durationMs: row.durationMs };
+  });
+}
+
+/** Up Next's cards, in order, from the shows' cards: one a show with its next episode. */
+export function nextUpCardsFrom(ready: { titleId: string; next: Omit<EpisodeRef, "id"> & { id: string | null } }[], cards: Map<string, TitleCard>, withIds = false): ContinueCard[] {
+  return ready.flatMap(({ titleId, next }) => {
+    const card = cards.get(titleId);
+    const { id, ...rest } = next;
+    const episode: EpisodeRef = withIds && id ? { id, ...rest } : rest;
+    return card ? [{ ...card, episode, positionMs: 0, durationMs: 0 }] : [];
+  });
 }

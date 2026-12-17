@@ -212,7 +212,7 @@ export class PlaybackService {
     private readonly torbox: () => TorboxClient | null,
     private readonly discovery: Discovery,
     /** The episode after one; the user's, so a next season above their content limit isn't offered (or pre-warmed). */
-    private readonly findNextEpisode: (userId: string, show: TitleRef, season: number, episode: number) => Promise<EpisodeRef | null>,
+    private readonly findNextEpisode: (userId: string, show: TitleRef, season: number, episode: number) => Promise<(Omit<EpisodeRef, "id"> & { id?: string | null }) | null>,
     /** Told when a TorBox torrent is played, so housekeeping keeps it. */
     private readonly onPlayedTorrent: (torrentId: number) => void = () => {},
     /** Subtitles from the household's subtitle add-ons, as tracks (never throws, never slow for long). */

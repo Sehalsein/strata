@@ -52,8 +52,9 @@ export interface TmdbPage<T = TmdbListItem> {
   total_results: number;
 }
 export interface TmdbCredits {
-  cast: { id: number; name: string; character?: string; profile_path?: string | null; order?: number }[];
-  crew: { id: number; name: string; job: string; department?: string; profile_path?: string | null }[];
+  /** `strata_id`: the person's catalogue id, on what the catalogue answers. */
+  cast: { id: number; strata_id?: string; name: string; character?: string; profile_path?: string | null; order?: number }[];
+  crew: { id: number; strata_id?: string; name: string; job: string; department?: string; profile_path?: string | null }[];
 }
 /** A title's logo (its name as artwork), from `images`. */
 export interface TmdbLogo {
@@ -74,7 +75,7 @@ export interface TmdbMovie {
   poster_path?: string | null;
   backdrop_path?: string | null;
   vote_average?: number;
-  belongs_to_collection?: { id: number; name: string; poster_path?: string | null } | null;
+  belongs_to_collection?: { id: number; strata_id?: string; name: string; poster_path?: string | null } | null;
   /** ISO 639-1, e.g. "en". */
   original_language?: string;
   spoken_languages?: { iso_639_1: string; english_name?: string; name?: string }[];

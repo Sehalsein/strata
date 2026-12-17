@@ -21,7 +21,6 @@ import {
   searchResults,
   seasons,
   seasonTranslations,
-  syncState,
   titleGenres,
   titleLinks,
   titleReleases,
@@ -35,7 +34,7 @@ import { logger } from "../../log";
 import type { ApiCache } from "../apiCache";
 import { Tmdb, TmdbError, type PageInfo, type SearchInfo, type TmdbListItem, type TmdbMovie, type TmdbPage, type TmdbPerson, type TmdbPersonCredit, type TmdbEpisode, type TmdbSeason, type TmdbShow } from "../tmdb";
 import { bestFit, SLOT_RULES, type Slot } from "./artwork";
-import { genreListName, type CatalogueImporter, type TmdbFound } from "./importer";
+import type { CatalogueImporter, TmdbFound } from "./importer";
 import { seasonName } from "./numbering";
 import { FETCHED_LINKS, ownGenres } from "./sources";
 
@@ -48,8 +47,8 @@ const english = (language: string) => language === "en-US";
 const served = (imageId: string) => `/api/images/${imageId}`;
 const providerOf = (kind: TitleKind) => (kind === "movie" ? "tmdb_movie" : "tmdb_show");
 
-type Translation = { title: string | null; overview: string | null; tagline: string | null };
-type ListItem = TmdbListItem & { media_type: "movie" | "tv"; strata_id: string; adult?: boolean };
+export type Translation = { title: string | null; overview: string | null; tagline: string | null };
+export type ListItem = TmdbListItem & { media_type: "movie" | "tv"; strata_id: string; adult?: boolean };
 /** Joins what `column` links to `id`'s link on TMDB (`source`): its TMDB id, for TMDB's shapes. */
 const tmdbLink = (column: AnyPgColumn, id: AnyPgColumn, source: string) => and(eq(column, id), eq(titleLinks.source, source));
 
@@ -67,6 +66,14 @@ export type CatalogueTitle = ((TmdbMovie & { media_type: "movie" }) | (TmdbShow 
  * What the backoffice changed is what's read: its fields, its seasons and episodes, and
  * the picture picked (or the best fit, see artwork.ts) for each place.
  */
+/** See `CatalogueReader.glimpses`. Paths are as in TMDB's shapes: the catalogue's own pictures, or TMDB's. */
+export interface TitleGlimpse {
+  kind: TitleKind;
+  backdropPath: string | null;
+  logoPath: string | null;
+  lastEpisode: (TmdbEpisode & { strata_id: string; air_date?: string }) | null;
+}
+
 export class CatalogueReader {
   /** TMDB ids TMDB doesn't have (a stale anime mapping, say), not asked about again for a day. */
   private misses = new Map<string, number>();
@@ -101,7 +108,8 @@ export class CatalogueReader {
     return { ...(await this.build(titleId, tmdbId ?? 0, language, tmdbId ? tmdb : undefined)), strata_id: titleId } as CatalogueTitle;
   }
 
-  private ensureFetched(tmdb: Tmdb | undefined, titleId: string): Promise<boolean> {
+  /** @internal Also FastReader's. */
+  ensureFetched(tmdb: Tmdb | undefined, titleId: string): Promise<boolean> {
     return this.once.get(`title:${titleId}`, {
       read: async () => {
         const [row] = await this.db.select({ refreshAfter: titles.refreshAfter }).from(titles).where(eq(titles.id, titleId));
@@ -125,6 +133,56 @@ export class CatalogueReader {
         return true;
       },
     });
+  }
+
+  /**
+   * The little of their details that cards in a rail show (a hero's logo and backdrop, the
+   * episode a show aired last), for many titles in a few statements, where `byId` for each
+   * would read every title's whole page. Titles never fetched (stubs from a list) are
+   * fetched first, and ones that are due are refreshed in the background, as `byId` does.
+   * A title the catalogue hasn't got is left out.
+   */
+  async glimpses(tmdb: Tmdb | undefined, ids: string[], language: string): Promise<Map<string, TitleGlimpse>> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return new Map();
+    await this.ensureFetchedAll(tmdb, unique);
+    const [rows, art] = await Promise.all([
+      this.db.select({ id: titles.id, kind: titles.kind, backdropPath: titles.backdropPath, lastEpisodeId: titles.lastEpisodeId }).from(titles).where(inArray(titles.id, unique)),
+      this.artwork(unique, ["cover_landscape", "logo"], language),
+    ]);
+    const aired = await this.episodesById(rows.flatMap((r) => (r.kind === "show" && r.lastEpisodeId ? [r.lastEpisodeId] : [])), language);
+    return new Map(
+      rows.map((r) => {
+        const pics = art.get(r.id) ?? {};
+        return [
+          r.id,
+          {
+            kind: r.kind,
+            backdropPath: pics.cover_landscape ? served(pics.cover_landscape) : r.backdropPath,
+            logoPath: pics.logo ? served(pics.logo) : null,
+            lastEpisode: r.lastEpisodeId ? (aired.get(r.lastEpisodeId) ?? null) : null,
+          },
+        ];
+      }),
+    );
+  }
+
+  /** `ensureFetched` for many titles: one look at all of them, then only those that need it go through it. */
+  private async ensureFetchedAll(tmdb: Tmdb | undefined, ids: string[]) {
+    const [rows, links] = await Promise.all([
+      this.db.select({ id: titles.id, refreshAfter: titles.refreshAfter }).from(titles).where(inArray(titles.id, ids)),
+      this.db
+        .select({ titleId: titleLinks.titleId, fetchedAt: titleLinks.fetchedAt })
+        .from(titleLinks)
+        .where(and(inArray(titleLinks.titleId, ids), inArray(titleLinks.source, Object.keys(FETCHED_LINKS)))),
+    ]);
+    const now = Date.now();
+    const due = rows.filter((row) => {
+      const own = links.filter((l) => l.titleId === row.id);
+      // Made by hand: nothing to fetch. Otherwise a stub, or due again.
+      return own.length > 0 && (own.every((l) => l.fetchedAt === null) || (row.refreshAfter ?? 0) <= now);
+    });
+    await Promise.all(due.map((row) => this.ensureFetched(tmdb, row.id).catch(() => false)));
   }
 
   /** A catalogue title's TMDB id, if it's linked to TMDB. */
@@ -199,7 +257,7 @@ export class CatalogueReader {
         .leftJoin(titleLinks, tmdbLink(titleLinks.genreId, genres.id, "tmdb_genre"))
         .where(and(eq(titleGenres.titleId, titleId), ownGenres)),
       this.db
-        .select({ role: credits.role, ord: credits.ord, character: credits.character, job: credits.job, department: credits.department, tmdbId: titleLinks.sourceId, name: people.name, profilePath: people.profilePath })
+        .select({ role: credits.role, ord: credits.ord, character: credits.character, job: credits.job, department: credits.department, personId: people.id, tmdbId: titleLinks.sourceId, name: people.name, profilePath: people.profilePath })
         .from(credits)
         .innerJoin(people, eq(people.id, credits.personId))
         .leftJoin(titleLinks, tmdbLink(titleLinks.personId, people.id, "tmdb_person"))
@@ -211,7 +269,7 @@ export class CatalogueReader {
       this.db.select({ id: recommendations.recommendedId }).from(recommendations).where(eq(recommendations.titleId, titleId)).orderBy(asc(recommendations.position)),
       t.collectionId
         ? this.db
-            .select({ tmdbId: titleLinks.sourceId, name: collections.name, posterPath: collections.posterPath })
+            .select({ id: collections.id, tmdbId: titleLinks.sourceId, name: collections.name, posterPath: collections.posterPath })
             .from(collections)
             .leftJoin(titleLinks, tmdbLink(titleLinks.collectionId, collections.id, "tmdb_collection"))
             .where(eq(collections.id, t.collectionId))
@@ -219,77 +277,16 @@ export class CatalogueReader {
       this.translations([titleId], language),
       this.artwork([titleId], ["poster", "cover_landscape", "logo"], language),
     ]);
-    const tr = local.get(titleId);
-    const pics = art.get(titleId) ?? {};
-    const link = (source: string) => links.find((l) => l.source === source)?.sourceId ?? null;
     const recs = await this.items(recommended.map((r) => r.id), language);
-    const common = {
-      id: tmdbId,
-      original_language: t.originalLanguage ?? undefined,
-      spoken_languages: (t.spokenLanguages ?? []).map((code) => ({ iso_639_1: code })),
-      production_countries: (t.countries ?? []).map((code) => ({ iso_3166_1: code })),
-      tagline: tr?.tagline || t.tagline || undefined,
-      overview: tr?.overview || t.overview || "",
-      genres: genreRows.map((g) => ({ id: Number(g.id ?? 0), name: g.name })),
-      poster_path: pics.poster ? served(pics.poster) : t.posterPath,
-      backdrop_path: pics.cover_landscape ? served(pics.cover_landscape) : t.backdropPath,
-      vote_average: t.voteAverage ?? undefined,
-      vote_count: t.voteCount ?? undefined,
-      popularity: t.popularity ?? undefined,
-      adult: t.adult,
-      credits: {
-        cast: creditRows.filter((c) => c.role === "cast").map((c) => ({ id: Number(c.tmdbId ?? 0), name: c.name, character: c.character ?? undefined, profile_path: c.profilePath, order: c.ord })),
-        crew: creditRows.filter((c) => c.role === "crew").map((c) => ({ id: Number(c.tmdbId ?? 0), name: c.name, job: c.job ?? "", department: c.department ?? undefined, profile_path: c.profilePath })),
-      },
-      recommendations: { page: 1, results: recommended.map((r) => recs.get(r.id)).filter((i): i is ListItem => !!i), total_pages: 1, total_results: recommended.length },
-      videos: { results: clips.map((v) => ({ key: v.key, site: v.site, type: v.type, official: v.official ?? undefined, name: v.name ?? "", published_at: v.publishedAt ? new Date(v.publishedAt).toISOString() : undefined })) },
-      images: { logos: pics.logo ? [{ file_path: served(pics.logo), iso_639_1: language.split("-")[0]!.toLowerCase(), vote_average: 10 }] : [] },
-    };
-    if (t.kind === "movie") {
-      const movie: TmdbMovie & Partial<ListItem> = {
-        ...common,
-        media_type: "movie",
-        imdb_id: link("imdb"),
-        title: tr?.title || t.title,
-        original_title: t.originalTitle,
-        release_date: t.releaseDate ?? undefined,
-        runtime: t.runtimeMin,
-        belongs_to_collection: collection[0] ? { id: Number(collection[0].tmdbId ?? 0), name: collection[0].name, poster_path: collection[0].posterPath } : null,
-        release_dates: { results: releaseDates(releases, ratings) },
-        external_ids: { imdb_id: link("imdb") },
-      };
-      return movie;
-    }
-    const [seasonRows, airing, seasonNames] = await Promise.all([
-      this.db.select().from(seasons).where(eq(seasons.titleId, titleId)).orderBy(asc(seasons.seasonNumber)),
-      this.episodesById([t.lastEpisodeId, t.nextEpisodeId].filter((id): id is string => !!id), language),
-      this.seasonNames(tmdb, titleId, tmdbId, language),
-    ]);
-    const episodeAt = (id: string | null) => (id ? (airing.get(id) ?? null) : null);
-    const show: TmdbShow & Partial<ListItem> & { number_of_episodes?: number } = {
-      ...common,
-      media_type: "tv",
-      name: tr?.title || t.title,
-      original_name: t.originalTitle,
-      first_air_date: t.releaseDate ?? undefined,
-      last_air_date: t.lastAirDate ?? undefined,
-      status: t.status ?? undefined,
-      episode_run_time: t.runtimeMin ? [t.runtimeMin] : [],
-      number_of_seasons: seasonRows.filter((s) => s.seasonNumber > 0).length,
-      seasons: seasonRows.map((s) => ({
-        season_number: s.seasonNumber,
-        name: seasonNames.get(s.id)?.name || s.name || seasonName(s.seasonNumber),
-        episode_count: s.episodeCount ?? 0,
-        air_date: s.airDate,
-        poster_path: s.posterPath,
-        overview: seasonNames.get(s.id)?.overview || s.overview || undefined,
-      })),
-      last_episode_to_air: episodeAt(t.lastEpisodeId),
-      next_episode_to_air: episodeAt(t.nextEpisodeId),
-      content_ratings: { results: ratings.map((r) => ({ iso_3166_1: r.country, rating: r.rating })) },
-      external_ids: { imdb_id: link("imdb"), tvdb_id: link("tvdb") ? Number(link("tvdb")) : null },
-    };
-    return show;
+    const [seasonRows, airing, seasonNames] =
+      t.kind === "movie"
+        ? [[], new Map(), new Map()]
+        : await Promise.all([
+            this.db.select().from(seasons).where(eq(seasons.titleId, titleId)).orderBy(asc(seasons.seasonNumber)),
+            this.episodesById([t.lastEpisodeId, t.nextEpisodeId].filter((id): id is string => !!id), language),
+            this.seasonNames(tmdb, titleId, tmdbId, language),
+          ]);
+    return assembleTitle({ t, links, genreRows, creditRows, clips, releases, ratings, recommended, collection, tr: local.get(titleId), pics: art.get(titleId) ?? {}, recs, seasonRows, airing, seasonNames }, tmdbId, language);
   }
 
   /** Episodes by catalogue id, with their place in the show, in `language` where it's kept. */
@@ -328,7 +325,8 @@ export class CatalogueReader {
    * show's own answer in that language is fetched the first time, and again once it has a
    * season with none or a month has gone by.
    */
-  private async seasonNames(tmdb: Tmdb | undefined, titleId: string, showTmdbId: number, language: string): Promise<Map<string, { name: string | null; overview: string | null }>> {
+  /** @internal Also FastReader's. */
+  async seasonNames(tmdb: Tmdb | undefined, titleId: string, showTmdbId: number, language: string): Promise<Map<string, { name: string | null; overview: string | null }>> {
     if (english(language)) return new Map();
     const read = () =>
       this.db
@@ -384,19 +382,8 @@ export class CatalogueReader {
 
   // MARK: - Genres, people, look-ups
 
-  /** TMDB's genres for films or shows, named in `language`: its lists, fetched once a month. */
-  async genres(tmdb: Tmdb, type: "movie" | "tv", language: string): Promise<{ genres: { id: number; name: string }[] }> {
-    const name = genreListName(type, language);
-    await this.once.get(name, {
-      read: async () => {
-        const [row] = await this.db.select({ lastRun: syncState.lastRun }).from(syncState).where(eq(syncState.name, name));
-        return row?.lastRun ? { value: true, fresh: row.lastRun > Date.now() - LANGUAGE_TTL } : undefined;
-      },
-      fetch: async () => {
-        await this.importer.genresIn(tmdb, type, language);
-        return true;
-      },
-    });
+  /** TMDB's genres for films or shows, named in `language`, as the catalogue has them: the `syncGenres` job keeps the lists. */
+  async genres(type: "movie" | "tv", language: string): Promise<{ genres: { id: number; name: string }[] }> {
     const rows = await this.db
       .select({ id: titleLinks.sourceId, name: genres.name, local: genreTranslations.name })
       .from(genres)
@@ -574,32 +561,7 @@ export class CatalogueReader {
             .where(and(eq(seasonTranslations.seasonId, seasonId), eq(seasonTranslations.language, language))),
     ]);
     const names = await this.episodeNames(rows.map((e) => e.id), language);
-    const uploaded = (kind: "poster" | "still", episodeId: string | null) => [...pictures].reverse().find((p) => p.kind === kind && p.episodeId === episodeId)?.id;
-    const poster = uploaded("poster", null);
-    return {
-      id: 0,
-      season_number: season.seasonNumber,
-      name: local?.name || season.name || seasonName(season.seasonNumber),
-      overview: local?.overview || season.overview || undefined,
-      air_date: season.airDate,
-      poster_path: poster ? served(poster) : season.posterPath,
-      episodes: rows.map((e) => {
-        const still = uploaded("still", e.id);
-        const tr = names.get(e.id);
-        return {
-          id: Number(e.tmdbId ?? 0),
-          strata_id: e.id,
-          season_number: season.seasonNumber,
-          episode_number: e.episodeNumber,
-          name: tr?.name || e.name || `Episode ${e.episodeNumber}`,
-          overview: tr?.overview || e.overview || undefined,
-          air_date: e.airDate,
-          runtime: e.runtimeMin,
-          still_path: still ? served(still) : e.stillPath,
-          vote_average: e.voteAverage ?? undefined,
-        };
-      }),
-    };
+    return assembleSeason({ season, rows, pictures, local, names });
   }
 
   // MARK: - Lists and searches
@@ -609,7 +571,14 @@ export class CatalogueReader {
    * Its titles are the catalogue's: stubs until someone opens one.
    */
   async list(key: string, info: PageInfo, ttl: number, language: string, fetchPage: () => Promise<TmdbPage>, page: number): Promise<TmdbPage> {
-    await this.once.get(`list:${key}`, {
+    await this.keptList(key, info, ttl, language, fetchPage);
+    const rows = await this.db.select({ id: listItems.titleId }).from(listItems).where(eq(listItems.listKey, key)).orderBy(asc(listItems.position));
+    return this.pageOf(rows.map((r) => r.id), language, page);
+  }
+
+  /** A list kept under `key`: fetched first if it never was, refreshed in the background once it's old. */
+  keptList(key: string, info: PageInfo, ttl: number, language: string, fetchPage: () => Promise<TmdbPage>): Promise<boolean> {
+    return this.once.get(`list:${key}`, {
       read: async () => {
         const [row] = await this.db.select({ fetchedAt: lists.fetchedAt, expiresAt: lists.expiresAt }).from(lists).where(eq(lists.key, key));
         return row?.fetchedAt ? { value: true, fresh: (row.expiresAt ?? 0) > Date.now() } : undefined;
@@ -625,19 +594,24 @@ export class CatalogueReader {
         }
       },
     });
-    const rows = await this.db.select({ id: listItems.titleId }).from(listItems).where(eq(listItems.listKey, key)).orderBy(asc(listItems.position));
-    return this.pageOf(rows.map((r) => r.id), language, page);
   }
 
   /** What a search found, kept for `ttl`; its titles are the catalogue's, as for a list. */
   async search(info: SearchInfo, ttl: number, language: string, fetchPage: () => Promise<TmdbPage>): Promise<TmdbPage> {
+    const searchId = await this.keptSearch(info, ttl, language, fetchPage);
+    const rows = await this.db.select({ id: searchResults.titleId }).from(searchResults).where(eq(searchResults.searchId, searchId)).orderBy(asc(searchResults.position));
+    return this.pageOf(rows.map((r) => r.id).filter((id): id is string => !!id), language, 1);
+  }
+
+  /** A search kept for `ttl` (its id): fetched first if it never was, refreshed in the background once it's old. */
+  async keptSearch(info: SearchInfo, ttl: number, language: string, fetchPage: () => Promise<TmdbPage>): Promise<string> {
     const search = { kind: info.kind, query: info.query, year: info.year ?? 0, language };
     const find = () =>
       this.db
         .select({ id: searches.id, fetchedAt: searches.fetchedAt })
         .from(searches)
         .where(and(eq(searches.kind, search.kind), eq(searches.query, search.query), eq(searches.year, search.year), eq(searches.language, language)));
-    const searchId = await this.once.get(`search:${search.kind}:${search.year}:${language}:${search.query}`, {
+    return this.once.get(`search:${search.kind}:${search.year}:${language}:${search.query}`, {
       read: async () => {
         const [row] = await find();
         return row ? { value: row.id, fresh: row.fetchedAt + ttl > Date.now() } : undefined;
@@ -649,8 +623,6 @@ export class CatalogueReader {
         return row!.id;
       },
     });
-    const rows = await this.db.select({ id: searchResults.titleId }).from(searchResults).where(eq(searchResults.searchId, searchId)).orderBy(asc(searchResults.position));
-    return this.pageOf(rows.map((r) => r.id).filter((id): id is string => !!id), language, 1);
   }
 
   private async pageOf(ids: string[], language: string, page: number): Promise<TmdbPage> {
@@ -682,26 +654,7 @@ export class CatalogueReader {
     const tmdbIdOf = new Map(links.filter((l) => l.source === providerOf(rows.find((r) => r.id === l.titleId)?.kind ?? "movie")).map((l) => [l.titleId, Number(l.sourceId)]));
     const out = new Map<string, ListItem>();
     for (const t of rows) {
-      const tmdbId = tmdbIdOf.get(t.id) ?? 0;
-      const tr = local.get(t.id);
-      const pics = art.get(t.id) ?? {};
-      const name = tr?.title || t.title;
-      const date = t.releaseDate ?? undefined;
-      out.set(t.id, {
-        id: tmdbId,
-        strata_id: t.id,
-        media_type: t.kind === "movie" ? "movie" : "tv",
-        ...(t.kind === "movie" ? { title: name, original_title: t.originalTitle, release_date: date } : { name, original_name: t.originalTitle, first_air_date: date }),
-        original_language: t.originalLanguage ?? undefined,
-        overview: tr?.overview || t.overview || "",
-        poster_path: pics.poster ? served(pics.poster) : t.posterPath,
-        backdrop_path: pics.cover_landscape ? served(pics.cover_landscape) : t.backdropPath,
-        vote_average: t.voteAverage ?? undefined,
-        vote_count: t.voteCount ?? undefined,
-        popularity: t.popularity ?? undefined,
-        genre_ids: genreRows.filter((g) => g.titleId === t.id).map((g) => Number(g.id)),
-        adult: t.adult,
-      });
+      out.set(t.id, assembleItem({ t, tmdbId: tmdbIdOf.get(t.id) ?? 0, genreIds: genreRows.filter((g) => g.titleId === t.id).map((g) => Number(g.id)), tr: local.get(t.id), pics: art.get(t.id) ?? {} }));
     }
     return out;
   }
@@ -775,6 +728,163 @@ export class CatalogueReader {
   }
 }
 
+
+/** What a season's page is made of (see `assembleSeason`). */
+export interface SeasonRows {
+  season: typeof seasons.$inferSelect;
+  rows: (typeof episodes.$inferSelect & { tmdbId: string | null })[];
+  pictures: { id: string; kind: string; episodeId: string | null }[];
+  local: { name: string | null; overview: string | null } | undefined;
+  names: Map<string, { name: string | null; overview: string | null }>;
+}
+
+/** A season in TMDB's shape, from its rows. */
+export function assembleSeason({ season, rows, pictures, local, names }: SeasonRows): TmdbSeason {
+    const uploaded = (kind: "poster" | "still", episodeId: string | null) => [...pictures].reverse().find((p) => p.kind === kind && p.episodeId === episodeId)?.id;
+    const poster = uploaded("poster", null);
+    return {
+      id: 0,
+      season_number: season.seasonNumber,
+      name: local?.name || season.name || seasonName(season.seasonNumber),
+      overview: local?.overview || season.overview || undefined,
+      air_date: season.airDate,
+      poster_path: poster ? served(poster) : season.posterPath,
+      episodes: rows.map((e) => {
+        const still = uploaded("still", e.id);
+        const tr = names.get(e.id);
+        return {
+          id: Number(e.tmdbId ?? 0),
+          strata_id: e.id,
+          season_number: season.seasonNumber,
+          episode_number: e.episodeNumber,
+          name: tr?.name || e.name || `Episode ${e.episodeNumber}`,
+          overview: tr?.overview || e.overview || undefined,
+          air_date: e.airDate,
+          runtime: e.runtimeMin,
+          still_path: still ? served(still) : e.stillPath,
+          vote_average: e.voteAverage ?? undefined,
+        };
+      }),
+    };
+}
+
+/** What a title's card is made of (see `assembleItem`). */
+export interface ItemRows {
+  t: Pick<typeof titles.$inferSelect, "id" | "kind" | "title" | "originalTitle" | "releaseDate" | "originalLanguage" | "overview" | "posterPath" | "backdropPath" | "voteAverage" | "voteCount" | "popularity" | "adult">;
+  tmdbId: number;
+  genreIds: number[];
+  tr: Translation | undefined;
+  pics: Partial<Record<Slot, string>>;
+}
+
+/** A title as a list's item, in TMDB's shape, from its rows. */
+export function assembleItem({ t, tmdbId, genreIds, tr, pics }: ItemRows): ListItem {
+  const name = tr?.title || t.title;
+  const date = t.releaseDate ?? undefined;
+  return {
+    id: tmdbId,
+    strata_id: t.id,
+    media_type: t.kind === "movie" ? "movie" : "tv",
+    ...(t.kind === "movie" ? { title: name, original_title: t.originalTitle, release_date: date } : { name, original_name: t.originalTitle, first_air_date: date }),
+    original_language: t.originalLanguage ?? undefined,
+    overview: tr?.overview || t.overview || "",
+    poster_path: pics.poster ? served(pics.poster) : t.posterPath,
+    backdrop_path: pics.cover_landscape ? served(pics.cover_landscape) : t.backdropPath,
+    vote_average: t.voteAverage ?? undefined,
+    vote_count: t.voteCount ?? undefined,
+    popularity: t.popularity ?? undefined,
+    genre_ids: genreIds,
+    adult: t.adult,
+  };
+}
+
+/** What a title's page is made of, as the catalogue's tables hold it: read by `CatalogueReader.build`, or in one statement by FastReader. */
+export interface TitleRows {
+  t: typeof titles.$inferSelect;
+  links: { source: string; sourceId: string }[];
+  genreRows: { id: string | null; name: string }[];
+  creditRows: { role: string; ord: number; character: string | null; job: string | null; department: string | null; personId: string; tmdbId: string | null; name: string; profilePath: string | null }[];
+  clips: (typeof videos.$inferSelect)[];
+  releases: (typeof titleReleases.$inferSelect)[];
+  ratings: { country: string; rating: string }[];
+  recommended: { id: string }[];
+  collection: { id: string; tmdbId: string | null; name: string; posterPath: string | null }[];
+  tr: Translation | undefined;
+  pics: Partial<Record<Slot, string>>;
+  recs: Map<string, ListItem>;
+  seasonRows: (typeof seasons.$inferSelect)[];
+  airing: Map<string, TmdbEpisode & { strata_id: string; air_date?: string }>;
+  seasonNames: Map<string, { name: string | null; overview: string | null }>;
+}
+
+/** A film or show in TMDB's shape, from its rows. */
+export function assembleTitle(rows: TitleRows, tmdbId: number, language: string): TmdbMovie | TmdbShow {
+  const { t, links, genreRows, creditRows, clips, releases, ratings, recommended, collection, tr, pics, recs, seasonRows, airing, seasonNames } = rows;
+    const link = (source: string) => links.find((l) => l.source === source)?.sourceId ?? null;
+    const common = {
+      id: tmdbId,
+      original_language: t.originalLanguage ?? undefined,
+      spoken_languages: (t.spokenLanguages ?? []).map((code) => ({ iso_639_1: code })),
+      production_countries: (t.countries ?? []).map((code) => ({ iso_3166_1: code })),
+      tagline: tr?.tagline || t.tagline || undefined,
+      overview: tr?.overview || t.overview || "",
+      genres: genreRows.map((g) => ({ id: Number(g.id ?? 0), name: g.name })),
+      poster_path: pics.poster ? served(pics.poster) : t.posterPath,
+      backdrop_path: pics.cover_landscape ? served(pics.cover_landscape) : t.backdropPath,
+      vote_average: t.voteAverage ?? undefined,
+      vote_count: t.voteCount ?? undefined,
+      popularity: t.popularity ?? undefined,
+      adult: t.adult,
+      credits: {
+        cast: creditRows.filter((c) => c.role === "cast").map((c) => ({ id: Number(c.tmdbId ?? 0), strata_id: c.personId, name: c.name, character: c.character ?? undefined, profile_path: c.profilePath, order: c.ord })),
+        crew: creditRows.filter((c) => c.role === "crew").map((c) => ({ id: Number(c.tmdbId ?? 0), strata_id: c.personId, name: c.name, job: c.job ?? "", department: c.department ?? undefined, profile_path: c.profilePath })),
+      },
+      recommendations: { page: 1, results: recommended.map((r) => recs.get(r.id)).filter((i): i is ListItem => !!i), total_pages: 1, total_results: recommended.length },
+      videos: { results: clips.map((v) => ({ key: v.key, site: v.site, type: v.type, official: v.official ?? undefined, name: v.name ?? "", published_at: v.publishedAt ? new Date(v.publishedAt).toISOString() : undefined })) },
+      images: { logos: pics.logo ? [{ file_path: served(pics.logo), iso_639_1: language.split("-")[0]!.toLowerCase(), vote_average: 10 }] : [] },
+    };
+    if (t.kind === "movie") {
+      const movie: TmdbMovie & Partial<ListItem> = {
+        ...common,
+        media_type: "movie",
+        imdb_id: link("imdb"),
+        title: tr?.title || t.title,
+        original_title: t.originalTitle,
+        release_date: t.releaseDate ?? undefined,
+        runtime: t.runtimeMin,
+        belongs_to_collection: collection[0] ? { id: Number(collection[0].tmdbId ?? 0), strata_id: collection[0].id, name: collection[0].name, poster_path: collection[0].posterPath } : null,
+        release_dates: { results: releaseDates(releases, ratings) },
+        external_ids: { imdb_id: link("imdb") },
+      };
+      return movie;
+    }
+    const episodeAt = (id: string | null) => (id ? (airing.get(id) ?? null) : null);
+    const show: TmdbShow & Partial<ListItem> & { number_of_episodes?: number } = {
+      ...common,
+      media_type: "tv",
+      name: tr?.title || t.title,
+      original_name: t.originalTitle,
+      first_air_date: t.releaseDate ?? undefined,
+      last_air_date: t.lastAirDate ?? undefined,
+      status: t.status ?? undefined,
+      episode_run_time: t.runtimeMin ? [t.runtimeMin] : [],
+      number_of_seasons: seasonRows.filter((s) => s.seasonNumber > 0).length,
+      seasons: seasonRows.map((s) => ({
+        season_number: s.seasonNumber,
+        name: seasonNames.get(s.id)?.name || s.name || seasonName(s.seasonNumber),
+        episode_count: s.episodeCount ?? 0,
+        air_date: s.airDate,
+        poster_path: s.posterPath,
+        overview: seasonNames.get(s.id)?.overview || s.overview || undefined,
+      })),
+      last_episode_to_air: episodeAt(t.lastEpisodeId),
+      next_episode_to_air: episodeAt(t.nextEpisodeId),
+      content_ratings: { results: ratings.map((r) => ({ iso_3166_1: r.country, rating: r.rating })) },
+      external_ids: { imdb_id: link("imdb"), tvdb_id: link("tvdb") ? Number(link("tvdb")) : null },
+    };
+    return show;
+}
+
 /** A page's titles, people left out; one TMDB doesn't say the kind of is `kind`. */
 function entriesOf(page: TmdbPage, kind: TitleKind): { kind: TitleKind; item: TmdbListItem }[] {
   return page.results
@@ -813,7 +923,7 @@ function releaseDates(rows: (typeof titleReleases.$inferSelect)[], ratings: { co
  */
 export class CatalogueTmdb extends Tmdb {
   constructor(
-    private readonly reader: CatalogueReader,
+    protected readonly reader: CatalogueReader,
     cache: ApiCache,
     getKey: () => string | undefined,
     getLanguage: () => string,
@@ -857,6 +967,11 @@ export class CatalogueTmdb extends Tmdb {
     return this.localGenres(title.media_type === "movie" ? "movie" : "tv", title);
   }
 
+  /** Logos, backdrops and last episodes of many titles at once, by catalogue id (see `CatalogueReader.glimpses`). */
+  glimpses(ids: string[]) {
+    return this.reader.glimpses(this, ids, this.language);
+  }
+
   /** A season of a title, by the title's catalogue id. */
   seasonOf(id: string, season: number): Promise<TmdbSeason> {
     return this.reader.seasonById(this, id, season, this.language);
@@ -872,12 +987,9 @@ export class CatalogueTmdb extends Tmdb {
     return this.reader.items(ids, this.language);
   }
 
-  override async genres(type: "movie" | "tv") {
-    try {
-      return await this.reader.genres(this, type, this.language);
-    } catch (err) {
-      return this.instead(err, `${type} genres`, () => super.genres(type));
-    }
+  /** The genres as the catalogue has them (the `syncGenres` job keeps TMDB's lists): nothing fetched for a request. */
+  override genres(type: "movie" | "tv") {
+    return this.reader.genres(type, this.language);
   }
 
   override async person(id: number): Promise<TmdbPerson> {
@@ -925,14 +1037,14 @@ export class CatalogueTmdb extends Tmdb {
   }
 
   /** Genre names in the household's language (the catalogue's genre lists); a title's own are English. */
-  private async localGenres<T extends { genres: { id: number; name: string }[] }>(type: "movie" | "tv", title: T): Promise<T> {
+  protected async localGenres<T extends { genres: { id: number; name: string }[] }>(type: "movie" | "tv", title: T): Promise<T> {
     if (this.language === "en-US" || !title.genres.length) return title;
     const names = new Map((await this.genres(type).catch(() => ({ genres: [] }))).genres.map((g) => [g.id, g.name]));
     return { ...title, genres: title.genres.map((g) => ({ ...g, name: names.get(g.id) ?? g.name })) };
   }
 
   /** What to send when the catalogue can't answer: TMDB's cached answer (which remembers what TMDB hasn't got). */
-  private instead<T>(err: unknown, what: string, fallback: () => Promise<T>): Promise<T> {
+  protected instead<T>(err: unknown, what: string, fallback: () => Promise<T>): Promise<T> {
     if (!(err instanceof TmdbError)) log.warn(`The catalogue couldn't give the ${what}: asking TMDB`, err);
     else if (err.status !== 404 && err.status !== 503) log.debug(`The catalogue couldn't fetch the ${what}: ${err.message}`);
     return fallback();

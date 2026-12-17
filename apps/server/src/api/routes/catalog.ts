@@ -16,7 +16,7 @@ import { collapseDuplicates, withFilters } from "../../sources/sourceFilters";
 import { PAGE_IDS, type PageId } from "../../catalog/pageLayouts";
 
 /** "fr" → "French", in the household's language. */
-function languageNamer(language: string): (code: string) => string {
+export function languageNamer(language: string): (code: string) => string {
   let names: Intl.DisplayNames | null = null;
   try {
     names = new Intl.DisplayNames([language, "en"], { type: "language" });
@@ -94,7 +94,7 @@ function seeAllOf(page: PageId, shelf: Shelf): { seeAll?: string } {
 }
 
 /** What play and download both take, besides the title. */
-const prepareFields = {
+export const prepareFields = {
   candidateId: z.string().optional(),
   audioStreamIndex: z.number().int().optional(),
   preferMaxHeight: z.number().int().min(240).optional(),
@@ -102,9 +102,9 @@ const prepareFields = {
 };
 
 /** A file the server can't read yet: the app reads its details itself, sends them, and asks again. */
-async function needsProbe(c: Context<Env>, prepare: () => Promise<object>) {
+export async function needsProbe(c: Context<Env>, prepare: () => Promise<object>, status: 200 | 201 = 200) {
   try {
-    return c.json(await prepare());
+    return c.json(await prepare(), status);
   } catch (err) {
     if (err instanceof NeedsProbeError) return c.json({ needsProbe: { fileId: err.fileId, url: err.url } }, 428);
     throw err;
@@ -112,7 +112,7 @@ async function needsProbe(c: Context<Env>, prepare: () => Promise<object>) {
 }
 
 /** The signed-in person's view of the household's catalog, with their content limit applied. */
-const viewer = (c: Context<Env>) => c.var.household.viewer(userOf(c));
+const viewer = (c: Context<Env>) => c.var.household.viewer(userOf(c), false, c.var.session.contentLimit);
 
 // How long the apps keep each answer (see cacheFor). Catalog lists and title pages barely
 // change; the calendar follows the person's list, which the apps drop themselves when they

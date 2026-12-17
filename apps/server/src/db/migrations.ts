@@ -1026,4 +1026,27 @@ export const migrations: string[] = [
   );
   CREATE INDEX catalogue_similar_queue_next ON catalogue_similar_queue(next_try_at, level, queued_at);
   `,
+  // 23: rails the buildRails job puts together (rails.ts): everyone's by type ("movie:trending",
+  // per region where it differs), and each person's recommendations ("user:<id>:forYou").
+  // sync_state goes: the syncGenres job keeps the genre lists, and requests don't ask.
+  `
+  DROP TABLE IF EXISTS sync_state;
+  CREATE TABLE rails (
+    key TEXT PRIMARY KEY,
+    owner TEXT REFERENCES "user"(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    more TEXT,
+    seed_id UUID REFERENCES titles(id) ON DELETE CASCADE,
+    built_at BIGINT NOT NULL
+  );
+  CREATE INDEX rails_owner ON rails(owner);
+  CREATE TABLE rail_items (
+    rail_key TEXT NOT NULL REFERENCES rails(key) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    badge TEXT,
+    PRIMARY KEY (rail_key, position)
+  );
+  CREATE INDEX rail_items_title ON rail_items(title_id);
+  `,
 ];

@@ -94,6 +94,33 @@ export class SimilarTitles {
     return queued;
   }
 
+  /**
+   * Titles on the rails (the buildRails job's): the crawl starts from them as from a title
+   * someone opened. One not filled yet is queued itself (level 0: filled first, then its
+   * similar titles and theirs); one filled already has its similar titles queued, two steps
+   * out, as `queueFrom`. How many were queued (or moved nearer).
+   */
+  async queueFromRails(titleIds: string[]): Promise<number> {
+    const ids = [...new Set(titleIds)];
+    if (!ids.length) return 0;
+    const [held] = await this.db.select({ n: count() }).from(queue);
+    if ((held?.n ?? 0) >= QUEUE_MAX) return 0;
+    const list = sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `);
+    let queued = await this.queue(sql`
+      SELECT t.id, 0::smallint FROM titles t WHERE t.id IN (${list}) AND t.details_at IS NULL AND NOT t.adult`);
+    queued += await this.queue(sql`
+      SELECT r.recommended_id, 1::smallint FROM recommendations r
+      JOIN titles t ON t.id = r.recommended_id AND t.details_at IS NULL AND NOT t.adult
+      WHERE r.title_id IN (${list})`);
+    queued += await this.queue(sql`
+      SELECT r2.recommended_id, 2::smallint FROM recommendations r1
+      JOIN titles t1 ON t1.id = r1.recommended_id AND t1.details_at IS NOT NULL
+      JOIN recommendations r2 ON r2.title_id = r1.recommended_id
+      JOIN titles t2 ON t2.id = r2.recommended_id AND t2.details_at IS NULL AND NOT t2.adult
+      WHERE r1.title_id IN (${list})`);
+    return queued;
+  }
+
   /** Queues `found` (title, level) rows; one already queued keeps the nearer level. */
   private async queue(found: SQL): Promise<number> {
     const done = await this.db.execute(sql`

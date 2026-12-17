@@ -1190,6 +1190,42 @@ export const listItems = pgTable(
   (t) => [primaryKey({ columns: [t.listKey, t.position] }), index("list_items_title").on(t.titleId)],
 );
 
+/**
+ * A rail the buildRails job put together (see src/catalog/rails.ts): everyone's, by type
+ * ("movie:trending", "movie:latest:US"), or one person's ("user:<id>:forYou", "user:<id>:because:<…>").
+ */
+export const rails = pgTable(
+  "rails",
+  {
+    key: text("key").primaryKey(),
+    /** Whose it is; null: everyone's. */
+    owner: text("owner").references(() => user.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    /** The full list behind it ("See all"), where it has one of its own. */
+    more: text("more"),
+    /** "Because you watched …": the title it follows (named in the reader's language). */
+    seedId: uuid("seed_id").references(() => titles.id, { onDelete: "cascade" }),
+    builtAt: ms("built_at").notNull(),
+  },
+  (t) => [index("rails_owner").on(t.owner)],
+);
+
+export const railItems = pgTable(
+  "rail_items",
+  {
+    railKey: text("rail_key")
+      .notNull()
+      .references(() => rails.key, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    /** What the card says on it: the episode that aired ("S2 · E5"), "New season". */
+    badge: text("badge"),
+  },
+  (t) => [primaryKey({ columns: [t.railKey, t.position] }), index("rail_items_title").on(t.titleId)],
+);
+
 /** Searches asked of TMDB, the query trimmed, spaces single, lower case. */
 export const searches = pgTable(
   "searches",
@@ -1228,13 +1264,6 @@ export const fetchLeases = pgTable("fetch_leases", {
   key: text("key").primaryKey(),
   holder: text("holder").notNull(),
   until: at("until").notNull(),
-});
-
-/** How far the catalogue has caught up with TMDB's changes ("changes:movie"…). */
-export const syncState = pgTable("sync_state", {
-  name: text("name").primaryKey(),
-  coveredUntil: ms("covered_until"),
-  lastRun: ms("last_run"),
 });
 
 // MARK: - Tracking

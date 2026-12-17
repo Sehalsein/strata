@@ -21,6 +21,12 @@ export const CONTENT_LIMITS = ["none", "teen", "kids", "little"] as const;
 export type ContentLimit = (typeof CONTENT_LIMITS)[number];
 const MAX_AGE: Record<ContentLimit, number | null> = { none: null, teen: 14, kids: 10, little: 7 };
 
+/** A content limit's max age, or null for none. A value we don't know (shouldn't happen: writes are validated) means the strictest. */
+export function maxAgeOf(limit: string | null | undefined): number | null {
+  const l = limit ?? "none";
+  return l in MAX_AGE ? MAX_AGE[l as ContentLimit] : MAX_AGE.little;
+}
+
 /** Genres that make an unrated title safe enough to show under a limit. */
 const FAMILY_GENRES = new Set([10751, 10762, 16]); // Family, Kids (TV), Animation
 const HORROR = 27;
@@ -116,9 +122,7 @@ export class ContentFilter {
       .select({ limit: member.contentLimit })
       .from(member)
       .where(and(eq(member.userId, userId), eq(member.organizationId, this.organizationId)));
-    const limit = row?.limit ?? "none";
-    // A value we don't know (shouldn't happen: writes are validated) means the strictest limit.
-    return limit in MAX_AGE ? MAX_AGE[limit as ContentLimit] : MAX_AGE.little;
+    return maxAgeOf(row?.limit);
   }
 
   async allowed(userId: string, ref: TitleRef): Promise<boolean> {

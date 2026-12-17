@@ -17,6 +17,7 @@ import { adminRoutes, serverAdminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { avatarRoutes } from "./routes/avatars";
 import { catalogRoutes } from "./routes/catalog";
+import { v2Routes } from "./routes/v2";
 import { catalogueRoutes, imageRoutes, MAX_UPLOAD_BYTES } from "./routes/catalogue";
 import { streamRoutes } from "./routes/stream";
 import { systemRoutes } from "./routes/system";
@@ -74,6 +75,8 @@ export function createApp(services: Services) {
   app.route("/api/admin", systemRoutes);
   app.route("/api/admin", serverAdminRoutes);
   app.route("/api/admin", adminRoutes);
+  // v2: the same routes and answers, read in a statement or two each (catalog/serviceV2.ts).
+  app.route("/api/v2", v2Routes);
   app.route("/api", catalogRoutes);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

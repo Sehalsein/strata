@@ -21,7 +21,6 @@ import {
   seasons,
   seasonSources,
   seasonTranslations,
-  syncState,
   titleGenres,
   titleLinks,
   titleReleases,
@@ -1068,11 +1067,6 @@ export class CatalogueImporter {
       const byTmdb = await this.genresFor(tx, english.genres, type === "movie" ? "movie" : "show", { listed: true });
       const names = (local?.genres ?? []).flatMap((g) => (byTmdb.has(g.id) && g.name ? [{ genreId: byTmdb.get(g.id)!, language, name: g.name }] : []));
       if (names.length) await tx.insert(genreTranslations).values(uniqueBy(names, (n) => n.genreId)).onConflictDoUpdate({ target: [genreTranslations.genreId, genreTranslations.language], set: { name: sql`excluded.name` } });
-      const now = Date.now();
-      await tx
-        .insert(syncState)
-        .values({ name: genreListName(type, language), lastRun: now })
-        .onConflictDoUpdate({ target: syncState.name, set: { lastRun: now } });
     });
   }
 
@@ -1796,7 +1790,6 @@ const TMDB_GENRES: Record<number, string> = {
 };
 
 /** Where the catalogue notes when it last fetched TMDB's genre list for films or shows in a language. */
-export const genreListName = (type: "movie" | "tv", language: string) => `genres:${type}:${language}`;
 
 /** "Action & Adventure" → "action-adventure". */
 export const slugOf = (name: string) =>

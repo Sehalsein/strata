@@ -40,9 +40,9 @@ const COMPLETE_REMAINING_MS = 180_000;
 const CREDITS_MIN_DURATION_MS = 20 * 60_000;
 
 /** Worth resuming once a minute in, or 5% in for short titles (never under 5s). */
-const RESUME_MIN_MS = 60_000;
-const RESUME_MIN_RATIO = 0.05;
-const RESUME_FLOOR_MS = 5_000;
+export const RESUME_MIN_MS = 60_000;
+export const RESUME_MIN_RATIO = 0.05;
+export const RESUME_FLOOR_MS = 5_000;
 
 export function isComplete(positionMs: number, durationMs: number): boolean {
   if (durationMs <= 0) return false;

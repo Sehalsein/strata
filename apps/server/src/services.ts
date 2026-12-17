@@ -12,6 +12,11 @@ import { Throttle } from "./throttle";
 import { announceSetupCode } from "./setupCode";
 import { defaultProfile, type DeploymentProfile } from "./profile";
 import { Jobs } from "./jobs";
+import { builtAt, dropRegions, keepRails, keepUserRails, RAIL_EVERY_MS } from "./catalog/rails";
+import { CatalogServiceV2 } from "./catalog/serviceV2";
+import type { Library } from "./library";
+import { CatalogueTmdbV2 } from "./catalog/store/catalogueTmdbV2";
+import { FastReader } from "./catalog/store/fastReader";
 import { logger, setLogDir } from "./log";
 import { SessionManager } from "./playback/sessions";
 import { detectFfmpeg, type FfmpegInfo } from "./platform/ffmpeg";
@@ -46,6 +51,8 @@ import { TheIntroDb } from "./playback/skipSources/theIntroDb";
 import { TrackingAdoption, type AdoptionLeft, type AdoptionRun } from "./adoptTracking";
 
 const log = logger("server");
+/** People whose recommendation rails the buildRails job puts together in one run (it runs every 15 minutes). */
+const USER_RAILS_PER_RUN = 25;
 const MINUTE = 60_000;
 
 export interface Services {
@@ -199,6 +206,91 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   register("pruneCatalogCache", async () => ({ removed: await cache.prune(), ...(await catalogue.reader.prune()) }));
   // Copies of the pictures titles show, and of any asked for before there was a copy.
   register("copyImages", () => imageCopies.copyWaiting());
+  // TMDB's lists of film and show genres, in each language a household uses, with that
+  // household's key: what genre pages offer and how genres are named. Requests only read them.
+  register("syncGenres", async () => {
+    const byLanguage = new Map<string, Household>();
+    for (const h of await Promise.all((await householdIds()).map((id) => households.get(id)))) {
+      const language = h.settings().language;
+      if (h.tmdb.configured && !byLanguage.has(language)) byLanguage.set(language, h);
+    }
+    if (!byLanguage.size) return { waiting: "No household has a TMDB key" };
+    const failed: string[] = [];
+    for (const [language, h] of byLanguage)
+      for (const type of ["movie", "tv"] as const)
+        await catalogue.reader.importer.genresIn(h.tmdb, type, language).catch((err) => {
+          log.warn(`Genres (${type}, ${language}) failed`, err instanceof Error ? err.message : err);
+          failed.push(`${type}:${language}`);
+        });
+    if (failed.length === byLanguage.size * 2) throw new Error("TMDB's genre lists couldn't be had");
+    return { languages: [...byLanguage.keys()], ...(failed.length ? { failed } : {}) };
+  });
+  // Table statistics for the bundled database's planner (see JOB_SCHEDULE).
+  register("analyzeDatabase", async () => {
+    const started = Date.now();
+    await db.execute(sql`ANALYZE`);
+    return { ms: Date.now() - started };
+  });
+  // Rails, put together ahead of time and kept (rails.ts), for v2's pages to read as they
+  // are: everyone's every 6 hours for each region a household is in, and each person's
+  // recommendations every 6 hours, or within a run of their watching, listing or rating
+  // something. TMDB is asked with the households' keys in turn, a call each.
+  let keyTurn = 0;
+  register("buildRails", async () => {
+    const all = await Promise.all((await householdIds()).map((id) => households.get(id)));
+    const keyed = all.filter((h) => h.tmdb.configured);
+    if (!keyed.length) return { waiting: "No household has a TMDB key" };
+    const nextKey = () => keyed[keyTurn++ % keyed.length]!.settingsStore.getSecret("tmdbApiKey");
+    const noLibrary = { availability: async () => new Map() } as unknown as Library;
+    // A service of the job's own: no household's layout, add-ons or library, in a region.
+    const serviceIn = (region: string) => {
+      const settings = { ...keyed[0]!.settings(), region, pageLayouts: {} };
+      const tmdb = new CatalogueTmdbV2(catalogue.reader, new FastReader(db), "", cache, nextKey, () => "en-US", fetchImpl);
+      return new CatalogServiceV2(tmdb, catalogue.ids, noLibrary, progress, () => settings, anime, keyed[0]!.omdb, []);
+    };
+    const now = Date.now();
+    const stale = (at: number | undefined) => at === undefined || now - at >= RAIL_EVERY_MS;
+
+    const regions = [...new Set(all.map((h) => h.settings().region))];
+    await dropRegions(db, regions);
+    const general: Record<string, unknown> = {};
+    for (const region of regions) {
+      const keys = CatalogServiceV2.generalRailKeys(region);
+      const at = await builtAt(db, keys);
+      const want = new Set(keys.filter((k) => stale(at.get(k))));
+      if (!want.size) continue;
+      const built = await serviceIn(region).buildGeneralRails((k) => want.has(k));
+      general[region] = await keepRails(db, built);
+      // The catalogue grows from the rails too: their titles start the similar-titles crawl (two steps out).
+      const queued = await similar.queueFromRails(built.flatMap((r) => (r.items ?? []).map((c) => c.ref))).catch((err) => (log.warn("Couldn't queue the rails' similar titles", err), 0));
+      general[`${region}:similarQueued`] = queued;
+    }
+
+    // People: those who've watched, listed or rated anything; each built again once 6 hours
+    // old, or once they've done something since. A few a run, longest waiting first.
+    const people = await db.execute(sql`
+      SELECT a.user_id, a.last_at, r.built_at FROM (
+        SELECT user_id, max(at) AS last_at FROM (
+          SELECT user_id, max(updated_at) AS at FROM watch_progress GROUP BY user_id
+          UNION ALL SELECT user_id, max(added_at) FROM watchlist_titles GROUP BY user_id
+          UNION ALL SELECT user_id, max(rated_at) FROM title_ratings GROUP BY user_id
+        ) x GROUP BY user_id
+      ) a
+      JOIN "user" u ON u.id = a.user_id
+      LEFT JOIN rails r ON r.key = 'user:' || a.user_id || ':forYou'
+      WHERE r.built_at IS NULL OR r.built_at < ${now - RAIL_EVERY_MS} OR a.last_at > r.built_at
+      ORDER BY r.built_at NULLS FIRST LIMIT ${USER_RAILS_PER_RUN}`);
+    const builder = serviceIn(regions[0] ?? "US");
+    const personal: Record<string, unknown> = {};
+    for (const row of rowsOf<{ user_id: string }>(people)) {
+      try {
+        personal[row.user_id] = await keepUserRails(db, row.user_id, await builder.buildUserRails(row.user_id));
+      } catch (err) {
+        log.warn(`Couldn't build ${row.user_id}'s rails`, err);
+      }
+    }
+    return { general, people: Object.keys(personal).length };
+  });
   // Similar titles queued as titles are opened (two steps out), a batch a run, with the first household's TMDB key.
   register("catalogueSimilar", async (progress) => {
     for (const id of await householdIds()) {

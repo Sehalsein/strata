@@ -146,7 +146,7 @@ the data unless it is deleted explicitly. Media folders can be network shares.
   tmdb_collection links, see `store/links.ts`), translations, genres, `certifications`,
   `title_releases` (a film's releases by country and type), `people`, `credits`, `videos`,
   `recommendations`, `lists`/`list_items` (rails), `searches`/`search_results`,
-  `sync_state`. Ids are UUID v7 made by the app (`db/uuid7.ts`).
+  `rails`/`rail_items`. Ids are UUID v7 made by the app (`db/uuid7.ts`).
   - `title_sources`, `season_sources`, `episode_sources`: what each site says about a
     title, season or episode (`tmdb`, `anilist`, `kitsu`), plus `manual` for what someone
     set in the backoffice. `titles`, `seasons` and `episodes` hold the merge of these
@@ -185,14 +185,28 @@ household's own key. A household's `Tmdb` is a `CatalogueTmdb`
   before (6 h to a day). Their titles are the catalogue's: stubs, with the list's few
   fields, until someone opens one. A list in another language keeps its names as the
   stubs' translations. `pruneCatalogCache` drops lists and searches two weeks unused.
+- **Rails**: the lists the v2 API's pages are made of, kept in `rails` and `rail_items`
+  (catalogue titles in order, each with its badge). Everyone's are keyed by type
+  (`movie:popular`, `show:trending`, `anime:season`; regional ones end in the region,
+  `movie:new:US`). A person's recommendations ("Top picks for you", "Because you
+  watched…") are keyed `user:<id>:…` and owned by them. The `buildRails` job
+  (`src/catalog/rails.ts`, every 15 minutes) rebuilds everyone's every 6 hours per region
+  and a person's when they're 6 hours old or they've watched, listed or rated since,
+  asking TMDB with the households' keys in turn. A rail whose source failed keeps what it
+  had. Each build queues its titles for the two-level crawl (`similar.queueFromRails`), so
+  the catalogue keeps growing. A page reads its rails in one statement with each title's
+  card, logo and backdrop: nothing is fetched, ranked or looked up for a request, and a rail
+  not built yet isn't shown. Continue Watching, Up Next and My List aren't kept: they're
+  read as they are, a statement each.
 - **What's read** is the catalogue's own: backoffice edits, the picture picked (or the
   best fit) for each place, translations in the household's language. Episode names and
   genre names in languages other than English still come from TMDB's cached answers.
 - **Many at once**: `FetchOnce` makes one fetch of a title, season, list or search however
   many ask at the same moment, across every server sharing the database.
 - **When it can't answer** (TMDB hasn't got the title, or an import failed), the cached
-  TMDB answer is tried instead (`api_cache`). People, genres and look-ups by other sites'
-  ids are still TMDB's, cached.
+  TMDB answer is tried instead (`api_cache`). Look-ups by other sites' ids are still
+  TMDB's, cached. Genre lists are the `syncGenres` job's (TMDB's film and show lists, in
+  each household's language, daily): requests only read the `genres` table.
 
 ### Catalogue sources
 
@@ -500,6 +514,35 @@ GET  /api/stats                        time, films and episodes, by month, top s
                                        server admin: logs, folder browser, update
 ```
 
+The v2 API (`src/api/routes/v2.ts`, under `/api/v2`) is the same catalog after REST:
+resources named by nouns, the method says what's done, and everything by catalogue id:
+titles, episodes, people (a credit's `id`), genres and collections. No other site's id is
+taken or sent as one; the catalogue's links are used only to fetch from those sites. Each
+read is one statement of joins over the catalogue (a title page, a person, a genre's rails,
+the calendar), two for stats. Reads answer the resource and lists `{ items, next? }`; a write that
+makes something answers 201, one that sets or takes away 204. `{itemId}` is what's
+watched: a film's title id or an episode's id. v1 (above) stays as it is for the apps
+that use it.
+
+```
+GET  /rails?type=movie|show|anime      a tab's rails; no type: Home's (every type, and yours)
+GET  /rails/{key}                      one rail in full ("See all"): movie:popular, me:watchlist,
+                                       me:continueWatching, me:upNext, me:forYou, me:because:{titleId}
+GET  /genres?type=movie|show|anime     GET /genres/{id}?type=   a genre's rails: Popular, Top Rated,
+                                       New, from the catalogue's titles (anime: genres anime have)
+GET  /titles/{id}  /titles/{id}/seasons/{n}  /titles/{id}/sources?episode=&discover=&refresh=
+GET  /people/{id}  /search?q=  /calendar
+GET  /me/watchlist  /me/history?before=&limit=  /me/stats
+PUT|DELETE /me/watchlist/{titleId}  /me/ratings/{titleId} {rating}  /me/reminders/{titleId}
+PUT  /me/progress/{itemId} {positionMs, durationMs, sessionId?}
+PUT|DELETE /me/watched/{itemId}  /me/picks/{itemId} {candidateId}
+DELETE /me/continue-watching/{titleId}
+POST /playback-sessions {itemId, …}    POST /playback-sessions/{id}/links  DELETE /playback-sessions/{id}
+POST /playback-reports  POST /downloads {itemId, …}
+GET  /files/{id}/content  POST /files/{id}/links  PUT /files/{id}/media-info
+GET  /subtitles/{token}.vtt
+```
+
 There is no generated spec. The contract with the Apple apps is checked by
 `test/contract.test.ts`: every field in StrataKit's JSON fixtures must still be in the live
 response.
@@ -553,7 +596,7 @@ the database, since any instance may run it.
 | `syncTorbox` | every 15 min (each household at most every `torboxSyncMinutes`) |
 | `checkUpdates` | self-updating servers, every 6 h |
 | `backupDatabase` | home, daily |
-| `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds` | daily |
+| `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds`, `syncGenres` | daily |
 | `copyImages` | every 15 min: retries copies that failed (nothing to do where no pictures are kept) |
 | `catalogueSimilar` | every 15 min: fills 15 queued similar titles (see below) |
 

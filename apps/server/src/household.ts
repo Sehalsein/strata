@@ -1,4 +1,8 @@
+import { CalendarServiceV2 } from "./catalog/calendarV2";
 import { CatalogService } from "./catalog/service";
+import { CatalogServiceV2 } from "./catalog/serviceV2";
+import { CatalogueTmdbV2 } from "./catalog/store/catalogueTmdbV2";
+import { FastReader } from "./catalog/store/fastReader";
 import { SourcePicks, type RememberedPick } from "./sourcePicks";
 import type { Candidate } from "./sources/resolver";
 import { CalendarService } from "./catalog/calendar";
@@ -91,7 +95,11 @@ export class Household {
   readonly settingsStore: HouseholdSettingsStore;
   readonly library: Library;
   readonly catalog: CatalogService;
+  /** The v2 API's catalog: v1's answers, on one-statement reads (serviceV2.ts). */
+  readonly catalogV2: CatalogServiceV2;
   readonly calendar: CalendarService;
+  /** The v2 API's calendar: v1's, on the v2 catalogue client. */
+  readonly calendarV2: CalendarService;
   readonly content: ContentFilter;
   readonly discovery: Discovery;
   readonly housekeeping: TorboxHousekeeping;
@@ -130,11 +138,13 @@ export class Household {
     this.library = new Library(db, organizationId, tmdb, new Matcher(tmdb, ids, new AnimeMatcher(anime.anilist, anime.ids, tmdb, ids, anime.kitsu)));
     const addonRows = (this.addonRows = new AddonRows(() => this.addons(), (id, type) => ids.external(tmdb, id, type), (titleIds) => this.catalog.titleCards(titleIds), shared.fetch, this.addonHealth));
     this.catalog = new CatalogService(tmdb, ids, this.library, shared.progress, settings, anime, this.omdb, [addonRows]);
+    const tmdbV2 = new CatalogueTmdbV2(shared.catalogue, new FastReader(db), organizationId, shared.cache, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch);
+    this.catalogV2 = new CatalogServiceV2(tmdbV2, ids, this.library, shared.progress, settings, anime, this.omdb, [addonRows]);
     this.content = new ContentFilter(db, organizationId, tmdb, ids, settings, anime.kitsu);
-    this.calendar = new CalendarService(tmdb, ids, this.library, shared.progress, anime.anilist, (userId, show) => this.content.allowed(userId, show), () => this.settings().region,
-      // Out, not in the library, but ready on TorBox (or an add-on's ready link): it plays now too.
-      // Each check is a release search, so it spends the household's search allowance like
-      // the Sources screen does; once that's used up, the calendar just doesn't say.
+    // Out, not in the library, but ready on TorBox (or an add-on's ready link): it plays now too.
+    // Each check is a release search, so it spends the household's search allowance like
+    // the Sources screen does; once that's used up, the calendar just doesn't say.
+    const calendarOn = (client: CatalogueTmdb, Calendar: typeof CalendarService = CalendarService) => new Calendar(client, ids, this.library, shared.progress, anime.anilist, (userId, show) => this.content.allowed(userId, show), () => this.settings().region,
       async (target) => {
         if (!this.discovery.available) return false;
         try {
@@ -144,6 +154,8 @@ export class Household {
         }
         return !!(await this.discovery.bestCached(target));
       });
+    this.calendar = calendarOn(tmdb);
+    this.calendarV2 = calendarOn(tmdbV2, CalendarServiceV2);
     this.housekeeping = new TorboxHousekeeping(db, organizationId, this.library);
     this.plays = new HouseholdPlays(shared.sessions, organizationId, this.library);
     this.playReports = new PlayReports(db, organizationId);
@@ -316,8 +328,10 @@ export class Household {
   }
 
   /** One person's view of the catalog, with their content limit applied (see Viewer). */
-  viewer(userId: string): Viewer {
-    return new Viewer(this, userId);
+  /** One person's view of the catalog; `v2`: through the v2 API's (the same answers, read faster). */
+  /** `contentLimit`: the profile's, when the request already read it (requireHousehold); else read when needed. */
+  viewer(userId: string, v2 = false, contentLimit?: string | null): Viewer {
+    return new Viewer(this, userId, v2, contentLimit);
   }
 
   private lastSyncAt = 0;

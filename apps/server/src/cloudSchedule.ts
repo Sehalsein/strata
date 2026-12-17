@@ -27,11 +27,18 @@ export const JOB_SCHEDULE: Record<string, JobSchedule> = {
   checkUpdates: { needs: "selfUpdate", everyMs: 6 * 60 * MINUTE, firstAfterMs: 60_000 },
   pruneAuth: { everyMs: DAY, firstAfterMs: 5 * MINUTE, cron: "17 4 * * *" },
   backupDatabase: { needs: "localState", everyMs: DAY, firstAfterMs: 20 * MINUTE },
+  // The bundled database has no autovacuum: without fresh statistics its planner guesses
+  // row counts, and the catalogue's reads take the wrong index (Neon analyzes on its own).
+  analyzeDatabase: { needs: "localState", everyMs: 60 * MINUTE, firstAfterMs: 5_000 },
   cleanTorbox: { everyMs: DAY, firstAfterMs: 10 * MINUTE, cron: "17 4 * * *" },
   pruneCatalogCache: { everyMs: DAY, firstAfterMs: 15 * MINUTE, cron: "17 4 * * *" },
   copyImages: { everyMs: 15 * MINUTE, firstAfterMs: 3 * MINUTE, cron: "*/15 * * * *" },
   catalogueSimilar: { everyMs: 15 * MINUTE, firstAfterMs: 4 * MINUTE, cron: "*/15 * * * *" },
+  // Looks every 15 minutes; a region's Home rails are put together again once they're 6 hours old.
+  buildRails: { everyMs: 15 * MINUTE, firstAfterMs: 20_000, cron: "*/15 * * * *" },
   refreshAnimeIds: { everyMs: DAY, firstAfterMs: 30_000, cron: "17 4 * * *" },
+  // TMDB's genre lists (two small calls a language): requests only read what this keeps.
+  syncGenres: { everyMs: DAY, firstAfterMs: 10_000, cron: "17 4 * * *" },
 };
 
 /** Which jobs each Cron Trigger runs (src/worker.ts). */
