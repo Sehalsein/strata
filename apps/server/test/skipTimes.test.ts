@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
 import { episodes, seasons, skipLookups, skipSegments, titles } from "../src/db/schema";
 import { uuidv7 } from "../src/db/uuid7";
@@ -25,7 +25,8 @@ const fakeFetch = (async (input: string | URL | Request) => {
   if (url.hostname === "api.theintrodb.org") {
     expect(url.pathname).toBe("/v4/media");
     expect(url.searchParams.get("details")).toBe("true");
-    expect(Number(url.searchParams.get("duration_ms"))).toBeGreaterThan(0);
+    // Asked for the file's release, or (when the title is filled) for any.
+    if (url.searchParams.has("duration_ms")) expect(Number(url.searchParams.get("duration_ms"))).toBeGreaterThan(0);
     if (introDbDown) return new Response("down", { status: 503 });
     const id = url.searchParams.get("tmdb_id");
     // Breaking Bad S1E1: credits run to the end of the file.
@@ -82,6 +83,8 @@ const TITLES: Record<string, Title> = {
   animeOnly: { type: "show", malEntries: [{ season: 1, offset: 0, id: 16498 }], episodes: ["1:1"] },
   // The same anime as a title with no anime site linked: TheIntroDB alone.
   plain: { type: "show", tmdb: 1429, episodes: ["1:1"] },
+  // Breaking Bad again, with specials, two episodes of its first season and one of its second.
+  long: { type: "show", tmdb: 1396, episodes: ["0:1", "1:1", "1:2", "2:1"] },
   // Frieren's second season, which TMDB keeps in its first from episode 29.
   frieren: { type: "show", tmdb: 209867, onTmdb: { 2: { season: 1, shift: 28 } }, episodes: ["2:3"] },
   unknown: { type: "show", tmdb: 42, episodes: ["1:1"] },
@@ -97,10 +100,12 @@ async function setup(more: SkipSource[] = []) {
     const id = uuidv7();
     ids[key] = id;
     await db.insert(titles).values({ id, kind: t.type, dataSource: "manual", title: key, originalTitle: key });
+    const seasonIds = new Map<number, string>();
     for (const at of t.episodes ?? []) {
       const [season, episode] = at.split(":").map(Number) as [number, number];
-      const seasonId = uuidv7();
-      await db.insert(seasons).values({ id: seasonId, titleId: id, seasonNumber: season });
+      const seasonId = seasonIds.get(season) ?? uuidv7();
+      if (!seasonIds.has(season)) await db.insert(seasons).values({ id: seasonId, titleId: id, seasonNumber: season });
+      seasonIds.set(season, seasonId);
       const episodeId = uuidv7();
       await db.insert(episodes).values({ id: episodeId, titleId: id, seasonId, episodeNumber: episode });
       episodeIds.set(`${id}:${season}:${episode}`, episodeId);
@@ -307,6 +312,86 @@ test("Another source is one more SkipSource: asked, kept and merged after the on
   // An episode it has no way to name: nothing kept for it.
   await skip.find({ mediaType: "episode", titleId: ids.bb!, season: 1, episode: 1 }, 3_480_000);
   expect(await db.select().from(skipLookups).where(eq(skipLookups.source, "chapters"))).toHaveLength(1);
+});
+
+test("Fetched as the title is filled: a play of a file that release fits reads them from the database", async () => {
+  const { db, ids, skip } = await setup();
+  calls = [];
+  // Iron Man: TheIntroDB, asked with no file length; nobody else has a way to name it.
+  await skip.warm(ids.im!);
+  expect(introDbCalls()).toHaveLength(1);
+  expect(introDbCalls()[0]).not.toContain("duration_ms");
+  expect(await db.select({ source: skipLookups.source, lengthMin: skipLookups.lengthMin }).from(skipLookups)).toEqual([{ source: "introdb", lengthMin: 0 }]);
+  expect(await skip.find({ mediaType: "movie", titleId: ids.im! }, 7_563_000)).toEqual([
+    { kind: "credits", startMs: 7039000, endMs: 7512000 },
+    { kind: "credits", startMs: 7546000, endMs: 7561000 },
+  ]);
+  expect(introDbCalls()).toHaveLength(1);
+  // Not asked again while what's kept is fresh.
+  await skip.warm(ids.im!);
+  expect(introDbCalls()).toHaveLength(1);
+
+  // Breaking Bad: TheIntroDB says which release its times are for. A file of it plays from the database…
+  calls = [];
+  await skip.warm(ids.bb!);
+  expect(await skip.find({ mediaType: "episode", titleId: ids.bb!, season: 1, episode: 1 }, 3_480_000)).toEqual([
+    { kind: "intro", startMs: 228665, endMs: 246498 },
+    { kind: "credits", startMs: 3432884, endMs: 3480000 },
+  ]);
+  expect(introDbCalls()).toHaveLength(1);
+  // …a file of another (an extended cut) asks for its own.
+  await skip.find({ mediaType: "episode", titleId: ids.bb!, season: 1, episode: 1 }, 3_900_000);
+  expect(introDbCalls()).toHaveLength(2);
+  expect(introDbCalls()[1]).toContain("duration_ms=3900000");
+});
+
+test("Fetched as the title is filled: AniSkip's times, each for the release it was timed on", async () => {
+  const { ids, skip } = await setup();
+  calls = [];
+  await skip.warm(ids.anime!);
+  expect(aniSkipCalls()).toEqual(["api.aniskip.com/v2/skip-times/16498/1?types[]=op&types[]=ed&types[]=recap&episodeLength=0"]);
+  calls = [];
+  const episode = { mediaType: "episode" as const, titleId: ids.anime!, season: 1, episode: 1 };
+  expect(await skip.find(episode, 1_447_000)).toEqual([
+    { kind: "intro", startMs: 47365, endMs: 137365 },
+    { kind: "credits", startMs: 1342795, endMs: 1430616 },
+    { kind: "preview", startMs: 1432000, endMs: 1447000 },
+  ]);
+  expect(calls).toEqual([]);
+  // The longer release: AniSkip's recap is the one timed on it.
+  expect((await skip.find(episode, 1_540_000)).find((s) => s.kind === "recap")).toEqual({ kind: "recap", startMs: 200000, endMs: 290000 });
+  expect(aniSkipCalls()).toEqual([]);
+  // A release nobody timed for AniSkip: asked for its length.
+  await skip.find(episode, 1_300_000);
+  expect(aniSkipCalls()).toEqual(["api.aniskip.com/v2/skip-times/16498/1?types[]=op&types[]=ed&types[]=recap&episodeLength=1300"]);
+});
+
+test("Fetched as a show is filled: its aired episodes, not specials, each source until it fails", async () => {
+  const { db, ids, skip } = await setup();
+  const [second] = await db.select({ id: seasons.id }).from(seasons).where(and(eq(seasons.titleId, ids.long!), eq(seasons.seasonNumber, 2)));
+  // Its second season airs next year.
+  await db.update(seasons).set({ airDate: `${new Date().getFullYear() + 1}-01-01` }).where(eq(seasons.id, second!.id));
+  calls = [];
+  await skip.warm(ids.long!);
+  expect(introDbCalls().map((c) => new URL(`https://${c}`).searchParams.get("episode"))).toEqual(["1", "2"]);
+  const kept = await db.select({ episodeId: skipLookups.episodeId }).from(skipLookups).where(eq(skipLookups.titleId, ids.long!));
+  expect(kept).toHaveLength(2);
+  // Once aired, a warm of that season asks for it alone.
+  await db.update(seasons).set({ airDate: "2008-01-20" }).where(eq(seasons.id, second!.id));
+  calls = [];
+  await skip.warm(ids.long!, [second!.id]);
+  expect(introDbCalls()).toHaveLength(1);
+  expect(introDbCalls()[0]).toContain("season=2&episode=1");
+  // Refreshed: all due again, but a source that's down is asked once, then left until the next.
+  await db.update(skipLookups).set({ refreshAfter: 0 });
+  introDbDown = true;
+  try {
+    calls = [];
+    await skip.warm(ids.long!);
+    expect(introDbCalls()).toHaveLength(1);
+  } finally {
+    introDbDown = false;
+  }
 });
 
 test("fitToFile and mergeSources", () => {

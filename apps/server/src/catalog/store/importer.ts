@@ -199,6 +199,12 @@ const KITSU_MAX_EPISODES = 100;
 /** A link whose fetch failed is tried again after this long. */
 const FAILED_RETRY = 60 * 60_000;
 
+/** A title just brought in or refreshed, and the seasons filled with it (none named: the title as a whole). */
+export interface Filled {
+  titleId: string;
+  seasonIds?: string[];
+}
+
 /**
  * Brings titles into the catalogue tables, or refreshes them, from every site they're
  * linked to: TMDB, AniList, Kitsu. Each site's details are kept as its source
@@ -208,6 +214,10 @@ const FAILED_RETRY = 60 * 60_000;
  * place, never deleted and made again, so their ids, and whatever points at them, stay.
  */
 export class CatalogueImporter {
+  private readonly listeners: ((filled: Filled) => void)[] = [];
+  /** Titles being refreshed (how many times over): what's filled along the way is told once, at the end. */
+  private readonly refreshing = new Map<string, number>();
+
   constructor(
     private readonly db: Db,
     private readonly copies: ImageCopies,
@@ -215,11 +225,36 @@ export class CatalogueImporter {
   ) {}
 
   /**
+   * Calls `listener` each time a title is brought in or refreshed, but for a `quiet` import
+   * (the similar-titles job's): its skip times are fetched then, and its similar titles
+   * queued (services.ts). A listener starts its work and returns. Returns what stops it.
+   */
+  whenFilled(listener: (filled: Filled) => void): () => void {
+    this.listeners.push(listener);
+    return () => {
+      const at = this.listeners.indexOf(listener);
+      if (at >= 0) this.listeners.splice(at, 1);
+    };
+  }
+
+  private filled(titleId: string, seasonIds?: string[]) {
+    if (this.refreshing.has(titleId)) return;
+    for (const listener of this.listeners) {
+      try {
+        listener({ titleId, seasonIds });
+      } catch (err) {
+        log.warn("A listener to the catalogue's imports failed", err);
+      }
+    }
+  }
+
+  /**
    * Imports or refreshes a TMDB film or show; the catalogue's id for it. With `seasons:
    * "none"` a show's seasons are listed but their episodes are left to `fromTmdbSeason`
-   * (the apps fill a season when someone opens it); the backoffice brings them all.
+   * (the apps fill a season when someone opens it); the backoffice brings them all. A
+   * `quiet` import isn't told to `whenFilled`'s listeners.
    */
-  async fromTmdb(tmdb: Tmdb, kind: TitleKind, tmdbId: number, opts: { seasons?: "all" | "none" } = {}): Promise<string> {
+  async fromTmdb(tmdb: Tmdb, kind: TitleKind, tmdbId: number, opts: { seasons?: "all" | "none"; quiet?: boolean } = {}): Promise<string> {
     const detail = await tmdb.catalogueTitle<TmdbCatalogueTitle>(kind, tmdbId);
     const all = (opts.seasons ?? "all") === "all";
     // All or nothing: a season missing would look like its episodes had gone.
@@ -228,6 +263,7 @@ export class CatalogueImporter {
     await this.anime?.ids.ready().catch((err) => log.warn("The anime id list isn't available", err));
     const id = await this.retryOnce(() => this.db.transaction((tx) => this.writeTmdb(tx, kind, detail, seasonList, all)));
     await this.copyArtwork(id);
+    if (!opts.quiet) this.filled(id);
     return id;
   }
 
@@ -243,7 +279,7 @@ export class CatalogueImporter {
     const layout = (await storedLayout(this.db, titleId)) ?? tmdbLayout([]);
     const around = layout.around(seasonNumber);
     const fetched = await Promise.all(around.tmdbSeasons.map((n) => tmdb.catalogueSeason<TmdbCatalogueSeason>(showId, n)));
-    return this.db.transaction(async (tx) => {
+    const filled = await this.db.transaction(async (tx) => {
       const ours = sql`SELECT id FROM seasons WHERE title_id = ${titleId} AND season_number IN (${sql.join(around.seasons.map((n) => sql`${n}`), sql`, `)})`;
       // As for a whole show: these seasons' episodes step out of the way, then each goes where TMDB says.
       await tx.execute(sql`UPDATE episodes SET episode_number = -episode_number - 1 WHERE id IN (${tmdbEpisodes(titleId)}) AND season_id IN (${ours})`);
@@ -253,8 +289,10 @@ export class CatalogueImporter {
       for (const seasonId of new Set(written.values())) await consolidate(tx, titleId, { seasonId });
       const seasonId = written.get(seasonNumber) ?? (await tx.select({ id: seasons.id }).from(seasons).where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, seasonNumber))))[0]?.id;
       if (!seasonId) throw new CatalogueError("That season isn't in the catalog.", 404);
-      return seasonId;
+      return { seasonId, seasonIds: [...new Set(written.values())] };
     });
+    this.filled(titleId, filled.seasonIds);
+    return filled.seasonId;
   }
 
   // MARK: - Season grouping
@@ -453,6 +491,25 @@ export class CatalogueImporter {
       .sort((a, b) => SOURCE_ORDER.indexOf(FETCHED_LINKS[a.source]!) - SOURCE_ORDER.indexOf(FETCHED_LINKS[b.source]!));
     const fetched: string[] = [];
     const failed: { link: string; message: string }[] = [];
+    this.refreshing.set(titleId, (this.refreshing.get(titleId) ?? 0) + 1);
+    try {
+      await this.refreshLinks(links, tmdb, opts, fetched, failed);
+    } finally {
+      const left = (this.refreshing.get(titleId) ?? 1) - 1;
+      if (left) this.refreshing.set(titleId, left);
+      else this.refreshing.delete(titleId);
+    }
+    // The title is due when its soonest link is (none fetched: it may have been marked due by hand).
+    if (failed.length || !fetched.length) await this.db.transaction((tx) => consolidate(tx, titleId, { titleOnly: true }));
+    if (fetched.length) {
+      // Its films' and episodes' skip times are due again: asked for now (for any release), and at their next play (for its file).
+      await this.db.update(skipLookups).set({ refreshAfter: 0 }).where(eq(skipLookups.titleId, titleId));
+      this.filled(titleId);
+    }
+    return { fetched, failed };
+  }
+
+  private async refreshLinks(links: (typeof titleLinks.$inferSelect)[], tmdb: Tmdb | undefined, opts: { seasons?: "all" | "none" }, fetched: string[], failed: { link: string; message: string }[]) {
     for (const link of links) {
       const name = `${link.source}:${link.sourceId}`;
       try {
@@ -472,11 +529,6 @@ export class CatalogueImporter {
           .where(and(eq(titleLinks.source, link.source), eq(titleLinks.sourceId, link.sourceId)));
       }
     }
-    // The title is due when its soonest link is (none fetched: it may have been marked due by hand).
-    if (failed.length || !fetched.length) await this.db.transaction((tx) => consolidate(tx, titleId, { titleOnly: true }));
-    // Its films' and episodes' skip times (TheIntroDB) are asked for again at their next play.
-    if (fetched.length) await this.db.update(skipLookups).set({ refreshAfter: 0 }).where(eq(skipLookups.titleId, titleId));
-    return { fetched, failed };
   }
 
   // MARK: - AniList
@@ -494,6 +546,7 @@ export class CatalogueImporter {
     const target = await this.anilistTarget(anilistId, media, tmdb, depth);
     await this.retryOnce(() => this.db.transaction((tx) => this.writeAnilist(tx, anilistId, media, target)));
     await this.copyArtwork(target.titleId);
+    this.filled(target.titleId);
     return target.titleId;
   }
 
@@ -642,6 +695,7 @@ export class CatalogueImporter {
     if (!anime) throw new CatalogueError("Kitsu has no anime with that id.", 404);
     const list = target.seasonId && (anime.episodeCount ?? 0) <= KITSU_MAX_EPISODES ? await kitsu.episodes(kitsuId, KITSU_MAX_EPISODES) : [];
     await this.db.transaction((tx) => this.writeKitsu(tx, anime, list, target));
+    this.filled(target.titleId);
     return target.titleId;
   }
 

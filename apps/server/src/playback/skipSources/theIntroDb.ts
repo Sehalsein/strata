@@ -15,7 +15,8 @@ type MediaAnswer = Partial<Record<SkipKind, RawSegment[]>> & { tvdb_id?: number;
  * TheIntroDB: intro, recap, credits and preview times for films and TV, crowd-sourced.
  * A film is asked about by its TMDB id (else TVDB's, else IMDb's); an episode by its
  * show's TMDB id, numbered as TMDB numbers it (TheIntroDB places TMDB's episodes itself).
- * It picks the release nearest the file's length, and says which (`cutMs`).
+ * It picks the release nearest the file's length, and says which (`cutMs`); asked with no
+ * length, the one it picks (SkipTimes uses those times for files of that length alone).
  */
 export class TheIntroDb implements SkipSource {
   readonly name = "introdb";
@@ -24,7 +25,7 @@ export class TheIntroDb implements SkipSource {
 
   constructor(private readonly fetchImpl: typeof fetch = globalFetch) {}
 
-  async lookup(subject: SkipSubject, durationMs: number): Promise<SourceAnswer | null> {
+  async lookup(subject: SkipSubject, durationMs: number | null): Promise<SourceAnswer | null> {
     const { links } = subject;
     const params = new URLSearchParams();
     if (subject.kind === "movie") {
@@ -39,7 +40,7 @@ export class TheIntroDb implements SkipSource {
       params.set("season", String(at.season));
       params.set("episode", String(at.episode));
     }
-    params.set("duration_ms", String(Math.round(durationMs)));
+    if (durationMs !== null) params.set("duration_ms", String(Math.round(durationMs)));
     params.set("details", "true");
     if (Date.now() < this.pausedUntil) throw new Error("TheIntroDB asked to wait");
     const res = await this.fetchImpl(`${MEDIA}?${params}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { Accept: "application/json" } });

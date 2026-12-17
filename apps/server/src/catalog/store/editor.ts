@@ -391,8 +391,10 @@ export class CatalogueEditor {
       .values({ source: link.source, sourceId: link.sourceId, titleId, seasonId, episodeOffset: link.episodeOffset ?? 0 })
       .onConflictDoNothing()
       .returning({ id: titleLinks.id });
+    // One outside id, one title (the `title_links_source` key): never two titles with the same id from the same site.
     if (!made.length) {
-      const [other] = await tx.select({ name: titles.title }).from(titleLinks).innerJoin(titles, eq(titles.id, titleLinks.titleId)).where(and(eq(titleLinks.source, link.source), eq(titleLinks.sourceId, link.sourceId)));
+      const [other] = await tx.select({ id: titles.id, name: titles.title }).from(titleLinks).innerJoin(titles, eq(titles.id, titleLinks.titleId)).where(and(eq(titleLinks.source, link.source), eq(titleLinks.sourceId, link.sourceId)));
+      if (other?.id === titleId) throw new CatalogueError("The title has that link already.", 409);
       throw new CatalogueError(`That id is already linked to “${other?.name ?? "another title"}”.`, 409);
     }
   }

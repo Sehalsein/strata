@@ -320,8 +320,14 @@ describe("a title from every site it's linked to", () => {
     await db.insert(skipLookups).values({ source: "introdb", titleId: id, episodeId: someEpisode!.id, lengthMin: 24, fetchedAt: 1, refreshAfter: Date.now() + 86_400_000 });
     const calls = tmdbCalls;
     kitsuEpisodes[0]!.synopsis = "Kitsu's newer words.";
+    // Told once, when it's done: not for each site's part of it (AniList's and Kitsu's fill the same title).
+    const told: { titleId: string; skipDue: number[] }[] = [];
+    const stop = importer.whenFilled(({ titleId }) => void db.select({ refreshAfter: skipLookups.refreshAfter }).from(skipLookups).where(eq(skipLookups.titleId, titleId)).then((rows) => told.push({ titleId, skipDue: rows.map((r) => r.refreshAfter) })));
     await importer.refresh(id, tmdb);
-    // Refreshing the title asks for them again at the next play.
+    await Bun.sleep(20);
+    stop();
+    // Refreshing the title asks for them again (from when it's told, and at the next play).
+    expect(told).toEqual([{ titleId: id, skipDue: [0] }]);
     expect((await db.select({ refreshAfter: skipLookups.refreshAfter }).from(skipLookups).where(eq(skipLookups.titleId, id)))).toEqual([{ refreshAfter: 0 }]);
     expect(tmdbCalls).toBeGreaterThan(calls);
     const [title] = await db.select().from(titles).where(eq(titles.id, id));
@@ -381,7 +387,10 @@ describe("titles TMDB doesn't have", () => {
     expect((await editor.episodes(seasonId)).map((e) => e.episodeNumber)).toEqual([1, 2, 3, 4, 5]);
     await editor.update(id, { overview: "Only on a fansub site." });
     expect((await editor.get(id)).locks).toEqual([]); // nothing to lock against
+    // One outside id, one title: the back office says which has it, and the database refuses a second all the same.
     await expect(editor.addLink(id, { source: "imdb", sourceId: "tt22248376" })).rejects.toThrow("already linked to “Frieren”");
+    await expect(db.insert(titleLinks).values({ source: "imdb", sourceId: "tt22248376", titleId: id }).then(() => "inserted")).rejects.toThrow();
+    await expect(editor.addLink(id, { source: "anidb", sourceId: "18000" })).rejects.toThrow("The title has that link already.");
     await expect(editor.addLink(id, { source: "imdb", sourceId: "nope" })).rejects.toThrow("isn't a imdb id");
     expect((await editor.search({ q: "fansub", source: "manual" })).total).toBe(0);
     expect((await editor.search({ q: "translation", source: "manual" })).items.map((t) => t.id)).toEqual([id]);

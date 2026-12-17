@@ -15,7 +15,8 @@ interface Answer {
 /**
  * AniSkip: anime openings, endings and recaps, crowd-sourced, by MyAnimeList entry and its
  * own episode number. Each time is for a release of a given length (`cutMs`): SkipTimes
- * uses only those timed on a release as long as the file.
+ * uses only those timed on a release as long as the file. Asked for any release, it's
+ * asked with no length to match (`episodeLength=0`).
  */
 export class AniSkip implements SkipSource {
   readonly name = "aniskip";
@@ -23,11 +24,11 @@ export class AniSkip implements SkipSource {
 
   constructor(private readonly fetchImpl: typeof fetch = globalFetch) {}
 
-  async lookup(subject: SkipSubject, durationMs: number): Promise<SourceAnswer | null> {
+  async lookup(subject: SkipSubject, durationMs: number | null): Promise<SourceAnswer | null> {
     const at = await subject.onAnimeSite("mal");
     if (!at) return null;
     if (Date.now() < this.pausedUntil) throw new Error("AniSkip asked to wait");
-    const query = `types[]=op&types[]=ed&types[]=recap&episodeLength=${Math.round(durationMs / 1000)}`;
+    const query = `types[]=op&types[]=ed&types[]=recap&episodeLength=${durationMs === null ? 0 : Math.round(durationMs / 1000)}`;
     const res = await this.fetchImpl(`${SKIP_TIMES}/${at.id}/${at.episode}?${query}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { Accept: "application/json" } });
     if (res.status === 404) throw new SkipNotFound();
     if (res.status === 429) {

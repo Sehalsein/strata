@@ -139,6 +139,8 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   // Skip times, best source first: AniSkip's are timed on a release of the file's length,
   // so they win for the kinds they have. Another source is one more SkipSource here.
   const skipTimes = new SkipTimes(db, catalogue.ids, [new AniSkip(fetchImpl), new TheIntroDb(fetchImpl)]);
+  // Fetched as a title is brought in or refreshed, so its first play reads them from the database.
+  importer.whenFilled(({ titleId, seasonIds }) => runtime.background(skipTimes.warm(titleId, seasonIds)));
   const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, ids: catalogue.ids, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl, skipTimes });
 
   /** Runs `fn` for every household, one after another; a failing one doesn't stop the rest. */

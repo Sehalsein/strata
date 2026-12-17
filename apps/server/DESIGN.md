@@ -157,7 +157,8 @@ the data unless it is deleted explicitly. Media folders can be network shares.
     keeps, per size, and those waiting to be copied. `artwork_picks`: the picture chosen
     for a slot.
   - `skip_lookups`, `skip_segments`: each skip-time source's intro, recap, credits and
-    preview times for a film or episode, per file length (see "Skip segments").
+    preview times for a film or episode, per file length, or for any release (see "Skip
+    segments").
 - `fetch_leases`: who's fetching what, so a title or rail many ask for at once is fetched
   once across every server on the database. `FetchOnce` (`src/fetchOnce.ts`) does the
   asking, over any `LeaseStore` (`src/leases.ts`: Postgres, or memory for one process).
@@ -416,10 +417,20 @@ source said of a film or an episode, by our episode's id, for files of one lengt
 minute (sources time each release on their own; `cut_ms` is the release it answered for,
 when it says); `skip_segments` holds its segments as given, an open start or end left
 null, with the length each was timed on where the source says so per segment (AniSkip):
-one timed on a release more than 10 s from the file's is left out when reading. A source
-is asked when a film or episode is first played. Found times are kept until the title is
-refreshed (`CatalogueImporter.refresh` clears `refresh_after`, so they're asked again at
-the next play), a month at most; "none yet" a day; a failure keeps what was there and
+one timed on a release more than 10 s from the file's is left out when reading.
+
+Sources are asked when a title is brought in or refreshed, not only at play:
+`CatalogueImporter.whenFilled` tells services.ts, which starts `SkipTimes.warm` in the
+background. It asks each source about the film, or the show's episodes that have aired
+(not specials; the season's alone when one season was filled), for any release: kept
+under `length_min` 0, with each segment's release (AniSkip's per result, asked with
+`episodeLength=0`; TheIntroDB's `group_duration_ms`, asked without `duration_ms`). At
+most 40 episodes a source a time, the ones never asked first; a source that fails or
+asks to wait is left until the next. A play uses those times when they were timed on a
+release as long as its file (or don't say which); otherwise it asks for the file's
+length, as before. Found times are kept until the title is refreshed
+(`CatalogueImporter.refresh` clears `refresh_after`: the warm asks again then, and a
+play for its file), a month at most; "none yet" a day; a failure keeps what was there and
 waits ten minutes; a 429 pauses that source until its reset. A source with no id it knows
 for the title keeps nothing. An episode whose season isn't filled yet is asked about but
 not kept. A source with
