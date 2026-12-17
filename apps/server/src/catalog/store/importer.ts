@@ -812,13 +812,16 @@ export class CatalogueImporter {
     );
   }
 
-  /** Has the copies made of what a title shows in each place (in English; other languages are copied when asked for). */
+  /**
+   * Copies what a title shows in each place (in English; other languages are copied when
+   * asked for), as it's fetched or refreshed: started now, finished in the background.
+   */
   async copyArtwork(titleId: string) {
     if (!this.copies.store) return;
     const pictures = await this.db.select().from(images).where(and(eq(images.titleId, titleId), isNull(images.seasonId), isNull(images.episodeId)));
     for (const slot of SLOTS) {
       const best = bestFit(pictures, slot, "en-US");
-      if (best) await this.copies.want(best.id, SLOT_RULES[slot].sizes.map((size) => storedSize(best, size)));
+      if (best) await this.copies.copyNow(best.id, SLOT_RULES[slot].sizes.map((size) => storedSize(best, size)));
     }
   }
 

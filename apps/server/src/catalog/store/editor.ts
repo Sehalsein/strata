@@ -517,7 +517,7 @@ export class CatalogueEditor {
       .insert(artworkPicks)
       .values({ titleId: id, slot, imageId, pickedBy: userId, pickedAt: now })
       .onConflictDoUpdate({ target: [artworkPicks.titleId, artworkPicks.slot], set: { imageId, pickedBy: userId, pickedAt: now } });
-    await this.copies.want(imageId, rule.sizes.map((size) => storedSize(image, size)));
+    await this.copies.copyNow(imageId, rule.sizes.map((size) => storedSize(image, size)));
   }
 
   /** A picture uploaded for a title. */

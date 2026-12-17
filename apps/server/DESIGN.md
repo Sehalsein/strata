@@ -254,10 +254,13 @@ logo (in a language the viewer reads). Without a pick, the best fit fills a slot
 kind, then words or none as the slot wants, then shape, size, and TMDB's votes.
 
 Pictures are served at `/api/images/:id/:size` (`src/images/copies.ts`): the server's copy,
-or a redirect to TMDB or AniList while one is made in the background. Copies are made ahead
-of time only for each slot's pick or best fit; the rest are copied the first time an app
-asks (a big title has hundreds of pictures on TMDB). The `copyImages` job works through
-what's waiting, retrying failures with backoff. Where copies go (`src/images/store.ts`):
+or a redirect to TMDB or AniList while one is made in the background. What a title shows
+(each slot's best fit, at the sizes the apps use) is copied as the title is fetched from
+TMDB or AniList, the first time and on every refresh: started then, and finished in the
+background so the answer isn't held up. A backoffice pick is copied as it's made. Any other
+picture is copied the first time something asks for it (a big title has hundreds of
+pictures on TMDB). The `copyImages` job retries what failed, with backoff. Where copies go
+(`src/images/store.ts`):
 
 - **Home**: the data folder's `images/`.
 - **Cloud**: the R2 bucket `strata`, bound as `IMAGES`. A deploy without it keeps no
@@ -474,7 +477,7 @@ the database, since any instance may run it.
 | `checkUpdates` | self-updating servers, every 6 h |
 | `backupDatabase` | home, daily |
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds` | daily |
-| `copyImages` | every 15 min (nothing to do where no pictures are kept) |
+| `copyImages` | every 15 min: retries copies that failed (nothing to do where no pictures are kept) |
 | `adoptTracking` | every 15 min (a no-op once nothing is left from before catalogue ids) |
 
 ## Builds and updates

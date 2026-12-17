@@ -80,11 +80,12 @@ export class ImageError extends Error {
 }
 
 /**
- * The server's own copies of the catalogue's pictures, kept in an `ImageStore`. A copy is
- * made the first time a picture is asked for at a size (the asker is sent to the source
- * meanwhile), or ahead of that for the pictures titles show (`want`, then the
- * `copyImages` job). Without a store (a cloud server with no bucket) pictures come
- * straight from their source.
+ * The server's own copies of the catalogue's pictures, kept in an `ImageStore`. The
+ * pictures a title shows are copied as it's fetched from TMDB or AniList, and again on each
+ * refresh that changes them (`copyNow`); any other picture the first time it's asked for at
+ * a size (the asker is sent to the source meanwhile). The `copyImages` job retries what
+ * failed. Without a store (a cloud server with no bucket) pictures come straight from
+ * their source.
  */
 export class ImageCopies {
   constructor(
@@ -126,6 +127,17 @@ export class ImageCopies {
       .insert(imageFiles)
       .values([...new Set(sizes)].map((size) => ({ imageId, size })))
       .onConflictDoNothing();
+  }
+
+  /**
+   * Copies sizes of a picture now: started as the title is fetched or refreshed (or a pick is
+   * made), and finished in the background so the answer isn't held up. Sizes already copied
+   * aren't fetched again. What fails stays waiting, for the `copyImages` job to try again.
+   */
+  async copyNow(imageId: string, sizes: string[]) {
+    if (!this.store || !sizes.length) return;
+    await this.want(imageId, sizes);
+    for (const size of new Set(sizes)) runtime.background(this.copy(imageId, size).catch(() => {}));
   }
 
   /** Copies one size of a picture, once however many ask at the same time. */

@@ -149,6 +149,22 @@ beforeAll(async () => {
 });
 afterAll(() => closeDatabase(db));
 
+/** A title's picture copies, once those started in the background are done. */
+async function copiesMade(titleId: string) {
+  const rows = () =>
+    db
+      .select({ imageId: imageFiles.imageId, size: imageFiles.size, storageKey: imageFiles.storageKey, error: imageFiles.error })
+      .from(imageFiles)
+      .innerJoin(images, eq(images.id, imageFiles.imageId))
+      .where(eq(images.titleId, titleId));
+  let found = await rows();
+  for (let i = 0; i < 200 && found.some((f) => !f.storageKey && !f.error); i++) {
+    await Bun.sleep(5);
+    found = await rows();
+  }
+  return found;
+}
+
 describe("pictures", () => {
   test("copies are kept under what they belong to, as the tables are", () => {
     expect(storageKey({ titleId: "t" }, "i", "w780.jpg")).toBe("titles/t/images/i/w780.jpg");
@@ -203,12 +219,20 @@ describe("importing from TMDB", () => {
     expect(detail.images.find((i) => i.seasonNumber === 1)?.sourceRef).toBe("/season1.jpg");
     expect(detail.stills).toBe(2);
     expect(title!.lastEpisodeId).not.toBeNull();
-    // The best fit for each place, and their copies asked for.
+    // The best fit for each place, copied as the show came in, at the sizes the apps use.
     const auto = Object.fromEntries(detail.artwork.map((a) => [a.slot, detail.images.find((i) => i.id === a.auto)?.sourceRef]));
     expect(auto).toEqual({ poster: "/p-en.jpg", cover_portrait: "/p-none.jpg", cover_landscape: "/b-none.jpg", card_landscape: "/b-en.jpg", logo: "/logo-en.png" });
-    const waiting = await db.select().from(imageFiles);
-    expect(waiting.length).toBeGreaterThan(0);
-    expect(waiting.every((f) => !f.storageKey)).toBe(true);
+    const files = await copiesMade(id);
+    expect(files.map((f) => `${detail.images.find((i) => i.id === f.imageId)?.sourceRef} ${f.size}`).sort()).toEqual([
+      "/b-en.jpg w780",
+      "/b-none.jpg original",
+      "/b-none.jpg w1280",
+      "/logo-en.png w500",
+      "/p-en.jpg w342",
+      "/p-en.jpg w780",
+      "/p-none.jpg original",
+    ]);
+    for (const f of files) expect(store.files.has(f.storageKey!)).toBe(true);
     // Bleach came as a recommendation: a stub, to be filled when someone opens it.
     const [bleach] = await db.select({ detailLevel: titles.detailLevel }).from(titleLinks).innerJoin(titles, eq(titles.id, titleLinks.titleId)).where(eq(titleLinks.externalId, "30984"));
     expect(bleach?.detailLevel).toBe("stub");
@@ -358,7 +382,8 @@ describe("artwork", () => {
     await editor.pick(id, "poster", ja.id, null);
     const after = await editor.get(id);
     expect(after.artwork.find((a) => a.slot === "poster")).toMatchObject({ picked: ja.id });
-    expect((await db.select().from(imageFiles).where(eq(imageFiles.imageId, ja.id))).map((f) => f.size).sort()).toEqual(["w342", "w780"]);
+    // Copied as it's picked.
+    expect((await copiesMade(id)).filter((f) => f.imageId === ja.id && f.storageKey).map((f) => f.size).sort()).toEqual(["w342", "w780"]);
     expect((await editor.search({ q: "frieren" })).items[0]!.posterUrl).toBe(`/api/images/${ja.id}/w342`);
   });
 
@@ -380,7 +405,8 @@ describe("artwork", () => {
     const first = await copies.serve(poster.id, "w780");
     expect(first.status).toBe(302);
     expect(first.headers.get("location")).toBe("https://image.tmdb.org/t/p/w780/p-none.jpg");
-    for (let i = 0; i < 100 && !store.files.size; i++) await Bun.sleep(5);
+    const key = `titles/${id}/images/${poster.id}/w780.jpg`;
+    for (let i = 0; i < 200 && !store.files.has(key); i++) await Bun.sleep(5);
     const second = await copies.serve(poster.id, "w780");
     expect(second.status).toBe(200);
     expect(second.headers.get("content-type")).toBe("image/jpeg");
