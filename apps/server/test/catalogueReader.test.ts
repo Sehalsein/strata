@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
 import { episodes, episodeTranslations, images, people, personCredits, seasonTranslations, titleLinks, titles, titleTranslations } from "../src/db/schema";
@@ -156,7 +156,10 @@ beforeAll(async () => {
 afterAll(() => closeDatabase(db));
 
 const titleOf = async (provider: string, id: number) =>
-  (await db.select({ id: titleLinks.titleId }).from(titleLinks).where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, String(id)))))[0]!.id;
+  (await db.select({ id: titleLinks.titleId }).from(titleLinks).where(and(eq(titleLinks.source, provider), eq(titleLinks.sourceId, String(id)))))[0]!.id!;
+
+/** Our episode TMDB names `tmdbId`, by its link. */
+const onTmdb = (tmdbId: number) => sql`${episodes.id} IN (SELECT episode_id FROM title_links WHERE source = 'tmdb_episode' AND source_id = ${String(tmdbId)})`;
 
 describe("the apps read the catalogue", () => {
   test("a show comes from TMDB once, with its seasons listed, then from the tables", async () => {
@@ -200,7 +203,7 @@ describe("the apps read the catalogue", () => {
       [7000, 1, "Fog"],
       [7001, 2, "The Lighthouse"],
     ]);
-    const [lighthouse] = await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, 7001));
+    const [lighthouse] = await db.select({ id: episodes.id }).from(episodes).where(onTmdb(7001));
     expect(lighthouse!.id).toBe(before!.last!);
     await tmdb.season(500, 1);
     expect(asked("/tv/500/season/1")).toBe(1);
@@ -290,7 +293,7 @@ describe("the apps read the catalogue", () => {
     expect(asked("/person/77")).toBe(2);
     await french.person(77);
     expect(asked("/person/77")).toBe(2);
-    const [row] = await db.select({ refreshAfter: people.refreshAfter }).from(people).where(eq(people.tmdbId, 77));
+    const [row] = await db.select({ refreshAfter: people.refreshAfter }).from(people).innerJoin(titleLinks, eq(titleLinks.personId, people.id)).where(and(eq(titleLinks.source, "tmdb_person"), eq(titleLinks.sourceId, "77")));
     expect(row!.refreshAfter).toBeGreaterThan(Date.now() + 20 * 86_400_000);
   });
 
@@ -302,7 +305,7 @@ describe("the apps read the catalogue", () => {
 
     const found = await tmdb.find("tt7000700", "imdb_id");
     expect(found.movie_results.map((t) => [t.id, t.title])).toEqual([[603, "Glass Ferry"]]);
-    const [link] = await db.select({ titleId: titleLinks.titleId }).from(titleLinks).where(and(eq(titleLinks.provider, "imdb"), eq(titleLinks.externalId, "tt7000700")));
+    const [link] = await db.select({ titleId: titleLinks.titleId }).from(titleLinks).where(and(eq(titleLinks.source, "imdb"), eq(titleLinks.sourceId, "tt7000700")));
     expect(link!.titleId).toBe(await titleOf("tmdb_movie", 603));
     await tmdb.find("tt7000700", "imdb_id");
     expect(asked("/find/tt7000700")).toBe(1);
@@ -353,7 +356,7 @@ describe("the apps read the catalogue", () => {
 
   test("an old title is sent at once and fetched again behind it", async () => {
     // Its TMDB details are due, and so is it.
-    await db.update(titleLinks).set({ refreshAfter: 0 }).where(and(eq(titleLinks.provider, "tmdb_movie"), eq(titleLinks.externalId, "600")));
+    await db.update(titleLinks).set({ refreshAfter: 0 }).where(and(eq(titleLinks.source, "tmdb_movie"), eq(titleLinks.sourceId, "600")));
     await db.update(titles).set({ refreshAfter: 0 }).where(eq(titles.id, await titleOf("tmdb_movie", 600)));
     const before = asked("/movie/600");
     expect((await tmdb.movie(600)).title).toBe("The Long Reel");
@@ -417,11 +420,11 @@ describe("other sites' ids lead to the catalogue's", () => {
     const show = await titleOf("tmdb_show", 500);
     const place = await ids.anilist(tmdb, 9001);
     expect(place).toEqual({ titleId: show, season: 1, offset: 1 });
-    const [link] = await db.select().from(titleLinks).where(and(eq(titleLinks.provider, "anilist"), eq(titleLinks.externalId, "9001")));
+    const [link] = await db.select().from(titleLinks).where(and(eq(titleLinks.source, "anilist"), eq(titleLinks.sourceId, "9001")));
     expect(link!.seasonId).not.toBeNull();
 
     // Its episode 1 is the show's S1 E2, and the other way; one past the season runs on into the next.
-    const [lighthouse] = await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, 7001));
+    const [lighthouse] = await db.select({ id: episodes.id }).from(episodes).where(onTmdb(7001));
     expect(await ids.placeEpisode(place, 1)).toEqual({ season: 1, episode: 2 });
     expect(await ids.episodeAt(show, 1, 2)).toBe(lighthouse!.id);
     expect(await ids.placeEpisode(place, 2)).toEqual({ season: 2, episode: 1 });

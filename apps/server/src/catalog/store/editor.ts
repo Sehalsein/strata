@@ -151,8 +151,8 @@ export class CatalogueEditor {
       this.db.select().from(titleSources).where(eq(titleSources.titleId, id)),
       this.db
         .select({
-          provider: titleLinks.provider,
-          externalId: titleLinks.externalId,
+          source: titleLinks.source,
+          sourceId: titleLinks.sourceId,
           seasonNumber: seasons.seasonNumber,
           episodeOffset: titleLinks.episodeOffset,
           fetchedAt: titleLinks.fetchedAt,
@@ -160,8 +160,9 @@ export class CatalogueEditor {
         })
         .from(titleLinks)
         .leftJoin(seasons, eq(seasons.id, titleLinks.seasonId))
-        .where(eq(titleLinks.titleId, id))
-        .orderBy(asc(titleLinks.provider)),
+        // The title's own and its seasons': its episodes' are each episode's.
+        .where(and(eq(titleLinks.titleId, id), isNull(titleLinks.episodeId)))
+        .orderBy(asc(titleLinks.source)),
       this.db
         .select({ id: genres.id, slug: genres.slug, name: genres.name, provider: titleGenres.provider, shown: sql<boolean>`${ownGenres}` })
         .from(titleGenres)
@@ -247,7 +248,7 @@ export class CatalogueEditor {
   }
 
   /** A title no site has, made by hand: kept up in the backoffice, unless it's linked to one later. */
-  async create(input: { kind: TitleKind; title: string; originalTitle?: string; overview?: string | null; releaseDate?: string | null; isAnime?: boolean; originalLanguage?: string | null; links?: { provider: string; externalId: string }[] }) {
+  async create(input: { kind: TitleKind; title: string; originalTitle?: string; overview?: string | null; releaseDate?: string | null; isAnime?: boolean; originalLanguage?: string | null; links?: { source: string; sourceId: string }[] }) {
     const id = uuidv7();
     const now = Date.now();
     const fields = {
@@ -328,7 +329,7 @@ export class CatalogueEditor {
 
   // MARK: Links
 
-  async addLink(id: string, link: { provider: string; externalId: string; seasonNumber?: number | null; episodeOffset?: number }) {
+  async addLink(id: string, link: { source: string; sourceId: string; seasonNumber?: number | null; episodeOffset?: number }) {
     await this.title(id);
     await this.db.transaction((tx) => this.insertLink(tx, id, link));
   }
@@ -338,20 +339,20 @@ export class CatalogueEditor {
    * seasons and its episodes. A title left with no site's details is kept by hand from
    * then on, as it is.
    */
-  async removeLink(id: string, provider: string, externalId: string) {
+  async removeLink(id: string, linkSource: string, sourceId: string) {
     const title = await this.title(id);
-    const source = FETCHED_LINKS[provider];
-    if (provider === TMDB_SEASON) throw new CatalogueError("Where TMDB's seasons are here is set with the season grouping.", 409);
+    const source = FETCHED_LINKS[linkSource];
+    if (linkSource === TMDB_SEASON) throw new CatalogueError("Where TMDB's seasons are here is set with the season grouping.", 409);
     await this.db.transaction(async (tx) => {
       const gone = await tx
         .delete(titleLinks)
-        .where(and(eq(titleLinks.titleId, id), eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)))
-        .returning({ provider: titleLinks.provider });
+        .where(and(eq(titleLinks.titleId, id), eq(titleLinks.source, linkSource), eq(titleLinks.sourceId, sourceId)))
+        .returning({ source: titleLinks.source });
       // Not TMDB's show any more: nor are its seasons TMDB's.
-      if (gone.length && provider === "tmdb_show") await tx.delete(titleLinks).where(and(eq(titleLinks.titleId, id), eq(titleLinks.provider, TMDB_SEASON)));
+      if (gone.length && linkSource === "tmdb_show") await tx.delete(titleLinks).where(and(eq(titleLinks.titleId, id), eq(titleLinks.source, TMDB_SEASON)));
       if (!gone.length || !source) return;
       // TMDB's details are the title's TMDB link's; AniList's and Kitsu's are each entry's.
-      const own = source === "tmdb" ? sql`TRUE` : sql`external_id = ${externalId}`;
+      const own = source === "tmdb" ? sql`TRUE` : sql`external_id = ${sourceId}`;
       const [titleSource] = await tx
         .delete(titleSources)
         .where(and(eq(titleSources.titleId, id), eq(titleSources.provider, source), own))
@@ -375,10 +376,10 @@ export class CatalogueEditor {
     });
   }
 
-  private async insertLink(tx: Tx, titleId: string, link: { provider: string; externalId: string; seasonNumber?: number | null; episodeOffset?: number }) {
-    const pattern = LINK_PROVIDERS[link.provider];
-    if (!pattern) throw new CatalogueError(`Strata doesn't know ${link.provider} ids.`, 400);
-    if (!pattern.test(link.externalId)) throw new CatalogueError(`That isn't a ${link.provider} id.`, 400);
+  private async insertLink(tx: Tx, titleId: string, link: { source: string; sourceId: string; seasonNumber?: number | null; episodeOffset?: number }) {
+    const pattern = LINK_PROVIDERS[link.source];
+    if (!pattern) throw new CatalogueError(`Strata doesn't know ${link.source} ids.`, 400);
+    if (!pattern.test(link.sourceId)) throw new CatalogueError(`That isn't a ${link.source} id.`, 400);
     let seasonId: string | null = null;
     if (link.seasonNumber != null) {
       const [season] = await tx.select({ id: seasons.id }).from(seasons).where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, link.seasonNumber)));
@@ -387,11 +388,11 @@ export class CatalogueEditor {
     }
     const made = await tx
       .insert(titleLinks)
-      .values({ provider: link.provider, externalId: link.externalId, titleId, seasonId, episodeOffset: link.episodeOffset ?? 0 })
+      .values({ source: link.source, sourceId: link.sourceId, titleId, seasonId, episodeOffset: link.episodeOffset ?? 0 })
       .onConflictDoNothing()
-      .returning({ id: titleLinks.titleId });
+      .returning({ id: titleLinks.id });
     if (!made.length) {
-      const [other] = await tx.select({ name: titles.title }).from(titleLinks).innerJoin(titles, eq(titles.id, titleLinks.titleId)).where(and(eq(titleLinks.provider, link.provider), eq(titleLinks.externalId, link.externalId)));
+      const [other] = await tx.select({ name: titles.title }).from(titleLinks).innerJoin(titles, eq(titles.id, titleLinks.titleId)).where(and(eq(titleLinks.source, link.source), eq(titleLinks.sourceId, link.sourceId)));
       throw new CatalogueError(`That id is already linked to “${other?.name ?? "another title"}”.`, 409);
     }
   }
@@ -570,5 +571,5 @@ function idQuery(q: string): SQL | null {
   const link = imdb ?? (prefixed ? { provider: prefixed[1]!.toLowerCase(), id: prefixed[2]! } : null);
   if (!link) return null;
   const providers = link.provider === "tmdb" ? ["tmdb_movie", "tmdb_show"] : [link.provider];
-  return sql`EXISTS (SELECT 1 FROM ${titleLinks} WHERE ${titleLinks.titleId} = ${titles.id} AND ${inArray(titleLinks.provider, providers)} AND ${titleLinks.externalId} = ${link.id})`;
+  return sql`EXISTS (SELECT 1 FROM ${titleLinks} WHERE ${titleLinks.titleId} = ${titles.id} AND ${inArray(titleLinks.source, providers)} AND ${titleLinks.sourceId} = ${link.id})`;
 }

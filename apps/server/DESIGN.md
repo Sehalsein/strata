@@ -137,10 +137,13 @@ the data unless it is deleted explicitly. Media folders can be network shares.
   moved from the back office (Status); so do `files.legacy_*`.
 - `play_sessions`, `play_reports` (by catalogue title), `auth_attempts`
 - The catalogue (migrations 11, 12 and 14; what the apps and the backoffice read):
-  `titles`, `seasons`, `episodes`, `collections`, `title_links` (other sites' ids, an
-  anime season AniList or Kitsu lists on its own pointing at that season, with when each
-  was last fetched, and each stretch of a TMDB show's seasons pointing at the season it
-  is here), translations, genres, `certifications`,
+  `titles`, `seasons`, `episodes`, `collections`, `title_links` (every other site's id:
+  `id, source, source_id` and what it links, a title, an episode, a person, a genre or a
+  collection; an anime season AniList or Kitsu lists on its own points at that season,
+  with when each was last fetched, and each stretch of a TMDB show's seasons at the
+  season it is here. No other table has a column for another site's id: migration 21
+  turned the `tmdb_id` columns into tmdb_episode, tmdb_person, tmdb_genre and
+  tmdb_collection links, see `store/links.ts`), translations, genres, `certifications`,
   `title_releases` (a film's releases by country and type), `people`, `credits`, `videos`,
   `recommendations`, `lists`/`list_items` (rails), `searches`/`search_results`,
   `sync_state`. Ids are UUID v7 made by the app (`db/uuid7.ts`).
@@ -221,7 +224,8 @@ apps read every picture's address as a full URL. The backoffice keeps them relat
 
 **Ids**: a title, season or episode has one id in Strata, the catalogue's (a UUID v7).
 The server, the apps, tracking, the library, cards and pages all use it. TMDB, AniList,
-Kitsu, MAL, IMDb and TVDB ids are the title's links (`title_links`), used only to fetch
+Kitsu, MAL, IMDb and TVDB ids are the title's links (`title_links`, as are its episodes',
+people's, genres' and collections' ids on TMDB), used only to fetch
 details and to find releases, streams, skip times and ratings. `CatalogueIds`
 (`src/catalog/store/ids.ts`) is the one place that follows them: in (an add-on's IMDb id,
 an AniList rail, a Kitsu entry → the catalogue's title, brought in with the asking

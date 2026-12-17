@@ -183,10 +183,10 @@ export const api = {
     refresh: (id: string) => request<CatalogueDetail & { failed: { link: string; message: string }[] }>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/refresh`),
     remove: (id: string) => request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}`),
     unlock: (id: string, field: string) => request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}/locks/${encodeURIComponent(field)}`),
-    addLink: (id: string, link: { provider: string; externalId: string; seasonNumber?: number | null; episodeOffset?: number }) =>
+    addLink: (id: string, link: { source: string; sourceId: string; seasonNumber?: number | null; episodeOffset?: number }) =>
       request<null>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/links`, link),
-    removeLink: (id: string, provider: string, externalId: string) =>
-      request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}/links/${encodeURIComponent(provider)}/${encodeURIComponent(externalId)}`),
+    removeLink: (id: string, source: string, sourceId: string) =>
+      request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}/links/${encodeURIComponent(source)}/${encodeURIComponent(sourceId)}`),
     seasonGrouping: (id: string) => request<{ grouping: SeasonGrouping | null }>("GET", `/admin/catalogue/titles/${encodeURIComponent(id)}/season-grouping`),
     /** Groups a TMDB show's seasons anew; its episodes, files and links move at once. */
     setSeasonGrouping: (id: string, input: { mode: SeasonGroupingMode; parts?: SeasonPart[] }) =>

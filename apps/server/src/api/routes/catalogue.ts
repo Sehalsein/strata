@@ -37,8 +37,8 @@ const titlePatch = z
   .strict();
 
 const link = z.object({
-  provider: z.enum(Object.keys(LINK_PROVIDERS) as [string, ...string[]]),
-  externalId: text(40).min(1),
+  source: z.enum(Object.keys(LINK_PROVIDERS) as [string, ...string[]]),
+  sourceId: text(40).min(1),
   seasonNumber: z.number().int().min(0).max(1000).nullable().optional(),
   episodeOffset: z.number().int().min(0).max(100_000).optional(),
 });
@@ -111,7 +111,7 @@ export const catalogueRoutes = new Hono<Env>()
         releaseDate: date.optional(),
         isAnime: z.boolean().optional(),
         originalLanguage: optionalText(10).optional(),
-        links: z.array(link.pick({ provider: true, externalId: true })).max(10).optional(),
+        links: z.array(link.pick({ source: true, sourceId: true })).max(10).optional(),
       }),
     );
     const id = await answer(() => c.var.services.catalogue.editor.create(input));
@@ -144,7 +144,7 @@ export const catalogueRoutes = new Hono<Env>()
     const { editor, importer } = c.var.services.catalogue;
     const id = idParam(c);
     const { links } = await answer(() => editor.get(id));
-    if (!links.some((l) => FETCHED_LINKS[l.provider])) throw new HTTPException(409, { message: "This title is kept by hand: there's nothing to refresh it from." });
+    if (!links.some((l) => FETCHED_LINKS[l.source])) throw new HTTPException(409, { message: "This title is kept by hand: there's nothing to refresh it from." });
     const { fetched, failed } = await answer(() => importer.refresh(id, c.var.household.tmdb, { force: true, seasons: "all" }));
     if (failed.length && !fetched.length) throw new HTTPException(502, { message: failed.map((f) => `${f.link}: ${f.message}`).join(" ") });
     return c.json({ ...(await editor.get(id)), failed });
@@ -176,8 +176,8 @@ export const catalogueRoutes = new Hono<Env>()
     return c.body(null, 204);
   })
 
-  .delete("/titles/:id/links/:provider/:externalId", async (c) => {
-    await answer(() => c.var.services.catalogue.editor.removeLink(idParam(c), c.req.param("provider"), c.req.param("externalId")));
+  .delete("/titles/:id/links/:source/:sourceId", async (c) => {
+    await answer(() => c.var.services.catalogue.editor.removeLink(idParam(c), c.req.param("source"), c.req.param("sourceId")));
     return c.body(null, 204);
   })
 

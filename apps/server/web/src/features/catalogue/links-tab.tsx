@@ -49,8 +49,8 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
   const add = useApiMutation(
     () =>
       api.catalogue.addLink(id, {
-        provider,
-        externalId: externalId.trim(),
+        source: provider,
+        sourceId: externalId.trim(),
         seasonNumber: show && season !== "" ? Number(season) : null,
         episodeOffset: offset === "" ? undefined : Number(offset),
       }),
@@ -65,11 +65,11 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
     },
   );
   const remove = useApiMutation(
-    ({ provider, externalId }: { provider: string; externalId: string }) =>
-      api.catalogue.removeLink(id, provider, externalId),
+    ({ source, sourceId }: { source: string; sourceId: string }) =>
+      api.catalogue.removeLink(id, source, sourceId),
     {
       success: (_, l) =>
-        FETCHED_LINKS[l.provider]
+        FETCHED_LINKS[l.source]
           ? "Link removed, with what the title had from it"
           : "Link removed",
       invalidate: [queryKeys.catalogueTitle(id), queryKeys.catalogueAll],
@@ -93,13 +93,13 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
           </TableHeader>
           <TableBody>
             {detail.links.map((l) => {
-              const site = PROVIDERS[l.provider];
-              const url = site?.url?.(l.externalId);
-              const fetched = !!FETCHED_LINKS[l.provider];
+              const site = PROVIDERS[l.source];
+              const url = site?.url?.(l.sourceId);
+              const fetched = !!FETCHED_LINKS[l.source];
               return (
-                <TableRow key={`${l.provider}:${l.externalId}`}>
+                <TableRow key={`${l.source}:${l.sourceId}`}>
                   <TableCell className="pl-4">
-                    {site?.label ?? l.provider}
+                    {site?.label ?? l.source}
                   </TableCell>
                   <TableCell className="font-mono text-xs">
                     {url ? (
@@ -109,10 +109,10 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
                       >
-                        {l.externalId} <ExternalLink className="size-3" />
+                        {l.sourceId} <ExternalLink className="size-3" />
                       </a>
                     ) : (
-                      l.externalId
+                      l.sourceId
                     )}
                   </TableCell>
                   {show && (
@@ -156,7 +156,7 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
                     )}
                   </TableCell>
                   <TableCell className="pr-4 text-right">
-                    {l.provider === "tmdb_season" ? (
+                    {l.source === "tmdb_season" ? (
                       <span className="text-muted-foreground text-xs">
                         Set with the season grouping
                       </span>
@@ -164,18 +164,18 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
                       <Button
                         size="icon-sm"
                         variant="ghost"
-                        aria-label={`Remove the ${site?.label ?? l.provider} link`}
+                        aria-label={`Remove the ${site?.label ?? l.source} link`}
                         disabled={remove.isPending}
                         onClick={() => {
                           if (
                             !fetched ||
                             confirm(
-                              `Unlink ${site?.label ?? l.provider} ${l.externalId}? What the title has from it goes with it.`,
+                              `Unlink ${site?.label ?? l.source} ${l.sourceId}? What the title has from it goes with it.`,
                             )
                           )
                             remove.mutate({
-                              provider: l.provider,
-                              externalId: l.externalId,
+                              source: l.source,
+                              sourceId: l.sourceId,
                             });
                         }}
                       >

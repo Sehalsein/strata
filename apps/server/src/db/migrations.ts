@@ -977,4 +977,42 @@ export const migrations: string[] = [
   ALTER TABLE title_sources ADD COLUMN countries TEXT[];
   UPDATE titles SET refresh_after = 0 WHERE details_at IS NOT NULL;
   `,
+  // 21: other sites' ids are links only. title_links gets an id of its own, its columns
+  // say source and source_id, and it links episodes, people, genres and collections too:
+  // their tmdb_id columns become tmdb_episode, tmdb_person, tmdb_genre and tmdb_collection
+  // links, and go.
+  `
+  ALTER TABLE title_links RENAME COLUMN provider TO source;
+  ALTER TABLE title_links RENAME COLUMN external_id TO source_id;
+  ALTER TABLE title_links DROP CONSTRAINT title_links_pkey;
+  ALTER TABLE title_links ADD COLUMN id UUID;
+  UPDATE title_links SET id = encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid;
+  ALTER TABLE title_links ALTER COLUMN id SET NOT NULL;
+  ALTER TABLE title_links ADD PRIMARY KEY (id);
+  ALTER TABLE title_links ADD CONSTRAINT title_links_source UNIQUE (source, source_id);
+  ALTER TABLE title_links ALTER COLUMN title_id DROP NOT NULL;
+  ALTER TABLE title_links ADD COLUMN episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE;
+  ALTER TABLE title_links ADD COLUMN person_id UUID REFERENCES people(id) ON DELETE CASCADE;
+  ALTER TABLE title_links ADD COLUMN genre_id UUID REFERENCES genres(id) ON DELETE CASCADE;
+  ALTER TABLE title_links ADD COLUMN collection_id UUID REFERENCES collections(id) ON DELETE CASCADE;
+  ALTER TABLE title_links ADD CONSTRAINT title_links_one_owner CHECK (num_nonnulls(title_id, person_id, genre_id, collection_id) = 1);
+  CREATE INDEX title_links_episode ON title_links(episode_id);
+  CREATE INDEX title_links_person ON title_links(person_id);
+  CREATE INDEX title_links_genre ON title_links(genre_id);
+  CREATE INDEX title_links_collection ON title_links(collection_id);
+  INSERT INTO title_links (id, source, source_id, title_id, episode_id)
+    SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid, 'tmdb_episode', tmdb_id::text, title_id, id FROM episodes WHERE tmdb_id IS NOT NULL ON CONFLICT DO NOTHING;
+  INSERT INTO title_links (id, source, source_id, person_id)
+    SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid, 'tmdb_person', tmdb_id::text, id FROM people WHERE tmdb_id IS NOT NULL ON CONFLICT DO NOTHING;
+  INSERT INTO title_links (id, source, source_id, genre_id)
+    SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid, 'tmdb_genre', tmdb_id::text, id FROM genres WHERE tmdb_id IS NOT NULL ON CONFLICT DO NOTHING;
+  INSERT INTO title_links (id, source, source_id, collection_id)
+    SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid, 'tmdb_collection', tmdb_id::text, id FROM collections WHERE tmdb_id IS NOT NULL ON CONFLICT DO NOTHING;
+  ALTER TABLE episodes DROP COLUMN tmdb_id;
+  ALTER TABLE people DROP COLUMN tmdb_id;
+  ALTER TABLE genres DROP COLUMN tmdb_id;
+  ALTER TABLE collections DROP COLUMN tmdb_id;
+  ALTER TABLE genres RENAME COLUMN tmdb_movie_list TO movie_list;
+  ALTER TABLE genres RENAME COLUMN tmdb_show_list TO show_list;
+  `,
 ];

@@ -21,14 +21,14 @@ async function titleFor(provider: string, externalId: string, name: string): Pro
   try {
     return await db.transaction(async (tx) => {
       const [made] = await tx.insert(titles).values(show(name)).returning({ id: titles.id });
-      const linked = await tx.insert(titleLinks).values({ provider, externalId, titleId: made!.id }).onConflictDoNothing().returning();
+      const linked = await tx.insert(titleLinks).values({ source: provider, sourceId: externalId, titleId: made!.id }).onConflictDoNothing().returning();
       if (!linked.length) throw new Taken();
       return made!.id;
     });
   } catch (err) {
     if (!(err instanceof Taken)) throw err;
-    const [link] = await db.select().from(titleLinks).where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)));
-    return link!.titleId;
+    const [link] = await db.select().from(titleLinks).where(and(eq(titleLinks.source, provider), eq(titleLinks.sourceId, externalId)));
+    return link!.titleId!;
   }
 }
 class Taken extends Error {}
@@ -60,28 +60,35 @@ test("an AniList entry for one season points into the one show, and TMDB's numbe
       { titleId: frieren, seasonNumber: 2 },
     ])
     .returning();
-  await db.insert(episodes).values([
-    { titleId: frieren, seasonId: s1!.id, episodeNumber: 1, tmdbId: 1 },
-    { titleId: frieren, seasonId: s2!.id, episodeNumber: 3, tmdbId: 31 },
+  const [e1, e31] = await db
+    .insert(episodes)
+    .values([
+      { titleId: frieren, seasonId: s1!.id, episodeNumber: 1 },
+      { titleId: frieren, seasonId: s2!.id, episodeNumber: 3 },
+    ])
+    .returning();
+  await db.insert(titleLinks).values([
+    { source: "tmdb_episode", sourceId: "1", titleId: frieren, episodeId: e1!.id },
+    { source: "tmdb_episode", sourceId: "31", titleId: frieren, episodeId: e31!.id },
   ]);
   // AniList lists each season as its own title: both link to the one show, each to its season.
   await db.insert(titleLinks).values([
-    { provider: "anilist", externalId: "154587", titleId: frieren, seasonId: s1!.id },
-    { provider: "anilist", externalId: "182255", titleId: frieren, seasonId: s2!.id },
+    { source: "anilist", sourceId: "154587", titleId: frieren, seasonId: s1!.id },
+    { source: "anilist", sourceId: "182255", titleId: frieren, seasonId: s2!.id },
   ]);
   // TMDB has the second season as season 1 from episode 29: a link of its own, to the season it is here.
-  await db.insert(titleLinks).values({ provider: "tmdb_season", externalId: "209867:1:29", titleId: frieren, seasonId: s2!.id });
+  await db.insert(titleLinks).values({ source: "tmdb_season", sourceId: "209867:1:29", titleId: frieren, seasonId: s2!.id });
 
   const rows = rowsOf<{ title_id: string; season_number: number; episode_number: number; tmdb_season: number; tmdb_episode: number }>(
     await db.execute(sql`
       SELECT l.title_id, s.season_number, e.episode_number,
-             split_part(n.external_id, ':', 2)::int AS tmdb_season,
-             e.episode_number - n.episode_offset + coalesce(nullif(split_part(n.external_id, ':', 3), '')::int, 1) - 1 AS tmdb_episode
+             split_part(n.source_id, ':', 2)::int AS tmdb_season,
+             e.episode_number - n.episode_offset + coalesce(nullif(split_part(n.source_id, ':', 3), '')::int, 1) - 1 AS tmdb_episode
       FROM title_links l
       JOIN seasons s ON s.id = l.season_id
       JOIN episodes e ON e.season_id = s.id AND e.episode_number = l.episode_offset + 3
-      JOIN title_links n ON n.season_id = s.id AND n.provider = 'tmdb_season'
-      WHERE l.provider = 'anilist' AND l.external_id = '182255'`),
+      JOIN title_links n ON n.season_id = s.id AND n.source = 'tmdb_season'
+      WHERE l.source = 'anilist' AND l.source_id = '182255'`),
   );
   expect(rows).toEqual([{ title_id: frieren, season_number: 2, episode_number: 3, tmdb_season: 1, tmdb_episode: 31 }]);
   await refused(db.insert(episodes).values({ titleId: frieren, seasonId: s2!.id, episodeNumber: 3 }));

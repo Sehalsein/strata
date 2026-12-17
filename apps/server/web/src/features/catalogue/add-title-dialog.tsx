@@ -191,7 +191,7 @@ function ByHand({ onAdded, onCancel }: { onAdded: (id: string, what: string) => 
         originalLanguage: language.trim() || null,
         isAnime,
         overview: overview.trim() || null,
-        links: provider !== "none" && externalId.trim() ? [{ provider, externalId: externalId.trim() }] : undefined,
+        links: provider !== "none" && externalId.trim() ? [{ source: provider, sourceId: externalId.trim() }] : undefined,
       });
       onAdded(id, `Made ${title.trim()}`);
     } catch (err) {

@@ -100,8 +100,8 @@ export class CatalogueIds {
       .select({ titleId: titleLinks.titleId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
       .from(titleLinks)
       .leftJoin(seasons, eq(seasons.id, titleLinks.seasonId))
-      .where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)));
-    return row ? { titleId: row.titleId, season: row.season ?? null, offset: row.offset } : null;
+      .where(and(eq(titleLinks.source, provider), eq(titleLinks.sourceId, externalId)));
+    return row?.titleId ? { titleId: row.titleId, season: row.season ?? null, offset: row.offset } : null;
   }
 
   /** `linked` for many of one site's ids at once (a rail's), by id; ones nothing is linked to are left out. */
@@ -109,11 +109,11 @@ export class CatalogueIds {
     const unique = [...new Set(externalIds)];
     if (!unique.length) return new Map();
     const rows = await this.db
-      .select({ externalId: titleLinks.externalId, titleId: titleLinks.titleId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
+      .select({ sourceId: titleLinks.sourceId, titleId: titleLinks.titleId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
       .from(titleLinks)
       .leftJoin(seasons, eq(seasons.id, titleLinks.seasonId))
-      .where(and(eq(titleLinks.provider, provider), inArray(titleLinks.externalId, unique)));
-    return new Map(rows.map((r) => [r.externalId, { titleId: r.titleId, season: r.season ?? null, offset: r.offset }]));
+      .where(and(eq(titleLinks.source, provider), inArray(titleLinks.sourceId, unique)));
+    return new Map(rows.flatMap((r) => (r.titleId ? [[r.sourceId, { titleId: r.titleId, season: r.season ?? null, offset: r.offset }] as const] : [])));
   }
 
   /** A TMDB film or show's title, brought in from TMDB if the catalogue hasn't it. */
@@ -226,19 +226,19 @@ export class CatalogueIds {
     const [kinds, rows] = await Promise.all([
       this.types(unique),
       this.db
-        .select({ titleId: titleLinks.titleId, provider: titleLinks.provider, externalId: titleLinks.externalId, seasonId: titleLinks.seasonId })
+        .select({ titleId: titleLinks.titleId, source: titleLinks.source, sourceId: titleLinks.sourceId, seasonId: titleLinks.seasonId })
         .from(titleLinks)
         .where(inArray(titleLinks.titleId, unique)),
     ]);
     for (const [id, type] of kinds) out.set(id, { type });
     for (const r of rows) {
-      const links = out.get(r.titleId);
+      const links = r.titleId ? out.get(r.titleId) : undefined;
       if (!links) continue;
-      if (r.provider === (links.type === "movie" ? "tmdb_movie" : "tmdb_show")) links.tmdb = Number(r.externalId);
-      else if (r.provider === "imdb") links.imdb = r.externalId;
-      else if (r.provider === "tvdb") links.tvdb = Number(r.externalId);
+      if (r.source === (links.type === "movie" ? "tmdb_movie" : "tmdb_show")) links.tmdb = Number(r.sourceId);
+      else if (r.source === "imdb") links.imdb = r.sourceId;
+      else if (r.source === "tvdb") links.tvdb = Number(r.sourceId);
       // An anime site's entry for one season isn't the title's.
-      else if ((r.provider === "anilist" || r.provider === "kitsu" || r.provider === "mal") && r.seasonId === null) links[r.provider] ??= Number(r.externalId);
+      else if ((r.source === "anilist" || r.source === "kitsu" || r.source === "mal") && r.seasonId === null) links[r.source] ??= Number(r.sourceId);
     }
     return out;
   }
@@ -246,14 +246,14 @@ export class CatalogueIds {
   /** A title's entries on the anime sites, by season and where in it each starts (the whole show's first). */
   async entries(titleId: string, provider?: AnimeSite): Promise<EntryLink[]> {
     const rows = await this.db
-      .select({ provider: titleLinks.provider, externalId: titleLinks.externalId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
+      .select({ source: titleLinks.source, sourceId: titleLinks.sourceId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
       .from(titleLinks)
       .leftJoin(seasons, eq(seasons.id, titleLinks.seasonId))
-      .where(and(eq(titleLinks.titleId, titleId), inArray(titleLinks.provider, provider ? [provider] : ["anilist", "kitsu", "mal"])))
+      .where(and(eq(titleLinks.titleId, titleId), inArray(titleLinks.source, provider ? [provider] : ["anilist", "kitsu", "mal"])))
       .orderBy(asc(seasons.seasonNumber), asc(titleLinks.episodeOffset));
     const order = (e: EntryLink) => (e.season === null ? -1 : e.season > 0 ? e.season : 10_000) * 100_000 + e.offset;
     return rows
-      .map((r) => ({ provider: r.provider as AnimeSite, id: Number(r.externalId), season: r.season ?? null, offset: r.offset }))
+      .map((r) => ({ provider: r.source as AnimeSite, id: Number(r.sourceId), season: r.season ?? null, offset: r.offset }))
       .sort((a, b) => order(a) - order(b));
   }
 
@@ -262,13 +262,13 @@ export class CatalogueIds {
     const unique = [...new Set(titleIds)];
     if (!unique.length) return new Map();
     const rows = await this.db
-      .select({ titleId: titleLinks.titleId, externalId: titleLinks.externalId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
+      .select({ titleId: titleLinks.titleId, sourceId: titleLinks.sourceId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
       .from(titleLinks)
       .leftJoin(seasons, eq(seasons.id, titleLinks.seasonId))
-      .where(and(eq(titleLinks.provider, provider), inArray(titleLinks.titleId, unique)));
+      .where(and(eq(titleLinks.source, provider), inArray(titleLinks.titleId, unique)));
     const order = (r: { season: number | null; offset: number }) => (r.season === null ? -1 : r.season > 0 ? r.season : 10_000) * 100_000 + r.offset;
     const out = new Map<string, number>();
-    for (const r of rows.sort((a, b) => order(a) - order(b))) if (!out.has(r.titleId)) out.set(r.titleId, Number(r.externalId));
+    for (const r of rows.sort((a, b) => order(a) - order(b))) if (r.titleId && !out.has(r.titleId)) out.set(r.titleId, Number(r.sourceId));
     return out;
   }
 

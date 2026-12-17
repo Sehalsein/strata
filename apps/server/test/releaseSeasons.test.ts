@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
 import { episodes, files, organization, seasons, titleLinks } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
@@ -12,6 +12,9 @@ import { CatalogueReader, CatalogueTmdb } from "../src/catalog/store/reader";
 import { ImageCopies } from "../src/images/copies";
 import { FetchOnce } from "../src/fetchOnce";
 import { MemoryLeases } from "../src/leases";
+
+/** Our episode TMDB names `tmdbId`, by its link. */
+const onTmdb = (tmdbId: number) => sql`${episodes.id} IN (SELECT episode_id FROM title_links WHERE source = 'tmdb_episode' AND source_id = ${String(tmdbId)})`;
 
 // MARK: - The layout itself
 
@@ -207,18 +210,18 @@ afterAll(() => closeDatabase(db));
 
 const seasonsOf = async (titleId: string) =>
   (await db.select({ n: seasons.seasonNumber, name: seasons.name, count: seasons.episodeCount }).from(seasons).where(eq(seasons.titleId, titleId)).orderBy(asc(seasons.seasonNumber))).map((s) => [s.n, s.name, s.count]);
-const episodeIdOf = async (tmdbId: number) => (await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, tmdbId)))[0]?.id;
+const episodeIdOf = async (tmdbId: number) => (await db.select({ id: episodes.id }).from(episodes).where(onTmdb(tmdbId)))[0]?.id;
 const seasonLinks = async (titleId: string) =>
   (
     await db
-      .select({ id: titleLinks.externalId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
+      .select({ id: titleLinks.sourceId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
       .from(titleLinks)
       .innerJoin(seasons, eq(seasons.id, titleLinks.seasonId))
-      .where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.provider, "tmdb_season")))
-      .orderBy(asc(seasons.seasonNumber), asc(titleLinks.episodeOffset), asc(titleLinks.externalId))
+      .where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.source, "tmdb_season")))
+      .orderBy(asc(seasons.seasonNumber), asc(titleLinks.episodeOffset), asc(titleLinks.sourceId))
   ).map((l) => [l.id, l.season, l.offset]);
 const linkOf = async (provider: string, externalId: number) =>
-  (await db.select({ season: seasons.seasonNumber, offset: titleLinks.episodeOffset }).from(titleLinks).leftJoin(seasons, eq(seasons.id, titleLinks.seasonId)).where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, String(externalId)))))[0];
+  (await db.select({ season: seasons.seasonNumber, offset: titleLinks.episodeOffset }).from(titleLinks).leftJoin(seasons, eq(seasons.id, titleLinks.seasonId)).where(and(eq(titleLinks.source, provider), eq(titleLinks.sourceId, String(externalId)))))[0];
 
 describe("an anime numbered by its release seasons", () => {
   let show: string;
@@ -327,9 +330,9 @@ describe("a show already here in TMDB's seasons", () => {
 });
 
 describe("grouping a show's seasons in the back office", () => {
-  const titleOf = async (tmdbId: number) => (await db.select({ id: titleLinks.titleId }).from(titleLinks).where(and(eq(titleLinks.provider, "tmdb_show"), eq(titleLinks.externalId, String(tmdbId)))))[0]!.id;
+  const titleOf = async (tmdbId: number) => (await db.select({ id: titleLinks.titleId }).from(titleLinks).where(and(eq(titleLinks.source, "tmdb_show"), eq(titleLinks.sourceId, String(tmdbId)))))[0]!.id!;
   const placeOf = async (tmdbId: number) => {
-    const [row] = await db.select({ id: episodes.id, season: seasons.seasonNumber, n: episodes.episodeNumber }).from(episodes).innerJoin(seasons, eq(seasons.id, episodes.seasonId)).where(eq(episodes.tmdbId, tmdbId));
+    const [row] = await db.select({ id: episodes.id, season: seasons.seasonNumber, n: episodes.episodeNumber }).from(episodes).innerJoin(seasons, eq(seasons.id, episodes.seasonId)).where(onTmdb(tmdbId));
     return row && [row.season, row.n, row.id];
   };
   const release = [

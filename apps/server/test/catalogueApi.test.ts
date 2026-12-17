@@ -59,7 +59,7 @@ test("a show not from TMDB has no TMDB seasons to group", async () => {
 });
 
 test("a show made by hand, with a season, and a poster uploaded for it that anyone can load", async () => {
-  const made = await api("/titles", { method: "POST", json: { kind: "show", title: "Only Here", isAnime: true, links: [{ provider: "anilist", externalId: "424242" }] } });
+  const made = await api("/titles", { method: "POST", json: { kind: "show", title: "Only Here", isAnime: true, links: [{ source: "anilist", sourceId: "424242" }] } });
   expect(made.status).toBe(201);
   const { id } = await json(made);
   expect((await api(`/titles/${id}/seasons`, { method: "POST", json: { episodes: 4 } })).status).toBe(201);

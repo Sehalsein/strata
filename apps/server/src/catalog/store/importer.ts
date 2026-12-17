@@ -45,6 +45,7 @@ import type { Tmdb, TmdbCredits, TmdbListItem, TmdbPersonCredit } from "../tmdb"
 import { bestFit, SLOT_RULES, SLOTS } from "./artwork";
 import { CatalogueError } from "./errors";
 import { keepLayout, layoutProblem, parseSeasonLink, releaseLayout, seasonName, storedLayout, tmdbLayout, TMDB_SEASON, withEvery, SeasonLayout, type LayoutMode, type SeasonPart } from "./numbering";
+import { addLinks, linkedIds } from "./links";
 import { consolidate, FETCHED_LINKS, SOURCE_ORDER } from "./sources";
 
 /** A TMDB show's season grouping, for the back office (see `seasonGrouping`). */
@@ -70,6 +71,9 @@ const EMPTY_SOURCE = Object.fromEntries(SOURCE_COLUMNS.map((c) => [c, null])) as
 const pickSource = (fields: SourceFields): SourceFields => Object.fromEntries(SOURCE_COLUMNS.filter((c) => fields[c] !== undefined).map((c) => [c, fields[c]]));
 
 const DAY = 86_400_000;
+
+/** A title's episodes TMDB has: those linked to theirs (tmdb_episode). */
+const tmdbEpisodes = (titleId: string) => sql`SELECT episode_id FROM title_links WHERE title_id = ${titleId} AND source = 'tmdb_episode'`;
 /** Cast kept per title, in billing order. */
 const MAX_CAST = 50;
 /** The crew worth naming: who made it, wrote it, scored and shot it. */
@@ -242,10 +246,10 @@ export class CatalogueImporter {
     return this.db.transaction(async (tx) => {
       const ours = sql`SELECT id FROM seasons WHERE title_id = ${titleId} AND season_number IN (${sql.join(around.seasons.map((n) => sql`${n}`), sql`, `)})`;
       // As for a whole show: these seasons' episodes step out of the way, then each goes where TMDB says.
-      await tx.execute(sql`UPDATE episodes SET episode_number = -episode_number - 1 WHERE tmdb_id IS NOT NULL AND season_id IN (${ours})`);
+      await tx.execute(sql`UPDATE episodes SET episode_number = -episode_number - 1 WHERE id IN (${tmdbEpisodes(titleId)}) AND season_id IN (${ours})`);
       const written = new Map<number, string>();
       for (const season of fetched) for (const [n, id] of await this.writeSeason(tx, titleId, season, undefined, layout.partsOf(season.season_number))) written.set(n, id);
-      await tx.execute(sql`DELETE FROM episodes WHERE tmdb_id IS NOT NULL AND episode_number < 0 AND season_id IN (${ours})`);
+      await tx.execute(sql`DELETE FROM episodes WHERE id IN (${tmdbEpisodes(titleId)}) AND episode_number < 0 AND season_id IN (${ours})`);
       for (const seasonId of new Set(written.values())) await consolidate(tx, titleId, { seasonId });
       const seasonId = written.get(seasonNumber) ?? (await tx.select({ id: seasons.id }).from(seasons).where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, seasonNumber))))[0]?.id;
       if (!seasonId) throw new CatalogueError("That season isn't in the catalog.", 404);
@@ -332,7 +336,7 @@ export class CatalogueImporter {
       if (moved) {
         // Filled again from TMDB as they now are: the seasons when next opened, the show (names, counts) at its next refresh.
         await tx.update(seasons).set({ refreshAfter: 0 }).where(eq(seasons.titleId, titleId));
-        await tx.update(titleLinks).set({ refreshAfter: 0 }).where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.provider, "tmdb_show")));
+        await tx.update(titleLinks).set({ refreshAfter: 0 }).where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.source, "tmdb_show")));
         await tx.update(titles).set({ refreshAfter: 0 }).where(eq(titles.id, titleId));
       }
       await consolidate(tx, titleId);
@@ -341,7 +345,7 @@ export class CatalogueImporter {
 
   /** The TMDB show a title is. */
   private async tmdbShowOf(tx: Tx | Db, titleId: string): Promise<number | null> {
-    const [link] = await tx.select({ id: titleLinks.externalId }).from(titleLinks).where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.provider, "tmdb_show")));
+    const [link] = await tx.select({ id: titleLinks.sourceId }).from(titleLinks).where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.source, "tmdb_show")));
     return link ? Number(link.id) : null;
   }
 
@@ -374,7 +378,7 @@ export class CatalogueImporter {
       .select({ season: seasons.seasonNumber, episode: episodes.episodeNumber })
       .from(episodes)
       .innerJoin(seasons, eq(seasons.id, episodes.seasonId))
-      .where(and(eq(episodes.titleId, titleId), sql`${episodes.tmdbId} IS NOT NULL`));
+      .where(and(eq(episodes.titleId, titleId), sql`${episodes.id} IN (${tmdbEpisodes(titleId)})`));
     for (const e of placed) {
       const at = layout.tmdb(e.season, e.episode);
       if (layout.parts.some((p) => p.tmdbSeason === at.season)) note(at.season, at.episode);
@@ -445,19 +449,19 @@ export class CatalogueImporter {
     const [title] = await this.db.select({ kind: titles.kind }).from(titles).where(eq(titles.id, titleId));
     if (!title) throw new CatalogueError("There's no such title.", 404);
     const links = (await this.db.select().from(titleLinks).where(eq(titleLinks.titleId, titleId)))
-      .filter((l) => FETCHED_LINKS[l.provider] && (opts.force || (l.refreshAfter ?? 0) <= now))
-      .sort((a, b) => SOURCE_ORDER.indexOf(FETCHED_LINKS[a.provider]!) - SOURCE_ORDER.indexOf(FETCHED_LINKS[b.provider]!));
+      .filter((l) => FETCHED_LINKS[l.source] && (opts.force || (l.refreshAfter ?? 0) <= now))
+      .sort((a, b) => SOURCE_ORDER.indexOf(FETCHED_LINKS[a.source]!) - SOURCE_ORDER.indexOf(FETCHED_LINKS[b.source]!));
     const fetched: string[] = [];
     const failed: { link: string; message: string }[] = [];
     for (const link of links) {
-      const name = `${link.provider}:${link.externalId}`;
+      const name = `${link.source}:${link.sourceId}`;
       try {
-        const id = Number(link.externalId);
-        if (link.provider === "tmdb_movie" || link.provider === "tmdb_show") {
+        const id = Number(link.sourceId);
+        if (link.source === "tmdb_movie" || link.source === "tmdb_show") {
           if (!tmdb) continue;
-          await this.fromTmdb(tmdb, link.provider === "tmdb_movie" ? "movie" : "show", id, { seasons: opts.seasons ?? "none" });
-        } else if (link.provider === "anilist") await this.fromAnilist(id, tmdb);
-        else if (link.provider === "kitsu") await this.fromKitsu(id, tmdb);
+          await this.fromTmdb(tmdb, link.source === "tmdb_movie" ? "movie" : "show", id, { seasons: opts.seasons ?? "none" });
+        } else if (link.source === "anilist") await this.fromAnilist(id, tmdb);
+        else if (link.source === "kitsu") await this.fromKitsu(id, tmdb);
         fetched.push(name);
       } catch (err) {
         log.warn(`Couldn't refresh ${name}`, err);
@@ -465,7 +469,7 @@ export class CatalogueImporter {
         await this.db
           .update(titleLinks)
           .set({ refreshAfter: Date.now() + FAILED_RETRY })
-          .where(and(eq(titleLinks.provider, link.provider), eq(titleLinks.externalId, link.externalId)));
+          .where(and(eq(titleLinks.source, link.source), eq(titleLinks.sourceId, link.sourceId)));
       }
     }
     // The title is due when its soonest link is (none fetched: it may have been marked due by hand).
@@ -513,7 +517,7 @@ export class CatalogueImporter {
       if (before?.seasonNumber != null) {
         await this.db.transaction(async (tx) => {
           const seasonId = await this.seasonRow(tx, before.titleId, before.seasonNumber! + 1);
-          await tx.insert(titleLinks).values({ provider: "anilist", externalId: String(anilistId), titleId: before.titleId, seasonId }).onConflictDoNothing();
+          await tx.insert(titleLinks).values({ source: "anilist", sourceId: String(anilistId), titleId: before.titleId, seasonId }).onConflictDoNothing();
         });
         return (await this.target("anilist", String(anilistId)))!;
       }
@@ -526,7 +530,7 @@ export class CatalogueImporter {
         const titleId = uuidv7();
         await tx.insert(titles).values({ id: titleId, kind, dataSource: "anilist", isAnime: true, title: fields.title!, originalTitle: fields.originalTitle!, updatedAt: Date.now() });
         const seasonId = kind === "show" ? await this.seasonRow(tx, titleId, 1) : null;
-        const made = await tx.insert(titleLinks).values({ provider: "anilist", externalId: String(anilistId), titleId, seasonId }).onConflictDoNothing().returning({ id: titleLinks.titleId });
+        const made = await tx.insert(titleLinks).values({ source: "anilist", sourceId: String(anilistId), titleId, seasonId }).onConflictDoNothing().returning({ id: titleLinks.id });
         if (!made.length) throw new MadeElsewhere();
         return { titleId, seasonId, seasonNumber: seasonId ? 1 : null, offset: 0 };
       });
@@ -610,7 +614,7 @@ export class CatalogueImporter {
 
     // Its other ids, linked where it is.
     const entry = this.anime?.ids.anilist(anilistId);
-    const others = [media.idMal ? { provider: "mal", externalId: String(media.idMal) } : null, entry?.kitsuId ? { provider: "kitsu", externalId: String(entry.kitsuId) } : null].filter((l) => !!l);
+    const others = [media.idMal ? { source: "mal", sourceId: String(media.idMal) } : null, entry?.kitsuId ? { source: "kitsu", sourceId: String(entry.kitsuId) } : null].filter((l) => !!l);
     if (others.length) await tx.insert(titleLinks).values(others.map((l) => ({ ...l, titleId, seasonId, episodeOffset: offset }))).onConflictDoNothing();
     await this.fetched(tx, "anilist", String(anilistId), refreshAfter(ANILIST_STATUS[media.status ?? ""]));
     await consolidate(tx, titleId);
@@ -693,8 +697,8 @@ export class CatalogueImporter {
       .select({ titleId: titleLinks.titleId, seasonId: titleLinks.seasonId, offset: titleLinks.episodeOffset, seasonNumber: seasons.seasonNumber })
       .from(titleLinks)
       .leftJoin(seasons, eq(seasons.id, titleLinks.seasonId))
-      .where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)));
-    return row ? { titleId: row.titleId, seasonId: row.seasonId, seasonNumber: row.seasonNumber, offset: row.offset } : undefined;
+      .where(and(eq(titleLinks.source, provider), eq(titleLinks.sourceId, externalId)));
+    return row?.titleId ? { titleId: row.titleId, seasonId: row.seasonId, seasonNumber: row.seasonNumber, offset: row.offset } : undefined;
   }
 
   /**
@@ -708,7 +712,7 @@ export class CatalogueImporter {
       .select({ n: seasons.seasonNumber, offset: titleLinks.episodeOffset })
       .from(titleLinks)
       .innerJoin(seasons, eq(seasons.id, titleLinks.seasonId))
-      .where(and(eq(titleLinks.titleId, target.titleId), eq(titleLinks.provider, provider)));
+      .where(and(eq(titleLinks.titleId, target.titleId), eq(titleLinks.source, provider)));
     const order = (x: { n: number; offset: number }) => (x.n > 0 ? x.n : 10_000) * 100_000 + x.offset;
     const mine = order({ n: target.seasonNumber, offset: target.offset });
     const orders = all.map(order);
@@ -792,21 +796,21 @@ export class CatalogueImporter {
         episodeOffset = first.episode - 1;
       }
       for (const [provider, id] of [["anilist", e.anilistId], ["kitsu", e.kitsuId], ["mal", e.malId], ["anidb", e.anidbId]] as const) {
-        if (id) rows.push({ provider, externalId: String(id), titleId, seasonId, episodeOffset });
+        if (id) rows.push({ source: provider, sourceId: String(id), titleId, seasonId, episodeOffset });
       }
     }
     if (!rows.length) return;
     await tx
       .insert(titleLinks)
-      .values(uniqueBy(rows, (r) => `${r.provider}:${r.externalId}`))
+      .values(uniqueBy(rows, (r) => `${r.source}:${r.sourceId}`))
       .onConflictDoUpdate({
-        target: [titleLinks.provider, titleLinks.externalId],
+        target: [titleLinks.source, titleLinks.sourceId],
         set: { seasonId: sql`excluded.season_id`, episodeOffset: sql`excluded.episode_offset` },
         setWhere: sql`${titleLinks.titleId} = excluded.title_id`,
       });
     // An entry that moved to another season takes what it said of a season with it (its next fetch says it again).
     await tx.execute(sql`DELETE FROM season_sources ss USING title_links l, seasons s
-      WHERE s.id = ss.season_id AND s.title_id = ${titleId} AND l.title_id = ${titleId} AND l.provider = ss.provider AND l.external_id = ss.external_id
+      WHERE s.id = ss.season_id AND s.title_id = ${titleId} AND l.title_id = ${titleId} AND l.source = ss.provider AND l.source_id = ss.external_id
         AND l.season_id IS DISTINCT FROM ss.season_id`);
   }
 
@@ -869,7 +873,7 @@ export class CatalogueImporter {
     await tx
       .update(titleLinks)
       .set({ fetchedAt: Date.now(), refreshAfter: refreshAt })
-      .where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)));
+      .where(and(eq(titleLinks.source, provider), eq(titleLinks.sourceId, externalId)));
   }
 
   // MARK: - People
@@ -891,12 +895,8 @@ export class CatalogueImporter {
         detailsAt: now,
         refreshAfter: now + 30 * DAY,
       };
-      const [row] = await tx
-        .insert(people)
-        .values({ tmdbId: p.id, ...details })
-        .onConflictDoUpdate({ target: people.tmdbId, set: details })
-        .returning({ id: people.id });
-      const personId = row!.id;
+      const personId = (await this.peopleFor(tx, [{ id: p.id, name: p.name, profile_path: p.profile_path }])).get(p.id)!;
+      await tx.update(people).set(details).where(eq(people.id, personId));
       const bios = uniqueBy(
         (p.translations?.translations ?? []).map((t) => ({ personId, language: `${t.iso_639_1}-${t.iso_3166_1}`, biography: t.data.biography || null })).filter((t) => t.language !== "en-US" && t.biography),
         (t) => t.language,
@@ -961,15 +961,15 @@ export class CatalogueImporter {
   async seasonInLanguage(tmdb: Tmdb, seasonId: string, showTmdbId: number, seasonNumber: number, language: string) {
     // The TMDB seasons it's made of (its tmdb_season links), each from where its stretch starts; just TMDB's of its number without any.
     const links = await this.db
-      .select({ externalId: titleLinks.externalId, offset: titleLinks.episodeOffset, titleId: titleLinks.titleId })
+      .select({ sourceId: titleLinks.sourceId, offset: titleLinks.episodeOffset, titleId: titleLinks.titleId })
       .from(titleLinks)
-      .where(and(eq(titleLinks.seasonId, seasonId), eq(titleLinks.provider, TMDB_SEASON)));
+      .where(and(eq(titleLinks.seasonId, seasonId), eq(titleLinks.source, TMDB_SEASON)));
     const stretches: SeasonPart[] = links.flatMap((l) => {
-      const at = parseSeasonLink(l.externalId);
+      const at = parseSeasonLink(l.sourceId);
       return at ? [{ tmdbSeason: at.tmdbSeason, from: at.from, season: seasonNumber, offset: l.offset }] : [];
     });
     if (!stretches.length) stretches.push({ tmdbSeason: seasonNumber, from: 1, season: seasonNumber, offset: 0 });
-    const layout = links[0] ? ((await storedLayout(this.db, links[0].titleId)) ?? tmdbLayout([])) : tmdbLayout([]);
+    const layout = links[0]?.titleId ? ((await storedLayout(this.db, links[0].titleId)) ?? tmdbLayout([])) : tmdbLayout([]);
     type Answer = { name?: string; overview?: string; episodes?: { id: number; episode_number: number; name?: string; overview?: string }[] };
     const answers = await Promise.all(stretches.map(async (p) => ({ p, d: await tmdb.inLanguage<Answer>(`/tv/${showTmdbId}/season/${p.tmdbSeason}`) })));
     // The season's own name and overview are TMDB's for the stretch it starts with, and the name only for ours of its number.
@@ -981,8 +981,12 @@ export class CatalogueImporter {
         .insert(seasonTranslations)
         .values({ seasonId, language, name, overview: lead?.d.overview || null, fetchedAt: now, episodesAt: now })
         .onConflictDoUpdate({ target: [seasonTranslations.seasonId, seasonTranslations.language], set: { name: sql`excluded.name`, overview: sql`excluded.overview`, fetchedAt: now, episodesAt: now } });
-      const own = await tx.select({ id: episodes.id, tmdbId: episodes.tmdbId, episodeNumber: episodes.episodeNumber }).from(episodes).where(eq(episodes.seasonId, seasonId));
-      const byTmdb = new Map(own.filter((e) => e.tmdbId !== null).map((e) => [e.tmdbId!, e.id]));
+      const own = await tx
+        .select({ id: episodes.id, tmdbId: titleLinks.sourceId, episodeNumber: episodes.episodeNumber })
+        .from(episodes)
+        .leftJoin(titleLinks, and(eq(titleLinks.episodeId, episodes.id), eq(titleLinks.source, "tmdb_episode")))
+        .where(eq(episodes.seasonId, seasonId));
+      const byTmdb = new Map(own.filter((e) => e.tmdbId !== null).map((e) => [Number(e.tmdbId), e.id]));
       const byNumber = new Map(own.map((e) => [e.episodeNumber, e.id]));
       const rows = uniqueBy(
         answers.flatMap(({ p, d }) =>
@@ -1005,22 +1009,8 @@ export class CatalogueImporter {
   /** TMDB's genres for films or shows: which they are, in English, and their names in `language`. */
   async genresIn(tmdb: Tmdb, type: "movie" | "tv", language: string) {
     const [english, local] = await Promise.all([tmdb.catalogueGenres(type), language === "en-US" ? null : tmdb.inLanguage<{ genres: { id: number; name: string }[] }>(`/genre/${type}/list`)]);
-    const onList = type === "movie" ? { tmdbMovieList: true } : { tmdbShowList: true };
     await this.db.transaction(async (tx) => {
-      const listed = uniqueBy(english.genres.map((g) => ({ ...g, slug: slugOf(g.name) })).filter((g) => g.slug), (g) => g.slug);
-      const ids = listed.map((g) => g.id);
-      const byTmdb = new Map(ids.length ? (await tx.select({ id: genres.id, tmdbId: genres.tmdbId }).from(genres).where(inArray(genres.tmdbId, ids))).map((g) => [g.tmdbId!, g.id]) : []);
-      // One TMDB renamed keeps its row (and its titles).
-      if (byTmdb.size) await tx.update(genres).set(onList).where(inArray(genres.id, [...byTmdb.values()]));
-      const fresh = listed.filter((g) => !byTmdb.has(g.id));
-      if (fresh.length) {
-        const made = await tx
-          .insert(genres)
-          .values(fresh.map((g) => ({ slug: g.slug, tmdbId: g.id, name: g.name, movie: type === "movie", show: type === "tv", ...onList })))
-          .onConflictDoUpdate({ target: genres.slug, set: { tmdbId: sql`coalesce(${genres.tmdbId}, excluded.tmdb_id)`, ...(type === "movie" ? { tmdbMovieList: true } : { tmdbShowList: true }) } })
-          .returning({ id: genres.id, tmdbId: genres.tmdbId });
-        for (const g of made) if (g.tmdbId !== null) byTmdb.set(g.tmdbId, g.id);
-      }
+      const byTmdb = await this.genresFor(tx, english.genres, type === "movie" ? "movie" : "show", { listed: true });
       const names = (local?.genres ?? []).flatMap((g) => (byTmdb.has(g.id) && g.name ? [{ genreId: byTmdb.get(g.id)!, language, name: g.name }] : []));
       if (names.length) await tx.insert(genreTranslations).values(uniqueBy(names, (n) => n.genreId)).onConflictDoUpdate({ target: [genreTranslations.genreId, genreTranslations.language], set: { name: sql`excluded.name` } });
       const now = Date.now();
@@ -1045,7 +1035,7 @@ export class CatalogueImporter {
     await this.retryOnce(() =>
       this.db.transaction(async (tx) => {
         const [titleId] = await this.stubs(tx, entries.slice(0, 1), language);
-        if (titleId) await tx.insert(titleLinks).values({ provider, externalId, titleId }).onConflictDoNothing();
+        if (titleId) await tx.insert(titleLinks).values({ source: provider, sourceId: externalId, titleId }).onConflictDoNothing();
       }),
     );
   }
@@ -1096,7 +1086,7 @@ export class CatalogueImporter {
     // Other sites' ids. One already given to another title stays with it.
     const ext = d.external_ids ?? {};
     const imdb = ext.imdb_id || d.imdb_id;
-    const links = [imdb ? { provider: "imdb", externalId: imdb } : null, ext.tvdb_id ? { provider: "tvdb", externalId: String(ext.tvdb_id) } : null].filter((l) => !!l);
+    const links = [imdb ? { source: "imdb", sourceId: imdb } : null, ext.tvdb_id ? { source: "tvdb", sourceId: String(ext.tvdb_id) } : null].filter((l) => !!l);
     if (links.length) await tx.insert(titleLinks).values(links.map((l) => ({ ...l, titleId }))).onConflictDoNothing();
 
     await this.setGenres(tx, titleId, kind, "tmdb", d.genres ?? []);
@@ -1169,7 +1159,7 @@ export class CatalogueImporter {
     }
     const id = uuidv7();
     await tx.insert(titles).values({ ...fields, id, detailLevel: "full", detailsAt: now, updatedAt: now });
-    const made = await tx.insert(titleLinks).values({ provider, externalId, titleId: id }).onConflictDoNothing().returning({ id: titleLinks.titleId });
+    const made = await tx.insert(titleLinks).values({ source: provider, sourceId: externalId, titleId: id }).onConflictDoNothing().returning({ id: titleLinks.id });
     if (!made.length) throw new MadeElsewhere();
     return id;
   }
@@ -1179,7 +1169,7 @@ export class CatalogueImporter {
       .select({ id: titles.id, dataSource: titles.dataSource })
       .from(titleLinks)
       .innerJoin(titles, eq(titles.id, titleLinks.titleId))
-      .where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)));
+      .where(and(eq(titleLinks.source, provider), eq(titleLinks.sourceId, externalId)));
     return row;
   }
 
@@ -1193,32 +1183,98 @@ export class CatalogueImporter {
   }
 
   private async upsertCollection(tx: Tx, c: NonNullable<TmdbCatalogueTitle["belongs_to_collection"]>) {
-    const [row] = await tx
-      .insert(collections)
-      .values({ tmdbId: c.id, name: c.name, posterPath: c.poster_path ?? null, backdropPath: c.backdrop_path ?? null })
-      .onConflictDoUpdate({ target: collections.tmdbId, set: { name: c.name, posterPath: c.poster_path ?? null, backdropPath: c.backdrop_path ?? null } })
-      .returning({ id: collections.id });
-    return row!.id;
+    const fields = { name: c.name, posterPath: c.poster_path ?? null, backdropPath: c.backdrop_path ?? null };
+    const known = (await linkedIds(tx, "tmdb_collection", [c.id], "collection")).get(String(c.id));
+    if (known) {
+      await tx.update(collections).set(fields).where(eq(collections.id, known));
+      return known;
+    }
+    const [row] = await tx.insert(collections).values(fields).returning({ id: collections.id });
+    const linked = await addLinks(tx, "tmdb_collection", "collection", [{ sourceId: c.id, id: row!.id }]);
+    if (linked.size) return row!.id;
+    // Linked by another server meanwhile: that one is used.
+    await tx.delete(collections).where(eq(collections.id, row!.id));
+    return (await linkedIds(tx, "tmdb_collection", [c.id], "collection")).get(String(c.id))!;
   }
 
   /** A source's genres for a title, by name (one row per slug, whoever named it first), with TMDB's id when it has one. */
   private async setGenres(tx: Tx, titleId: string, kind: TitleKind, provider: Exclude<SourceProvider, "manual">, list: { id?: number; name: string }[]) {
     await tx.delete(titleGenres).where(and(eq(titleGenres.titleId, titleId), eq(titleGenres.provider, provider)));
+    const ids = [...new Set((await this.genresFor(tx, list, kind)).values())];
+    if (ids.length) await tx.insert(titleGenres).values(ids.map((genreId) => ({ titleId, genreId, provider }))).onConflictDoNothing();
+  }
+
+  /**
+   * Genres by name, one row a slug (whoever named it first), each linked to its TMDB id when
+   * it has one: the genres' ids here by TMDB's id, or by slug for one without. `listed`: on
+   * the source's list of film or show genres (what the genre pages offer).
+   */
+  private async genresFor(tx: Tx, list: { id?: number; name: string }[], kind: TitleKind, opts: { listed?: boolean } = {}): Promise<Map<number | string, string>> {
+    const out = new Map<number | string, string>();
     const named = uniqueBy(list.map((g) => ({ ...g, slug: slugOf(g.name) })).filter((g) => g.slug), (g) => g.slug);
-    if (!named.length) return;
-    const rows = await tx
-      .insert(genres)
-      .values(named.map((g) => ({ slug: g.slug, tmdbId: g.id ?? null, name: g.name, movie: kind === "movie", show: kind === "show" })))
-      .onConflictDoUpdate({
-        target: genres.slug,
-        set: {
-          tmdbId: sql`coalesce(${genres.tmdbId}, excluded.tmdb_id)`,
-          movie: sql`${genres.movie} OR excluded.movie`,
-          show: sql`${genres.show} OR excluded.show`,
-        },
-      })
-      .returning({ id: genres.id });
-    await tx.insert(titleGenres).values(rows.map((g) => ({ titleId, genreId: g.id, provider }))).onConflictDoNothing();
+    if (!named.length) return out;
+    // One TMDB renamed keeps its row (and its titles).
+    const known = await linkedIds(tx, "tmdb_genre", named.flatMap((g) => (g.id ? [g.id] : [])), "genre");
+    const flags = { movie: kind === "movie", show: kind === "show", ...(opts.listed ? (kind === "movie" ? { movieList: true } : { showList: true }) : {}) };
+    const fresh = named.filter((g) => !(g.id && known.has(String(g.id))));
+    const made = fresh.length
+      ? await tx
+          .insert(genres)
+          .values(fresh.map((g) => ({ slug: g.slug, name: g.name, ...flags })))
+          .onConflictDoUpdate({
+            target: genres.slug,
+            set: {
+              movie: sql`${genres.movie} OR excluded.movie`,
+              show: sql`${genres.show} OR excluded.show`,
+              movieList: sql`${genres.movieList} OR excluded.movie_list`,
+              showList: sql`${genres.showList} OR excluded.show_list`,
+            },
+          })
+          .returning({ id: genres.id, slug: genres.slug })
+      : [];
+    const bySlug = new Map(made.map((g) => [g.slug, g.id]));
+    const toLink = fresh.flatMap((g) => (g.id && bySlug.has(g.slug) ? [{ sourceId: g.id, id: bySlug.get(g.slug)! }] : []));
+    if (toLink.length) await addLinks(tx, "tmdb_genre", "genre", toLink);
+    const linked = known.size ? [...known.values()] : [];
+    if (linked.length) {
+      const set = { ...(kind === "movie" ? { movie: true } : { show: true }), ...(opts.listed ? (kind === "movie" ? { movieList: true } : { showList: true }) : {}) };
+      await tx.update(genres).set(set).where(inArray(genres.id, linked));
+    }
+    for (const g of named) {
+      const id = (g.id && known.get(String(g.id))) || bySlug.get(g.slug);
+      if (id) out.set(g.id ?? g.slug, id);
+    }
+    return out;
+  }
+
+  /**
+   * People by their TMDB ids, linked: the ones known keep their rows (their names and
+   * pictures brought up to date), the rest are made. Ours by TMDB's id.
+   */
+  private async peopleFor(tx: Tx, list: { id: number; name: string; profile_path?: string | null }[]): Promise<Map<number, string>> {
+    const unique = uniqueBy(list, (p) => p.id);
+    const out = new Map<number, string>();
+    if (!unique.length) return out;
+    const known = await linkedIds(tx, "tmdb_person", unique.map((p) => p.id), "person");
+    const update = unique.filter((p) => known.has(String(p.id)));
+    for (let i = 0; i < update.length; i += 500) {
+      const rows = update.slice(i, i + 500).map((p) => sql`(${known.get(String(p.id))!}::uuid, ${p.name}::text, ${p.profile_path ?? null}::text)`);
+      await tx.execute(sql`UPDATE people SET name = v.name, profile_path = v.profile FROM (VALUES ${sql.join(rows, sql`, `)}) AS v(id, name, profile) WHERE people.id = v.id`);
+    }
+    const fresh = unique.filter((p) => !known.has(String(p.id))).map((p) => ({ ...p, personId: uuidv7() }));
+    for (let i = 0; i < fresh.length; i += 500) await tx.insert(people).values(fresh.slice(i, i + 500).map((p) => ({ id: p.personId, name: p.name, profilePath: p.profile_path ?? null })));
+    const linked = await addLinks(tx, "tmdb_person", "person", fresh.map((p) => ({ sourceId: p.id, id: p.personId })));
+    // Linked by another server meanwhile: that one is used.
+    const lost = fresh.filter((p) => !linked.has(String(p.id)));
+    if (lost.length) {
+      await tx.delete(people).where(inArray(people.id, lost.map((p) => p.personId)));
+      for (const [sourceId, id] of await linkedIds(tx, "tmdb_person", lost.map((p) => p.id), "person")) known.set(sourceId, id);
+    }
+    for (const p of unique) {
+      const id = known.get(String(p.id)) ?? linked.get(String(p.id));
+      if (id) out.set(p.id, id);
+    }
+    return out;
   }
 
   private async setCredits(tx: Tx, titleId: string, d: TmdbCatalogueTitle) {
@@ -1227,12 +1283,7 @@ export class CatalogueImporter {
     const crew = [...(d.created_by ?? []).map((p) => ({ ...p, job: "Creator", department: "Writing" })), ...(d.credits?.crew ?? []).filter((c) => CREW_JOBS.has(c.job))];
     const everyone = uniqueBy([...cast, ...crew], (p) => p.id);
     if (!everyone.length) return;
-    const rows = await tx
-      .insert(people)
-      .values(everyone.map((p) => ({ tmdbId: p.id, name: p.name, profilePath: p.profile_path ?? null })))
-      .onConflictDoUpdate({ target: people.tmdbId, set: { name: sql`excluded.name`, profilePath: sql`excluded.profile_path` } })
-      .returning({ id: people.id, tmdbId: people.tmdbId });
-    const personOf = new Map(rows.map((r) => [r.tmdbId, r.id]));
+    const personOf = await this.peopleFor(tx, everyone);
     const values = [
       ...cast.map((p, ord) => ({ titleId, role: "cast" as const, ord, personId: personOf.get(p.id)!, character: p.character || null, job: null, department: null })),
       ...crew.map((p, ord) => ({ titleId, role: "crew" as const, ord, personId: personOf.get(p.id)!, character: null, job: p.job, department: p.department ?? null })),
@@ -1264,13 +1315,13 @@ export class CatalogueImporter {
       const byProvider = (["movie", "show"] as const)
         .map((kind) => [providerOf(kind), unique.filter((e) => e.kind === kind).map((e) => String(e.item.id))] as const)
         .filter(([, ids]) => ids.length)
-        .map(([provider, ids]) => and(eq(titleLinks.provider, provider), inArray(titleLinks.externalId, ids)));
+        .map(([provider, ids]) => and(eq(titleLinks.source, provider), inArray(titleLinks.sourceId, ids)));
       const rows = await tx
-        .select({ provider: titleLinks.provider, externalId: titleLinks.externalId, id: titleLinks.titleId, level: titles.detailLevel, dataSource: titles.dataSource })
+        .select({ source: titleLinks.source, sourceId: titleLinks.sourceId, id: titleLinks.titleId, level: titles.detailLevel, dataSource: titles.dataSource })
         .from(titleLinks)
         .innerJoin(titles, eq(titles.id, titleLinks.titleId))
         .where(or(...byProvider));
-      return new Map(rows.map((r) => [`${r.provider}:${r.externalId}`, r]));
+      return new Map(rows.map((r) => [`${r.source}:${r.sourceId}`, r]));
     };
     const first = await look();
     let known = first;
@@ -1286,7 +1337,7 @@ export class CatalogueImporter {
         .onConflictDoNothing();
       const linked = await tx
         .insert(titleLinks)
-        .values(made.map((m) => ({ provider: providerOf(m.kind), externalId: String(m.item.id), titleId: m.id })))
+        .values(made.map((m) => ({ source: providerOf(m.kind), sourceId: String(m.item.id), titleId: m.id })))
         .onConflictDoNothing()
         .returning({ titleId: titleLinks.titleId });
       const kept = new Set(linked.map((l) => l.titleId));
@@ -1321,14 +1372,14 @@ export class CatalogueImporter {
       const rows = unique
         .map((e) => ({ e, row: known.get(keyOf(e)) }))
         .filter(({ row }) => row?.level === "stub" && row.dataSource === "tmdb")
-        .map(({ e, row }) => ({ titleId: row!.id, language, title: e.item.title || e.item.name || null, overview: e.item.overview || null }));
+        .map(({ e, row }) => ({ titleId: row!.id!, language, title: e.item.title || e.item.name || null, overview: e.item.overview || null }));
       if (rows.length)
         await tx
           .insert(titleTranslations)
           .values(rows)
           .onConflictDoUpdate({ target: [titleTranslations.titleId, titleTranslations.language], set: { title: sql`excluded.title`, overview: sql`excluded.overview` } });
     }
-    return entries.map((e) => known.get(keyOf(e))!.id);
+    return entries.map((e) => known.get(keyOf(e))!.id!);
   }
 
   /**
@@ -1378,20 +1429,10 @@ export class CatalogueImporter {
   private async stubGenres(tx: Tx, made: { id: string; kind: TitleKind; item: TmdbListItem }[]) {
     const wanted = [...new Set(made.flatMap((m) => m.item.genre_ids ?? []))];
     if (!wanted.length) return;
-    const byTmdb = new Map((await tx.select({ id: genres.id, tmdbId: genres.tmdbId }).from(genres).where(inArray(genres.tmdbId, wanted))).map((g) => [g.tmdbId!, g.id]));
-    const unknown = wanted.filter((id) => !byTmdb.has(id) && TMDB_GENRES[id]);
-    if (unknown.length) {
-      const kinds = (id: number) => ({ movie: made.some((m) => m.kind === "movie" && m.item.genre_ids?.includes(id)), show: made.some((m) => m.kind === "show" && m.item.genre_ids?.includes(id)) });
-      const rows = await tx
-        .insert(genres)
-        .values(unknown.map((id) => ({ slug: slugOf(TMDB_GENRES[id]!), tmdbId: id, name: TMDB_GENRES[id]!, ...kinds(id) })))
-        .onConflictDoUpdate({ target: genres.slug, set: { tmdbId: sql`coalesce(${genres.tmdbId}, excluded.tmdb_id)`, movie: sql`${genres.movie} OR excluded.movie`, show: sql`${genres.show} OR excluded.show` } })
-        .returning({ id: genres.id, slug: genres.slug });
-      const bySlug = new Map(rows.map((r) => [r.slug, r.id]));
-      for (const id of unknown) {
-        const genreId = bySlug.get(slugOf(TMDB_GENRES[id]!));
-        if (genreId) byTmdb.set(id, genreId);
-      }
+    const byTmdb = new Map<number, string>();
+    for (const kind of ["movie", "show"] as const) {
+      const named = wanted.filter((id) => TMDB_GENRES[id] && made.some((m) => m.kind === kind && m.item.genre_ids?.includes(id))).map((id) => ({ id, name: TMDB_GENRES[id]! }));
+      for (const [id, genreId] of await this.genresFor(tx, named, kind)) if (typeof id === "number") byTmdb.set(id, genreId);
     }
     const links = made.flatMap((m) => [...new Set(m.item.genre_ids ?? [])].flatMap((g) => (byTmdb.has(g) ? [{ titleId: m.id, genreId: byTmdb.get(g)!, provider: "tmdb" as const }] : [])));
     if (links.length) await tx.insert(titleGenres).values(links).onConflictDoNothing();
@@ -1400,10 +1441,10 @@ export class CatalogueImporter {
   private async writeSeasons(tx: Tx, titleId: string, d: TmdbCatalogueTitle, seasonList: TmdbCatalogueSeason[], layout: SeasonLayout) {
     // TMDB sometimes moves episodes, swapping numbers on the way: its episodes here step out
     // of the way first, then each goes where TMDB says. Any TMDB no longer has are removed.
-    await tx.execute(sql`UPDATE episodes SET episode_number = -episode_number - 1 WHERE title_id = ${titleId} AND tmdb_id IS NOT NULL`);
+    await tx.execute(sql`UPDATE episodes SET episode_number = -episode_number - 1 WHERE title_id = ${titleId} AND id IN (${tmdbEpisodes(titleId)})`);
     const listed = new Map((d.seasons ?? []).map((s) => [s.season_number, s]));
     for (const s of seasonList) await this.writeSeason(tx, titleId, s, listed.get(s.season_number), layout.partsOf(s.season_number));
-    await tx.execute(sql`DELETE FROM episodes WHERE title_id = ${titleId} AND tmdb_id IS NOT NULL AND episode_number < 0`);
+    await tx.execute(sql`DELETE FROM episodes WHERE title_id = ${titleId} AND id IN (${tmdbEpisodes(titleId)}) AND episode_number < 0`);
     const at = async (e: { season_number: number; episode_number: number } | null | undefined) => {
       const place = e && layout.place(e.season_number, e.episode_number);
       if (!place) return null;
@@ -1455,19 +1496,25 @@ export class CatalogueImporter {
       if (!e || !place) return null;
       const [season] = await tx.select({ id: seasons.id }).from(seasons).where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, place.season)));
       if (!season) return null;
-      const [here] = await tx.select({ id: episodes.id, tmdbId: episodes.tmdbId }).from(episodes).where(and(eq(episodes.seasonId, season.id), eq(episodes.episodeNumber, place.episode)));
+      const [here] = await tx
+        .select({ id: episodes.id, tmdbId: titleLinks.sourceId })
+        .from(episodes)
+        .leftJoin(titleLinks, and(eq(titleLinks.episodeId, episodes.id), eq(titleLinks.source, "tmdb_episode")))
+        .where(and(eq(episodes.seasonId, season.id), eq(episodes.episodeNumber, place.episode)));
       const fields = { name: e.name || null, overview: e.overview || null, airDate: e.air_date || null, runtimeMin: e.runtime ?? null, stillPath: e.still_path ?? null, voteAverage: e.vote_average ?? null };
       const source = (episodeId: string) => this.keepEpisodeSources(tx, "tmdb", null, [{ episodeId, externalId: e.id ? String(e.id) : "", ...fields }]);
       if (here) {
         // The season's own fill keeps it up to date; until then, what the show says of it.
-        if (here.tmdbId === null || here.tmdbId === e.id) {
-          await tx.update(episodes).set({ ...fields, tmdbId: e.id ?? here.tmdbId }).where(eq(episodes.id, here.id));
+        if (here.tmdbId === null || here.tmdbId === String(e.id)) {
+          await tx.update(episodes).set(fields).where(eq(episodes.id, here.id));
+          if (here.tmdbId === null && e.id) await addLinks(tx, "tmdb_episode", "episode", [{ sourceId: e.id, id: here.id, titleId }]);
           await source(here.id);
         }
         return here.id;
       }
-      if (e.id && (await tx.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, e.id))).length) return null; // renumbered: the season's fill sorts it out
-      const [made] = await tx.insert(episodes).values({ titleId, seasonId: season.id, episodeNumber: place.episode, tmdbId: e.id ?? null, ...fields }).returning({ id: episodes.id });
+      if (e.id && (await linkedIds(tx, "tmdb_episode", [e.id], "episode")).size) return null; // renumbered: the season's fill sorts it out
+      const [made] = await tx.insert(episodes).values({ titleId, seasonId: season.id, episodeNumber: place.episode, ...fields }).returning({ id: episodes.id });
+      if (e.id) await addLinks(tx, "tmdb_episode", "episode", [{ sourceId: e.id, id: made!.id, titleId }]);
       await source(made!.id);
       return made!.id;
     };
@@ -1538,42 +1585,51 @@ export class CatalogueImporter {
 
   /** TMDB's episodes of one of our seasons, numbered there by `number`, with their TMDB sources and stills. */
   private async writeEpisodes(tx: Tx, titleId: string, seasonId: string, list: TmdbCatalogueSeason["episodes"], number: (e: TmdbCatalogueSeason["episodes"][number]) => number) {
-    // Episodes made before the show came from TMDB (by hand, or AniList's) become TMDB's.
-    await tx.execute(sql`UPDATE episodes SET tmdb_id = v.tmdb_id FROM (VALUES ${sql.join(list.map((e) => sql`(${number(e)}::int, ${e.id}::int)`), sql`, `)}) AS v(number, tmdb_id)
-      WHERE episodes.season_id = ${seasonId} AND episodes.episode_number = v.number AND episodes.tmdb_id IS NULL
-        AND NOT EXISTS (SELECT 1 FROM episodes taken WHERE taken.tmdb_id = v.tmdb_id)`);
-    const rows = await tx
-      .insert(episodes)
-      .values(
-        list.map((e) => ({
-          titleId,
-          seasonId,
-          episodeNumber: number(e),
-          tmdbId: e.id,
-          name: e.name || null,
-          overview: e.overview || null,
-          airDate: e.air_date || null,
-          runtimeMin: e.runtime ?? null,
-          stillPath: e.still_path ?? null,
-          voteAverage: e.vote_average ?? null,
-        })),
-      )
-      .onConflictDoUpdate({
-        target: episodes.tmdbId,
-        set: {
-          titleId,
-          seasonId,
-          episodeNumber: sql`excluded.episode_number`,
-          name: sql`excluded.name`,
-          overview: sql`excluded.overview`,
-          airDate: sql`excluded.air_date`,
-          runtimeMin: sql`excluded.runtime_min`,
-          stillPath: sql`excluded.still_path`,
-          voteAverage: sql`excluded.vote_average`,
-        },
-      })
-      .returning({ id: episodes.id, tmdbId: episodes.tmdbId });
-    const episodeOf = new Map(rows.map((r) => [r.tmdbId, r.id]));
+    if (!list.length) return;
+    // Which are here already, by their links.
+    const known = await linkedIds(tx, "tmdb_episode", list.map((e) => e.id), "episode");
+    // Episodes made before the show came from TMDB (by hand, or AniList's) become TMDB's: linked where TMDB puts its own.
+    const unknown = list.filter((e) => !known.has(String(e.id)));
+    if (unknown.length) {
+      const here = await tx
+        .select({ id: episodes.id, n: episodes.episodeNumber })
+        .from(episodes)
+        .where(
+          and(
+            eq(episodes.seasonId, seasonId),
+            inArray(episodes.episodeNumber, unknown.map(number)),
+            sql`NOT EXISTS (SELECT 1 FROM title_links l WHERE l.episode_id = ${episodes.id} AND l.source = 'tmdb_episode')`,
+          ),
+        );
+      const byNumber = new Map(here.map((r) => [r.n, r.id]));
+      const adopted = await addLinks(tx, "tmdb_episode", "episode", unknown.flatMap((e) => (byNumber.has(number(e)) ? [{ sourceId: e.id, id: byNumber.get(number(e))!, titleId }] : [])));
+      for (const [sourceId, id] of adopted) known.set(sourceId, id);
+    }
+    const fields = (e: TmdbCatalogueSeason["episodes"][number]) => ({
+      name: e.name || null,
+      overview: e.overview || null,
+      airDate: e.air_date || null,
+      runtimeMin: e.runtime ?? null,
+      stillPath: e.still_path ?? null,
+      voteAverage: e.vote_average ?? null,
+    });
+    // The ones here go where TMDB says, with what it says of them.
+    const update = list.filter((e) => known.has(String(e.id)));
+    for (let i = 0; i < update.length; i += 500) {
+      const rows = update.slice(i, i + 500).map((e) => {
+        const f = fields(e);
+        return sql`(${known.get(String(e.id))!}::uuid, ${number(e)}::int, ${f.name}::text, ${f.overview}::text, ${f.airDate}::date, ${f.runtimeMin}::int, ${f.stillPath}::text, ${f.voteAverage}::real)`;
+      });
+      await tx.execute(sql`UPDATE episodes SET title_id = ${titleId}, season_id = ${seasonId}, episode_number = v.number, name = v.name, overview = v.overview, air_date = v.air_date,
+          runtime_min = v.runtime_min, still_path = v.still_path, vote_average = v.vote_average
+        FROM (VALUES ${sql.join(rows, sql`, `)}) AS v(id, number, name, overview, air_date, runtime_min, still_path, vote_average) WHERE episodes.id = v.id`);
+    }
+    // The rest are made, and linked.
+    const fresh = list.filter((e) => !known.has(String(e.id))).map((e) => ({ e, id: uuidv7() }));
+    for (let i = 0; i < fresh.length; i += 500)
+      await tx.insert(episodes).values(fresh.slice(i, i + 500).map(({ e, id }) => ({ id, titleId, seasonId, episodeNumber: number(e), ...fields(e) })));
+    for (const [sourceId, id] of await addLinks(tx, "tmdb_episode", "episode", fresh.map(({ e, id }) => ({ sourceId: e.id, id, titleId })))) known.set(sourceId, id);
+    const episodeOf = new Map([...known].map(([sourceId, id]) => [Number(sourceId), id]));
     await this.keepEpisodeSources(
       tx,
       "tmdb",

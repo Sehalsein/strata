@@ -133,7 +133,7 @@ const CHUNK = 500;
  */
 export async function consolidate(tx: Tx, titleId: string, scope: { seasonId?: string; titleOnly?: boolean } = {}) {
   const links = await tx
-    .select({ provider: titleLinks.provider, externalId: titleLinks.externalId, episodeOffset: titleLinks.episodeOffset, refreshAfter: titleLinks.refreshAfter })
+    .select({ source: titleLinks.source, sourceId: titleLinks.sourceId, episodeOffset: titleLinks.episodeOffset, refreshAfter: titleLinks.refreshAfter })
     .from(titleLinks)
     .where(eq(titleLinks.titleId, titleId));
   const sources = await tx.select().from(titleSources).where(eq(titleSources.titleId, titleId));
@@ -142,8 +142,8 @@ export async function consolidate(tx: Tx, titleId: string, scope: { seasonId?: s
   let anime = title.isAnime;
 
   if (!scope.seasonId && sources.length) {
-    const merged = mergeTitle(sources, links.some((l) => ANIME_LINKS.has(l.provider)));
-    const fetched = links.filter((l) => FETCHED_LINKS[l.provider]);
+    const merged = mergeTitle(sources, links.some((l) => ANIME_LINKS.has(l.source)));
+    const fetched = links.filter((l) => FETCHED_LINKS[l.source]);
     const { title: name, originalTitle, ...rest } = merged;
     await tx
       .update(titles)
@@ -170,7 +170,7 @@ export async function consolidate(tx: Tx, titleId: string, scope: { seasonId?: s
       await tx.select().from(seasonSources).where(inArray(seasonSources.seasonId, ids)),
       await tx.select({ seasonId: episodes.seasonId, n: count() }).from(episodes).where(inArray(episodes.seasonId, ids)).groupBy(episodes.seasonId),
     ];
-    const offsets = new Map(links.map((l) => [`${l.provider}:${l.externalId}`, l.episodeOffset]));
+    const offsets = new Map(links.map((l) => [`${l.source}:${l.sourceId}`, l.episodeOffset]));
     const offsetOf = (s: SeasonSource) => (s.provider === "anilist" || s.provider === "kitsu" ? (offsets.get(`${s.provider}:${s.externalId}`) ?? 0) : 0);
     const bySeason = group(seasonSrc, (s) => s.seasonId);
     const countOf = new Map(rows.map((r) => [r.seasonId, r.n]));

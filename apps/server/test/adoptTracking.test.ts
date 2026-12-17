@@ -88,9 +88,9 @@ beforeAll(async () => {
     .returning({ id: episodes.id });
   [episode.s1e1, episode.s1e2, episode.a2e15] = eps.map((e) => e.id) as [string, string, string];
   await db.insert(titleLinks).values([
-    { provider: "tmdb_show", externalId: "100", titleId: SHOW },
-    { provider: "tmdb_movie", externalId: "200", titleId: FILM },
-    { provider: "anilist", externalId: "301", titleId: ANIME, seasonId: a2!.id, episodeOffset: 12 },
+    { source: "tmdb_show", sourceId: "100", titleId: SHOW },
+    { source: "tmdb_movie", sourceId: "200", titleId: FILM },
+    { source: "anilist", sourceId: "301", titleId: ANIME, seasonId: a2!.id, episodeOffset: 12 },
   ]);
 });
 afterAll(() => closeDatabase(db));

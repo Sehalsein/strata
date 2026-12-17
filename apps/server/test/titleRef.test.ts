@@ -216,8 +216,8 @@ describe("the API by catalogue id, and as apps from before them ask", () => {
     const anime = await editor.create({ kind: "show", title: "Hand-Kept Anime", isAnime: true });
     await editor.addSeason(anime, { seasonNumber: 1, episodes: 3 });
     await editor.addSeason(anime, { seasonNumber: 2, episodes: 3 });
-    await editor.addLink(anime, { provider: "anilist", externalId: "501", seasonNumber: 1 });
-    await editor.addLink(anime, { provider: "anilist", externalId: "502", seasonNumber: 2 });
+    await editor.addLink(anime, { source: "anilist", sourceId: "501", seasonNumber: 1 });
+    await editor.addLink(anime, { source: "anilist", sourceId: "502", seasonNumber: 2 });
     // Its links only name it: as fetched already, so opening it never waits on AniList (not here in tests).
     const later = Date.now() + 86_400_000;
     await server.services.db.update(titleLinks).set({ fetchedAt: Date.now(), refreshAfter: later }).where(eq(titleLinks.titleId, anime));
@@ -257,8 +257,8 @@ describe("the API by catalogue id, and as apps from before them ask", () => {
     const anime = await editor.create({ kind: "show", title: "Two-Season Anime", isAnime: true });
     await editor.addSeason(anime, { seasonNumber: 1, episodes: 2 });
     await editor.addSeason(anime, { seasonNumber: 2, episodes: 2 });
-    await editor.addLink(anime, { provider: "anilist", externalId: "601", seasonNumber: 1 });
-    await editor.addLink(anime, { provider: "anilist", externalId: "602", seasonNumber: 2 });
+    await editor.addLink(anime, { source: "anilist", sourceId: "601", seasonNumber: 1 });
+    await editor.addLink(anime, { source: "anilist", sourceId: "602", seasonNumber: 2 });
 
     // "anilist:show:601" season 2 episode 1: the second entry's first, the catalogue's S2E1.
     await json(await server.request("/api/progress", { method: "POST", token, json: { ref: "anilist:show:601", season: 2, episode: 1, positionMs: 60_000, durationMs: 1_400_000 } }));

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
 import { apiCache, episodes, episodeSources, imageFiles, images, seasons, skipLookups, titleLinks, titles, titleSources } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
@@ -16,6 +16,9 @@ import { sniffImage } from "../src/images/sniff";
 import { FetchOnce } from "../src/fetchOnce";
 import { MemoryLeases } from "../src/leases";
 import { jpeg, png } from "./pictures";
+
+/** Our episode TMDB names `tmdbId`, by its link. */
+const onTmdb = (tmdbId: number) => sql`${episodes.id} IN (SELECT episode_id FROM title_links WHERE source = 'tmdb_episode' AND source_id = ${String(tmdbId)})`;
 
 // MARK: - A TMDB stand-in
 
@@ -201,7 +204,7 @@ describe("importing from TMDB", () => {
     expect(title).toMatchObject({ kind: "show", dataSource: "tmdb", isAnime: true, title: "Frieren: Beyond Journey's End", detailLevel: "full", runtimeMin: 24 });
     const detail = await editor.get(id);
     // Its anime entries too, each at the season it is, and where TMDB's season sits here.
-    expect(detail.links.map((l) => `${l.provider}:${l.externalId}:${l.seasonNumber}`).sort()).toEqual([
+    expect(detail.links.map((l) => `${l.source}:${l.sourceId}:${l.seasonNumber}`).sort()).toEqual([
       "anilist:154587:1",
       "imdb:tt22248376:null",
       "kitsu:46474:1",
@@ -235,13 +238,17 @@ describe("importing from TMDB", () => {
     ]);
     for (const f of files) expect(store.files.has(f.storageKey!)).toBe(true);
     // Bleach came as a recommendation: a stub, to be filled when someone opens it.
-    const [bleach] = await db.select({ detailLevel: titles.detailLevel }).from(titleLinks).innerJoin(titles, eq(titles.id, titleLinks.titleId)).where(eq(titleLinks.externalId, "30984"));
+    const [bleach] = await db.select({ detailLevel: titles.detailLevel }).from(titleLinks).innerJoin(titles, eq(titles.id, titleLinks.titleId)).where(eq(titleLinks.sourceId, "30984"));
     expect(bleach?.detailLevel).toBe("stub");
   });
 
   test("a refresh keeps ids, follows TMDB's renumbering, and leaves fields someone set by hand", async () => {
     const id = (await editor.search({ q: "tmdb:209867" })).items[0]!.id;
-    const before = await db.select({ id: episodes.id, tmdbId: episodes.tmdbId, number: episodes.episodeNumber }).from(episodes).where(eq(episodes.titleId, id));
+    const before = await db
+      .select({ id: episodes.id, tmdbId: titleLinks.sourceId, number: episodes.episodeNumber })
+      .from(episodes)
+      .leftJoin(titleLinks, and(eq(titleLinks.episodeId, episodes.id), eq(titleLinks.source, "tmdb_episode")))
+      .where(eq(episodes.titleId, id));
     await editor.update(id, { overview: "Our own words." });
     expect((await editor.get(id)).locks).toEqual(["overview"]);
     // TMDB swaps the two episodes' numbers, adds one, and renames the show.
@@ -252,11 +259,15 @@ describe("importing from TMDB", () => {
     ];
     tmdbShowName = "Frieren";
     await importer.fromTmdb(tmdb, "show", 209867);
-    const after = await db.select({ id: episodes.id, tmdbId: episodes.tmdbId, number: episodes.episodeNumber }).from(episodes).where(eq(episodes.titleId, id));
+    const after = await db
+      .select({ id: episodes.id, tmdbId: titleLinks.sourceId, number: episodes.episodeNumber })
+      .from(episodes)
+      .leftJoin(titleLinks, and(eq(titleLinks.episodeId, episodes.id), eq(titleLinks.source, "tmdb_episode")))
+      .where(eq(episodes.titleId, id));
     const byTmdb = new Map(after.map((e) => [e.tmdbId, e]));
     for (const e of before) expect(byTmdb.get(e.tmdbId)!.id).toBe(e.id);
-    expect(byTmdb.get(501)!.number).toBe(2);
-    expect(byTmdb.get(502)!.number).toBe(1);
+    expect(byTmdb.get("501")!.number).toBe(2);
+    expect(byTmdb.get("502")!.number).toBe(1);
     expect(after).toHaveLength(3);
     const [title] = await db.select().from(titles).where(eq(titles.id, id));
     expect(title).toMatchObject({ title: "Frieren", overview: "Our own words." });
@@ -298,7 +309,7 @@ describe("a title from every site it's linked to", () => {
     expect(detail.title).toMatchObject({ title: "Frieren", dataSource: "tmdb" });
     expect(detail.genres.map((g) => g.slug).sort()).toEqual(["action-adventure", "animation"]);
     expect(detail.genreSources.filter((g) => g.provider === "anilist").map((g) => g.slug).sort()).toEqual(["adventure", "drama", "fantasy"]);
-    expect(detail.links.filter((l) => l.fetchedAt).map((l) => l.provider).sort()).toEqual(["anilist", "kitsu", "tmdb_show"]);
+    expect(detail.links.filter((l) => l.fetchedAt).map((l) => l.source).sort()).toEqual(["anilist", "kitsu", "tmdb_show"]);
   });
 
   test("a refresh fetches every link that's due, and the title is due when its soonest one is", async () => {
@@ -315,17 +326,17 @@ describe("a title from every site it's linked to", () => {
     expect(tmdbCalls).toBeGreaterThan(calls);
     const [title] = await db.select().from(titles).where(eq(titles.id, id));
     const links = await db.select().from(titleLinks).where(eq(titleLinks.titleId, id));
-    const due = links.filter((l) => ["tmdb_show", "anilist", "kitsu"].includes(l.provider)).map((l) => l.refreshAfter!);
+    const due = links.filter((l) => ["tmdb_show", "anilist", "kitsu"].includes(l.source)).map((l) => l.refreshAfter!);
     expect(due.every((d) => d > Date.now())).toBe(true);
     expect(title!.refreshAfter).toBe(Math.min(...due));
-    const [third] = await db.select().from(episodes).where(and(eq(episodes.titleId, id), eq(episodes.tmdbId, 503)));
+    const [third] = await db.select().from(episodes).where(and(eq(episodes.titleId, id), onTmdb(503)));
     expect(third!.overview).toBe("Kitsu's newer words.");
   });
 
   test("unlinking a site takes its details away with it", async () => {
     const id = (await editor.search({ q: "tmdb:209867" })).items[0]!.id;
     await editor.removeLink(id, "kitsu", "46474");
-    const [third] = await db.select().from(episodes).where(and(eq(episodes.titleId, id), eq(episodes.tmdbId, 503)));
+    const [third] = await db.select().from(episodes).where(and(eq(episodes.titleId, id), onTmdb(503)));
     expect(third!.overview).toBeNull();
     expect((await db.select().from(episodeSources).where(eq(episodeSources.provider, "kitsu"))).length).toBe(0);
     expect((await editor.get(id)).sources.map((s) => s.provider)).toEqual(["tmdb", "anilist"]);
@@ -337,7 +348,7 @@ describe("titles TMDB doesn't have", () => {
     const id = await importer.fromAnilist(999001);
     const detail = await editor.get(id);
     expect(detail.title).toMatchObject({ dataSource: "anilist", kind: "show", isAnime: true, title: "An Anime TMDB Lacks", originalTitle: "TMDBにないアニメ", overview: "A small show.\nNobody else lists it.", releaseDate: "2024-04-06", voteAverage: 7.1 });
-    expect(detail.links.map((l) => `${l.provider}:${l.externalId}:${l.seasonNumber}`).sort()).toEqual(["anilist:999001:1", "mal:55001:1"]);
+    expect(detail.links.map((l) => `${l.source}:${l.sourceId}:${l.seasonNumber}`).sort()).toEqual(["anilist:999001:1", "mal:55001:1"]);
     expect(detail.seasons).toMatchObject([{ seasonNumber: 1, episodes: 12 }]);
     expect(detail.images.map((i) => i.kind).sort()).toEqual(["banner", "poster"]);
     expect(detail.genres.map((g) => g.slug).sort()).toEqual(["action", "slice-of-life"]);
@@ -364,14 +375,14 @@ describe("titles TMDB doesn't have", () => {
   });
 
   test("one made by hand: its seasons and episodes, links, and no refreshing it", async () => {
-    const id = await editor.create({ kind: "show", title: "Fan Translation Only", isAnime: true, links: [{ provider: "anidb", externalId: "18000" }] });
+    const id = await editor.create({ kind: "show", title: "Fan Translation Only", isAnime: true, links: [{ source: "anidb", sourceId: "18000" }] });
     const seasonId = await editor.addSeason(id, { episodes: 3 });
     await editor.addEpisodes(seasonId, 2);
     expect((await editor.episodes(seasonId)).map((e) => e.episodeNumber)).toEqual([1, 2, 3, 4, 5]);
     await editor.update(id, { overview: "Only on a fansub site." });
     expect((await editor.get(id)).locks).toEqual([]); // nothing to lock against
-    await expect(editor.addLink(id, { provider: "imdb", externalId: "tt22248376" })).rejects.toThrow("already linked to “Frieren”");
-    await expect(editor.addLink(id, { provider: "imdb", externalId: "nope" })).rejects.toThrow("isn't a imdb id");
+    await expect(editor.addLink(id, { source: "imdb", sourceId: "tt22248376" })).rejects.toThrow("already linked to “Frieren”");
+    await expect(editor.addLink(id, { source: "imdb", sourceId: "nope" })).rejects.toThrow("isn't a imdb id");
     expect((await editor.search({ q: "fansub", source: "manual" })).total).toBe(0);
     expect((await editor.search({ q: "translation", source: "manual" })).items.map((t) => t.id)).toEqual([id]);
     expect((await editor.search({ q: "anidb:18000" })).items.map((t) => t.id)).toEqual([id]);

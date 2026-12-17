@@ -196,12 +196,12 @@ export function parseSeasonLink(externalId: string): { showId: number; tmdbSeaso
 /** The layout a title follows, from its `tmdb_season` links; null when it has none (TMDB's, as it was before they were kept). */
 export async function storedLayout(tx: Tx | Db, titleId: string): Promise<SeasonLayout | null> {
   const rows = await tx
-    .select({ externalId: titleLinks.externalId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
+    .select({ sourceId: titleLinks.sourceId, season: seasons.seasonNumber, offset: titleLinks.episodeOffset })
     .from(titleLinks)
     .innerJoin(seasons, eq(seasons.id, titleLinks.seasonId))
-    .where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.provider, TMDB_SEASON)));
+    .where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.source, TMDB_SEASON)));
   const parts = rows.flatMap((r) => {
-    const link = parseSeasonLink(r.externalId);
+    const link = parseSeasonLink(r.sourceId);
     return link ? [{ tmdbSeason: link.tmdbSeason, from: link.from, season: r.season, offset: r.offset }] : [];
   });
   return parts.length ? new SeasonLayout(parts) : null;
@@ -224,19 +224,19 @@ export async function keepLayout(tx: Tx, titleId: string, showId: number, layout
     .values(numbers.map((seasonNumber) => ({ titleId, seasonNumber })))
     .onConflictDoNothing();
   const ids = new Map((await tx.select({ id: seasons.id, n: seasons.seasonNumber }).from(seasons).where(and(eq(seasons.titleId, titleId), inArray(seasons.seasonNumber, numbers)))).map((s) => [s.n, s.id]));
-  const want = layout.parts.map((p) => ({ provider: TMDB_SEASON, externalId: seasonLinkId(showId, p), titleId, seasonId: ids.get(p.season)!, episodeOffset: p.offset }));
+  const want = layout.parts.map((p) => ({ source: TMDB_SEASON, sourceId: seasonLinkId(showId, p), titleId, seasonId: ids.get(p.season)!, episodeOffset: p.offset }));
   const have = await tx
-    .select({ externalId: titleLinks.externalId, seasonId: titleLinks.seasonId, episodeOffset: titleLinks.episodeOffset })
+    .select({ sourceId: titleLinks.sourceId, seasonId: titleLinks.seasonId, episodeOffset: titleLinks.episodeOffset })
     .from(titleLinks)
-    .where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.provider, TMDB_SEASON)));
-  const key = (l: { externalId: string; seasonId: string | null; episodeOffset: number }) => `${l.externalId}|${l.seasonId}|${l.episodeOffset}`;
+    .where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.source, TMDB_SEASON)));
+  const key = (l: { sourceId: string; seasonId: string | null; episodeOffset: number }) => `${l.sourceId}|${l.seasonId}|${l.episodeOffset}`;
   const kept = new Set(have.map(key));
   if (have.length === want.length && want.every((w) => kept.has(key(w)))) return moved;
-  await tx.delete(titleLinks).where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.provider, TMDB_SEASON)));
+  await tx.delete(titleLinks).where(and(eq(titleLinks.titleId, titleId), eq(titleLinks.source, TMDB_SEASON)));
   await tx
     .insert(titleLinks)
     .values(want)
-    .onConflictDoUpdate({ target: [titleLinks.provider, titleLinks.externalId], set: { titleId, seasonId: sql`excluded.season_id`, episodeOffset: sql`excluded.episode_offset` } });
+    .onConflictDoUpdate({ target: [titleLinks.source, titleLinks.sourceId], set: { titleId, seasonId: sql`excluded.season_id`, episodeOffset: sql`excluded.episode_offset` } });
   return moved;
 }
 

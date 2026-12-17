@@ -49,7 +49,7 @@ export function SeasonsTab({ detail }: { detail: CatalogueDetail }) {
 
   return (
     <div className="flex flex-col gap-4">
-      {detail.links.some((l) => l.provider === "tmdb_show") && <SeasonGroupingCard titleId={id} />}
+      {detail.links.some((l) => l.source === "tmdb_show") && <SeasonGroupingCard titleId={id} />}
       <Card>
         <CardHeader>
           <CardTitle>Seasons</CardTitle>

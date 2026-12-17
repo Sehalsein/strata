@@ -630,8 +630,9 @@ export interface ArtworkSlotInfo {
 }
 
 export interface CatalogueLink {
-  provider: string;
-  externalId: string;
+  /** The site and its id there: tmdb_show, "1399". */
+  source: string;
+  sourceId: string;
   seasonNumber: number | null;
   episodeOffset: number;
   /** For a site details come from (TMDB, AniList, Kitsu): when they last were, and are due again. */
@@ -725,7 +726,7 @@ export interface NewCatalogueTitle {
   releaseDate?: string | null;
   isAnime?: boolean;
   originalLanguage?: string | null;
-  links?: { provider: string; externalId: string }[];
+  links?: { source: string; sourceId: string }[];
 }
 
 /** Tracking from before catalogue ids, still to be moved (the back office's Status page). */

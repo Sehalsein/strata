@@ -28,7 +28,7 @@ import { SourcesTab } from "./sources-tab";
 /** The sites a title's details come from, by name ("TMDB and AniList"). */
 const sitesOf = (d: CatalogueDetail) => listOf(d.sources.filter((s) => s.provider !== "manual").map((s) => SOURCE_LABEL[s.provider]));
 /** Whether it's linked to any site details are fetched from. */
-const fetchable = (d: CatalogueDetail) => d.links.some((l) => FETCHED_LINKS[l.provider]);
+const fetchable = (d: CatalogueDetail) => d.links.some((l) => FETCHED_LINKS[l.source]);
 
 /** Everything about one title, to change. */
 export function TitleEditor({ id }: { id: string }) {

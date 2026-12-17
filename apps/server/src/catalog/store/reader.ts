@@ -1,4 +1,5 @@
-import { and, asc, eq, inArray, isNotNull, isNull, like, lt, or } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, like, lt, or } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "../../db";
 import {
   artworkPicks,
@@ -49,6 +50,9 @@ const providerOf = (kind: TitleKind) => (kind === "movie" ? "tmdb_movie" : "tmdb
 
 type Translation = { title: string | null; overview: string | null; tagline: string | null };
 type ListItem = TmdbListItem & { media_type: "movie" | "tv"; strata_id: string; adult?: boolean };
+/** Joins what `column` links to `id`'s link on TMDB (`source`): its TMDB id, for TMDB's shapes. */
+const tmdbLink = (column: AnyPgColumn, id: AnyPgColumn, source: string) => and(eq(column, id), eq(titleLinks.source, source));
+
 /** A title by its catalogue id, in TMDB's shape. */
 export type CatalogueTitle = ((TmdbMovie & { media_type: "movie" }) | (TmdbShow & { media_type: "tv" })) & { strata_id: string; adult?: boolean };
 
@@ -102,8 +106,8 @@ export class CatalogueReader {
       read: async () => {
         const [row] = await this.db.select({ refreshAfter: titles.refreshAfter }).from(titles).where(eq(titles.id, titleId));
         if (!row) throw new TmdbError("That title isn't in the catalog.", 404);
-        const links = (await this.db.select({ provider: titleLinks.provider, fetchedAt: titleLinks.fetchedAt }).from(titleLinks).where(eq(titleLinks.titleId, titleId))).filter(
-          (l) => FETCHED_LINKS[l.provider],
+        const links = (await this.db.select({ source: titleLinks.source, fetchedAt: titleLinks.fetchedAt }).from(titleLinks).where(eq(titleLinks.titleId, titleId))).filter(
+          (l) => FETCHED_LINKS[l.source],
         );
         // Made by hand, nothing to fetch it from.
         if (!links.length) return { value: true, fresh: true };
@@ -126,11 +130,11 @@ export class CatalogueReader {
   /** A catalogue title's TMDB id, if it's linked to TMDB. */
   private async tmdbIdOf(titleId: string): Promise<number | null> {
     const [row] = await this.db
-      .select({ externalId: titleLinks.externalId })
+      .select({ sourceId: titleLinks.sourceId })
       .from(titleLinks)
       .innerJoin(titles, eq(titles.id, titleLinks.titleId))
-      .where(and(eq(titleLinks.titleId, titleId), or(and(eq(titles.kind, "movie"), eq(titleLinks.provider, "tmdb_movie")), and(eq(titles.kind, "show"), eq(titleLinks.provider, "tmdb_show")))));
-    return row ? Number(row.externalId) : null;
+      .where(and(eq(titleLinks.titleId, titleId), or(and(eq(titles.kind, "movie"), eq(titleLinks.source, "tmdb_movie")), and(eq(titles.kind, "show"), eq(titleLinks.source, "tmdb_show")))));
+    return row ? Number(row.sourceId) : null;
   }
 
   /**
@@ -146,7 +150,7 @@ export class CatalogueReader {
         .select({ id: titles.id, fetchedAt: titleLinks.fetchedAt, refreshAfter: titles.refreshAfter })
         .from(titleLinks)
         .innerJoin(titles, eq(titles.id, titleLinks.titleId))
-        .where(and(eq(titleLinks.provider, providerOf(kind)), eq(titleLinks.externalId, String(tmdbId))));
+        .where(and(eq(titleLinks.source, providerOf(kind)), eq(titleLinks.sourceId, String(tmdbId))));
       return row;
     };
     return this.once.get(`title:${key}`, {
@@ -187,29 +191,37 @@ export class CatalogueReader {
     const [t] = await this.db.select().from(titles).where(eq(titles.id, titleId));
     if (!t) throw new TmdbError("That title isn't in the catalog.", 404);
     const [links, genreRows, creditRows, clips, releases, ratings, recommended, collection, local, art] = await Promise.all([
-      this.db.select({ provider: titleLinks.provider, externalId: titleLinks.externalId }).from(titleLinks).where(eq(titleLinks.titleId, titleId)),
+      this.db.select({ source: titleLinks.source, sourceId: titleLinks.sourceId }).from(titleLinks).where(eq(titleLinks.titleId, titleId)),
       this.db
-        .select({ id: genres.tmdbId, name: genres.name })
+        .select({ id: titleLinks.sourceId, name: genres.name })
         .from(titleGenres)
         .innerJoin(genres, eq(genres.id, titleGenres.genreId))
+        .leftJoin(titleLinks, tmdbLink(titleLinks.genreId, genres.id, "tmdb_genre"))
         .where(and(eq(titleGenres.titleId, titleId), ownGenres)),
       this.db
-        .select({ role: credits.role, ord: credits.ord, character: credits.character, job: credits.job, department: credits.department, tmdbId: people.tmdbId, name: people.name, profilePath: people.profilePath })
+        .select({ role: credits.role, ord: credits.ord, character: credits.character, job: credits.job, department: credits.department, tmdbId: titleLinks.sourceId, name: people.name, profilePath: people.profilePath })
         .from(credits)
         .innerJoin(people, eq(people.id, credits.personId))
+        .leftJoin(titleLinks, tmdbLink(titleLinks.personId, people.id, "tmdb_person"))
         .where(eq(credits.titleId, titleId))
         .orderBy(asc(credits.role), asc(credits.ord)),
       this.db.select().from(videos).where(eq(videos.titleId, titleId)).orderBy(asc(videos.ord)),
       t.kind === "movie" ? this.db.select().from(titleReleases).where(eq(titleReleases.titleId, titleId)) : Promise.resolve([]),
       this.db.select({ country: certifications.country, rating: certifications.rating }).from(certifications).where(and(eq(certifications.titleId, titleId), isNull(certifications.seasonId))),
       this.db.select({ id: recommendations.recommendedId }).from(recommendations).where(eq(recommendations.titleId, titleId)).orderBy(asc(recommendations.position)),
-      t.collectionId ? this.db.select().from(collections).where(eq(collections.id, t.collectionId)) : Promise.resolve([]),
+      t.collectionId
+        ? this.db
+            .select({ tmdbId: titleLinks.sourceId, name: collections.name, posterPath: collections.posterPath })
+            .from(collections)
+            .leftJoin(titleLinks, tmdbLink(titleLinks.collectionId, collections.id, "tmdb_collection"))
+            .where(eq(collections.id, t.collectionId))
+        : Promise.resolve([]),
       this.translations([titleId], language),
       this.artwork([titleId], ["poster", "cover_landscape", "logo"], language),
     ]);
     const tr = local.get(titleId);
     const pics = art.get(titleId) ?? {};
-    const link = (provider: string) => links.find((l) => l.provider === provider)?.externalId ?? null;
+    const link = (source: string) => links.find((l) => l.source === source)?.sourceId ?? null;
     const recs = await this.items(recommended.map((r) => r.id), language);
     const common = {
       id: tmdbId,
@@ -218,7 +230,7 @@ export class CatalogueReader {
       production_countries: (t.countries ?? []).map((code) => ({ iso_3166_1: code })),
       tagline: tr?.tagline || t.tagline || undefined,
       overview: tr?.overview || t.overview || "",
-      genres: genreRows.map((g) => ({ id: g.id ?? 0, name: g.name })),
+      genres: genreRows.map((g) => ({ id: Number(g.id ?? 0), name: g.name })),
       poster_path: pics.poster ? served(pics.poster) : t.posterPath,
       backdrop_path: pics.cover_landscape ? served(pics.cover_landscape) : t.backdropPath,
       vote_average: t.voteAverage ?? undefined,
@@ -226,8 +238,8 @@ export class CatalogueReader {
       popularity: t.popularity ?? undefined,
       adult: t.adult,
       credits: {
-        cast: creditRows.filter((c) => c.role === "cast").map((c) => ({ id: c.tmdbId ?? 0, name: c.name, character: c.character ?? undefined, profile_path: c.profilePath, order: c.ord })),
-        crew: creditRows.filter((c) => c.role === "crew").map((c) => ({ id: c.tmdbId ?? 0, name: c.name, job: c.job ?? "", department: c.department ?? undefined, profile_path: c.profilePath })),
+        cast: creditRows.filter((c) => c.role === "cast").map((c) => ({ id: Number(c.tmdbId ?? 0), name: c.name, character: c.character ?? undefined, profile_path: c.profilePath, order: c.ord })),
+        crew: creditRows.filter((c) => c.role === "crew").map((c) => ({ id: Number(c.tmdbId ?? 0), name: c.name, job: c.job ?? "", department: c.department ?? undefined, profile_path: c.profilePath })),
       },
       recommendations: { page: 1, results: recommended.map((r) => recs.get(r.id)).filter((i): i is ListItem => !!i), total_pages: 1, total_results: recommended.length },
       videos: { results: clips.map((v) => ({ key: v.key, site: v.site, type: v.type, official: v.official ?? undefined, name: v.name ?? "", published_at: v.publishedAt ? new Date(v.publishedAt).toISOString() : undefined })) },
@@ -242,7 +254,7 @@ export class CatalogueReader {
         original_title: t.originalTitle,
         release_date: t.releaseDate ?? undefined,
         runtime: t.runtimeMin,
-        belongs_to_collection: collection[0] ? { id: collection[0].tmdbId ?? 0, name: collection[0].name, poster_path: collection[0].posterPath } : null,
+        belongs_to_collection: collection[0] ? { id: Number(collection[0].tmdbId ?? 0), name: collection[0].name, poster_path: collection[0].posterPath } : null,
         release_dates: { results: releaseDates(releases, ratings) },
         external_ids: { imdb_id: link("imdb") },
       };
@@ -285,9 +297,10 @@ export class CatalogueReader {
     if (!ids.length) return new Map<string, TmdbEpisode & { strata_id: string; air_date?: string }>();
     const [rows, local] = await Promise.all([
       this.db
-        .select({ id: episodes.id, tmdbId: episodes.tmdbId, seasonNumber: seasons.seasonNumber, episodeNumber: episodes.episodeNumber, name: episodes.name, airDate: episodes.airDate, stillPath: episodes.stillPath, runtimeMin: episodes.runtimeMin })
+        .select({ id: episodes.id, tmdbId: titleLinks.sourceId, seasonNumber: seasons.seasonNumber, episodeNumber: episodes.episodeNumber, name: episodes.name, airDate: episodes.airDate, stillPath: episodes.stillPath, runtimeMin: episodes.runtimeMin })
         .from(episodes)
         .innerJoin(seasons, eq(seasons.id, episodes.seasonId))
+        .leftJoin(titleLinks, tmdbLink(titleLinks.episodeId, episodes.id, "tmdb_episode"))
         .where(inArray(episodes.id, ids)),
       this.episodeNames(ids, language),
     ]);
@@ -295,7 +308,7 @@ export class CatalogueReader {
       rows.map((e) => [
         e.id,
         {
-          id: e.tmdbId ?? 0,
+          id: Number(e.tmdbId ?? 0),
           strata_id: e.id,
           season_number: e.seasonNumber,
           episode_number: e.episodeNumber,
@@ -385,12 +398,13 @@ export class CatalogueReader {
       },
     });
     const rows = await this.db
-      .select({ id: genres.tmdbId, name: genres.name, local: genreTranslations.name })
+      .select({ id: titleLinks.sourceId, name: genres.name, local: genreTranslations.name })
       .from(genres)
+      .innerJoin(titleLinks, tmdbLink(titleLinks.genreId, genres.id, "tmdb_genre"))
       .leftJoin(genreTranslations, and(eq(genreTranslations.genreId, genres.id), eq(genreTranslations.language, language)))
-      .where(type === "movie" ? eq(genres.tmdbMovieList, true) : eq(genres.tmdbShowList, true));
+      .where(type === "movie" ? eq(genres.movieList, true) : eq(genres.showList, true));
     const order = collator(language);
-    return { genres: rows.filter((r) => r.id !== null).map((r) => ({ id: r.id!, name: r.local || r.name })).sort((a, b) => order.compare(a.name, b.name)) };
+    return { genres: rows.map((r) => ({ id: Number(r.id), name: r.local || r.name })).sort((a, b) => order.compare(a.name, b.name)) };
   }
 
   /**
@@ -402,7 +416,11 @@ export class CatalogueReader {
     const key = `person:${personTmdbId}`;
     const personId = await this.once.get(key, {
       read: async () => {
-        const [row] = await this.db.select({ id: people.id, detailsAt: people.detailsAt, refreshAfter: people.refreshAfter }).from(people).where(eq(people.tmdbId, personTmdbId));
+        const [row] = await this.db
+          .select({ id: people.id, detailsAt: people.detailsAt, refreshAfter: people.refreshAfter })
+          .from(people)
+          .innerJoin(titleLinks, tmdbLink(titleLinks.personId, people.id, "tmdb_person"))
+          .where(eq(titleLinks.sourceId, String(personTmdbId)));
         return row?.detailsAt ? { value: row.id, fresh: (row.refreshAfter ?? 0) > Date.now() } : undefined;
       },
       fetch: () => this.remembering(key, () => this.importer.fromTmdbPerson(tmdb, personTmdbId)),
@@ -465,8 +483,8 @@ export class CatalogueReader {
         .select({ titleId: titleLinks.titleId, kind: titles.kind })
         .from(titleLinks)
         .innerJoin(titles, eq(titles.id, titleLinks.titleId))
-        .where(and(eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)));
-      const item = row && (await this.items([row.titleId], language)).get(row.titleId);
+        .where(and(eq(titleLinks.source, provider), eq(titleLinks.sourceId, externalId)));
+      const item = row?.titleId ? (await this.items([row.titleId], language)).get(row.titleId) : undefined;
       return item ? { movie_results: row!.kind === "movie" ? [item] : [], tv_results: row!.kind === "show" ? [item] : [] } : null;
     };
     const known = await kept();
@@ -496,7 +514,7 @@ export class CatalogueReader {
           .from(titleLinks)
           .innerJoin(titles, eq(titles.id, titleLinks.titleId))
           .innerJoin(seasons, and(eq(seasons.titleId, titles.id), eq(seasons.seasonNumber, seasonNumber)))
-          .where(and(eq(titleLinks.provider, "tmdb_show"), eq(titleLinks.externalId, String(showTmdbId))));
+          .where(and(eq(titleLinks.source, "tmdb_show"), eq(titleLinks.sourceId, String(showTmdbId))));
         if (!row || row.detailsAt === null) return undefined;
         return { value: row.id, fresh: (row.refreshAfter ?? 0) > Date.now() };
       },
@@ -536,7 +554,12 @@ export class CatalogueReader {
     if (!season) throw new TmdbError("That season isn't in the catalog.", 404);
     if (!english(language) && tmdb && showTmdbId) await this.seasonInLanguage(tmdb, season, showTmdbId, language);
     const [rows, pictures, [local]] = await Promise.all([
-      this.db.select().from(episodes).where(eq(episodes.seasonId, seasonId)).orderBy(asc(episodes.episodeNumber)),
+      this.db
+        .select({ ...getTableColumns(episodes), tmdbId: titleLinks.sourceId })
+        .from(episodes)
+        .leftJoin(titleLinks, tmdbLink(titleLinks.episodeId, episodes.id, "tmdb_episode"))
+        .where(eq(episodes.seasonId, seasonId))
+        .orderBy(asc(episodes.episodeNumber)),
       // Pictures uploaded in the backoffice for the season or its episodes.
       this.db
         .select({ id: images.id, kind: images.kind, episodeId: images.episodeId })
@@ -564,7 +587,7 @@ export class CatalogueReader {
         const still = uploaded("still", e.id);
         const tr = names.get(e.id);
         return {
-          id: e.tmdbId ?? 0,
+          id: Number(e.tmdbId ?? 0),
           strata_id: e.id,
           season_number: season.seasonNumber,
           episode_number: e.episodeNumber,
@@ -644,18 +667,19 @@ export class CatalogueReader {
     const [rows, links, genreRows, local, art] = await Promise.all([
       this.db.select().from(titles).where(inArray(titles.id, unique)),
       this.db
-        .select({ titleId: titleLinks.titleId, provider: titleLinks.provider, externalId: titleLinks.externalId })
+        .select({ titleId: titleLinks.titleId, source: titleLinks.source, sourceId: titleLinks.sourceId })
         .from(titleLinks)
-        .where(and(inArray(titleLinks.titleId, unique), or(eq(titleLinks.provider, "tmdb_movie"), eq(titleLinks.provider, "tmdb_show")))),
+        .where(and(inArray(titleLinks.titleId, unique), or(eq(titleLinks.source, "tmdb_movie"), eq(titleLinks.source, "tmdb_show")))),
       this.db
-        .select({ titleId: titleGenres.titleId, id: genres.tmdbId })
+        .select({ titleId: titleGenres.titleId, id: titleLinks.sourceId })
         .from(titleGenres)
         .innerJoin(genres, eq(genres.id, titleGenres.genreId))
+        .innerJoin(titleLinks, tmdbLink(titleLinks.genreId, genres.id, "tmdb_genre"))
         .where(and(inArray(titleGenres.titleId, unique), ownGenres)),
       this.translations(unique, language),
       this.artwork(unique, ["poster", "cover_landscape"], language),
     ]);
-    const tmdbIdOf = new Map(links.filter((l) => l.provider === providerOf(rows.find((r) => r.id === l.titleId)?.kind ?? "movie")).map((l) => [l.titleId, Number(l.externalId)]));
+    const tmdbIdOf = new Map(links.filter((l) => l.source === providerOf(rows.find((r) => r.id === l.titleId)?.kind ?? "movie")).map((l) => [l.titleId, Number(l.sourceId)]));
     const out = new Map<string, ListItem>();
     for (const t of rows) {
       const tmdbId = tmdbIdOf.get(t.id) ?? 0;
@@ -675,7 +699,7 @@ export class CatalogueReader {
         vote_average: t.voteAverage ?? undefined,
         vote_count: t.voteCount ?? undefined,
         popularity: t.popularity ?? undefined,
-        genre_ids: genreRows.filter((g) => g.titleId === t.id && g.id !== null).map((g) => g.id!),
+        genre_ids: genreRows.filter((g) => g.titleId === t.id).map((g) => Number(g.id)),
         adult: t.adult,
       });
     }

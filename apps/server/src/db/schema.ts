@@ -533,10 +533,9 @@ export type TitleDataSource = "tmdb" | "anilist" | "kitsu" | "manual";
 /** Where one source of a title's details is from. `manual` is the backoffice's, and wins. */
 export type SourceProvider = "manual" | "tmdb" | "anilist" | "kitsu";
 
-/** A film series (TMDB's collections): "The Lord of the Rings Collection". */
+/** A film series: "The Lord of the Rings Collection". Its ids elsewhere are links (`titleLinks`). */
 export const collections = pgTable("collections", {
   id: id(),
-  tmdbId: integer("tmdb_id").unique(),
   name: text("name").notNull(),
   posterPath: text("poster_path"),
   backdropPath: text("backdrop_path"),
@@ -666,7 +665,6 @@ export const episodes = pgTable(
     episodeNumber: integer("episode_number").notNull(),
     /** For shows released numbered straight through (much anime). */
     absoluteNumber: integer("absolute_number"),
-    tmdbId: integer("tmdb_id").unique(),
     name: text("name"),
     overview: text("overview"),
     airDate: day("air_date"),
@@ -722,28 +720,43 @@ export const episodeSources = pgTable(
 );
 
 /**
- * Other sites' ids for a title: tmdb_movie, tmdb_show, imdb, tvdb, anilist, kitsu, mal,
- * anidb… A site that lists one season as a title of its own (AniList, Kitsu, MAL, add-on
- * catalogs) points at that season, its episode 1 being our episode `episodeOffset + 1`.
- * So does each stretch of a TMDB show's seasons (tmdb_season, "show:season" or
- * "show:season:first episode"): where TMDB's episodes are here, whatever the grouping.
- * The ones details come from (TMDB, AniList, Kitsu) note when they were last fetched, and
- * when they're due again.
+ * Where everything in the catalogue is on other sites: one row an id there (`source`, as
+ * tmdb_show, imdb, anilist, tmdb_person; `sourceId`, as "1399"), and what it is here.
+ * No other table holds another site's id.
+ *
+ * What it links is one of a title, a person, a genre or a collection. A title's link can
+ * name a place in it: a site that lists one season as a title of its own (AniList, Kitsu,
+ * MAL, add-on catalogs) points at that season, its episode 1 being our episode
+ * `episodeOffset + 1`; so does each stretch of a TMDB show's seasons (tmdb_season,
+ * "show:season" or "show:season:first episode"): where TMDB's episodes are here, whatever
+ * the grouping. An episode's (tmdb_episode) names the episode. The ones details are
+ * fetched from note when they were last fetched, and when they're due again.
  */
 export const titleLinks = pgTable(
   "title_links",
   {
-    provider: text("provider").notNull(),
-    externalId: text("external_id").notNull(),
-    titleId: uuid("title_id")
-      .notNull()
-      .references(() => titles.id, { onDelete: "cascade" }),
+    id: id(),
+    source: text("source").notNull(),
+    sourceId: text("source_id").notNull(),
+    titleId: uuid("title_id").references(() => titles.id, { onDelete: "cascade" }),
     seasonId: uuid("season_id").references(() => seasons.id, { onDelete: "cascade" }),
+    episodeId: uuid("episode_id").references(() => episodes.id, { onDelete: "cascade" }),
+    personId: uuid("person_id").references(() => people.id, { onDelete: "cascade" }),
+    genreId: uuid("genre_id").references(() => genres.id, { onDelete: "cascade" }),
+    collectionId: uuid("collection_id").references(() => collections.id, { onDelete: "cascade" }),
     episodeOffset: integer("episode_offset").notNull().default(0),
     fetchedAt: ms("fetched_at"),
     refreshAfter: ms("refresh_after"),
   },
-  (t) => [primaryKey({ columns: [t.provider, t.externalId] }), index("title_links_title").on(t.titleId), index("title_links_due").on(t.refreshAfter)],
+  (t) => [
+    unique("title_links_source").on(t.source, t.sourceId),
+    index("title_links_title").on(t.titleId),
+    index("title_links_due").on(t.refreshAfter),
+    index("title_links_episode").on(t.episodeId),
+    index("title_links_person").on(t.personId),
+    index("title_links_genre").on(t.genreId),
+    index("title_links_collection").on(t.collectionId),
+  ],
 );
 
 /**
@@ -851,13 +864,12 @@ export const titleTranslations = pgTable(
 export const genres = pgTable("genres", {
   id: id(),
   slug: text("slug").notNull().unique(),
-  tmdbId: integer("tmdb_id").unique(),
   name: text("name").notNull(),
   movie: boolean("movie").notNull().default(false),
   show: boolean("show").notNull().default(false),
-  /** On TMDB's list of film genres, and of show genres: what the genre pages offer. */
-  tmdbMovieList: boolean("tmdb_movie_list").notNull().default(false),
-  tmdbShowList: boolean("tmdb_show_list").notNull().default(false),
+  /** On a source's list of film genres, and of show genres: what the genre pages offer. */
+  movieList: boolean("movie_list").notNull().default(false),
+  showList: boolean("show_list").notNull().default(false),
 });
 
 export const genreTranslations = pgTable(
@@ -911,7 +923,6 @@ export const certifications = pgTable(
 /** Cast and crew. Known from a credit at first; the rest when someone opens them. */
 export const people = pgTable("people", {
   id: id(),
-  tmdbId: integer("tmdb_id").unique(),
   name: text("name").notNull(),
   biography: text("biography"),
   birthday: day("birthday"),
