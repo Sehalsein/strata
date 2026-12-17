@@ -408,6 +408,8 @@ describe("other sites' ids lead to the catalogue's", () => {
     expect(await ids.placeEpisode(place, 1)).toEqual({ season: 1, episode: 2 });
     expect(await ids.episodeAt(show, 1, 2)).toBe(lighthouse!.id);
     expect(await ids.placeEpisode(place, 2)).toEqual({ season: 2, episode: 1 });
+    // An entry among the specials (an OVA) stays there, however long season 1 is.
+    expect(await ids.placeEpisode({ titleId: show, season: 0, offset: 0 }, 3)).toEqual({ season: 0, episode: 3 });
     expect(await ids.episodeOn(show, "anilist", 1, 2)).toEqual({ id: 9001, episode: 1 });
     // The show's episode 1 is before the entry starts.
     expect(await ids.episodeOn(show, "anilist", 1, 1)).toBeNull();

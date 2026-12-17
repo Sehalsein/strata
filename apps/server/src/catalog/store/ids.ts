@@ -296,7 +296,7 @@ export class CatalogueIds {
    * Where an anime site's episode is in its title, numbered as the catalogue numbers it:
    * its entry's season from where the entry starts, running on into the seasons after when
    * the season is shorter than that (an entry the id list placed early); an entry for the
-   * whole show counts across its seasons.
+   * whole show counts across its seasons. An entry among the specials (season 0) stays there.
    */
   async placeEpisode(place: EntryPlace, episode: number): Promise<{ season: number; episode: number }> {
     const counts = (
@@ -308,6 +308,8 @@ export class CatalogueIds {
     ).filter((s) => s.n > 0);
     let season = place.season ?? counts[0]?.n ?? 1;
     let n = place.offset + episode;
+    // Specials stay specials: only the numbered seasons run on into each other.
+    if (season === 0) return { season: 0, episode: n };
     for (const s of counts) {
       if (s.n < season) continue;
       // The last season, or one whose length isn't known: the episode is there.
