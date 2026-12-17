@@ -1,4 +1,4 @@
-import type {
+import type { AdoptionLeft, AdoptionRun,
   StreamAddon,
   PageId,
   PageLayout,
@@ -126,6 +126,8 @@ export const api = {
   invitation: (invitationId: string) => request<InvitationInfo>("GET", `/invitations/${encodeURIComponent(invitationId)}`),
 
   status: () => request<AdminStatus>("GET", "/admin/status"),
+  adoption: () => request<AdoptionLeft>("GET", "/admin/adoption"),
+  runAdoption: () => request<AdoptionRun>("POST", "/admin/adoption/run"),
   settings: () => request<SettingsResponse>("GET", "/admin/settings"),
   updateSettings: (patch: Partial<Settings>) => request<{ settings: Settings }>("PATCH", "/admin/settings", patch),
   setSecret: (key: SecretKey, value: string | null) => request<{ ok: true }>("PUT", `/admin/secrets/${key}`, { value }),

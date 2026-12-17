@@ -277,7 +277,7 @@ export const files = pgTable(
     /** The episode, numbered as the catalogue numbers the show. */
     season: integer("season"),
     episode: integer("episode"),
-    /** A match from before catalogue ids, waiting for the adoptTracking job: the title's TMDB or AniList id and that site's numbering. */
+    /** A match from before catalogue ids, waiting to be moved from the back office (TrackingAdoption): the title's TMDB or AniList id and that site's numbering. */
     legacySource: text("legacy_source").$type<TitleSource>(),
     legacyTitleId: integer("legacy_title_id"),
     legacySeason: integer("legacy_season"),
@@ -313,7 +313,7 @@ export const torboxAdded = pgTable(
   (t) => [primaryKey({ columns: [t.organizationId, t.torrentId] })],
 );
 
-/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+/** From before catalogue ids: rows waiting to be moved from the back office (migration 15, TrackingAdoption). */
 export const legacyProgress = pgTable(
   "progress",
   {
@@ -347,7 +347,7 @@ export const legacyProgress = pgTable(
  * household's library), so Play goes back to it on every device. Its traits let the rest of
  * a show pick the episode's copy most like it.
  */
-/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+/** From before catalogue ids: rows waiting to be moved from the back office (migration 15, TrackingAdoption). */
 export const legacySourcePicks = pgTable(
   "source_picks",
   {
@@ -383,7 +383,7 @@ export const legacySourcePicks = pgTable(
 );
 
 /** Titles taken off Continue Watching / Next Up; they come back when watched again. */
-/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+/** From before catalogue ids: rows waiting to be moved from the back office (migration 15, TrackingAdoption). */
 export const legacyContinueHidden = pgTable(
   "continue_hidden",
   {
@@ -399,7 +399,7 @@ export const legacyContinueHidden = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.source, t.type, t.titleId] }), index("continue_hidden_catalogue_title").on(t.catalogueTitleId)],
 );
 
-/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+/** From before catalogue ids: rows waiting to be moved from the back office (migration 15, TrackingAdoption). */
 export const legacyWatchlist = pgTable(
   "watchlist",
   {
@@ -418,7 +418,7 @@ export const legacyWatchlist = pgTable(
 export type Rating = "down" | "up" | "love";
 
 /** What someone thought of a title: thumbs down, up, or love. "For you" leans on it. */
-/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+/** From before catalogue ids: rows waiting to be moved from the back office (migration 15, TrackingAdoption). */
 export const legacyRatings = pgTable(
   "ratings",
   {
@@ -436,7 +436,7 @@ export const legacyRatings = pgTable(
 );
 
 /** Titles someone asked to be reminded of when they come out (the calendar notifies them). */
-/** From before catalogue ids: rows waiting for the adoptTracking job (migration 15). */
+/** From before catalogue ids: rows waiting to be moved from the back office (migration 15, TrackingAdoption). */
 export const legacyReminders = pgTable(
   "reminders",
   {

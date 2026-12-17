@@ -137,7 +137,10 @@ test("rows naming titles the catalogue links move to its tables, and files are m
     { source: "tmdb", type: "show", id: 100 },
   ]);
 
+  expect(await adoption.left()).toEqual({ titles: 3, tmdbTitles: 2, rows: { progress: 4, myList: 1, ratings: 1, reminders: 1, hidden: 1, picks: 1, files: 4 } });
+
   expect(await adoption.run(tmdb)).toEqual({ titles: 3, rows: 12, gone: 0 });
+  expect(await adoption.left()).toEqual({ titles: 0, tmdbTitles: 0, rows: { progress: 0, myList: 0, ratings: 0, reminders: 0, hidden: 0, picks: 0, files: 0 } });
 
   const progress = await db.select({ itemId: watchProgress.itemId, titleId: watchProgress.titleId, episodeId: watchProgress.episodeId, positionMs: watchProgress.positionMs }).from(watchProgress).where(eq(watchProgress.userId, "u1"));
   expect(progress.sort((a, b) => a.positionMs - b.positionMs)).toEqual([
@@ -185,8 +188,8 @@ test("any other failure stops the run and leaves the rows for the next; without 
   expect(await adoption.waiting(10, false)).toEqual([]);
   expect(await adoption.run(keyless)).toEqual({ titles: 0, rows: 0, gone: 0 });
 
-  // TMDB fails on film 50: film 200, after it, waits too.
-  expect(await adoption.run(tmdb)).toEqual({ titles: 0, rows: 0, gone: 0 });
+  // TMDB fails on film 50: film 200, after it, waits too, and the run says why it stopped.
+  expect(await adoption.run(tmdb)).toEqual({ titles: 0, rows: 0, gone: 0, stopped: expect.stringContaining("Couldn't bring in TMDB's movie 50") });
   expect((await db.select({ id: legacyProgress.titleId }).from(legacyProgress)).map((r) => r.id).sort()).toEqual([200, 50]);
   expect(await db.select().from(watchProgress).where(eq(watchProgress.userId, "u2"))).toEqual([]);
 

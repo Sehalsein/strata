@@ -39,7 +39,7 @@ import { CatalogueEditor } from "./catalog/store/editor";
 import { CatalogueImporter } from "./catalog/store/importer";
 import { CatalogueReader } from "./catalog/store/reader";
 import { CatalogueIds } from "./catalog/store/ids";
-import { TrackingAdoption } from "./adoptTracking";
+import { TrackingAdoption, type AdoptionLeft, type AdoptionRun } from "./adoptTracking";
 
 const log = logger("server");
 const MINUTE = 60_000;
@@ -63,6 +63,8 @@ export interface Services {
   images: ImageCopies;
   /** The catalogue tables: the backoffice's view of them, imports from TMDB and AniList, and what the apps read. */
   catalogue: { editor: CatalogueEditor; importer: CatalogueImporter; reader: CatalogueReader; ids: CatalogueIds };
+  /** Tracking from before catalogue ids, still to be moved: what's left, and a run of it (the back office's Status page). */
+  adoption: { left: () => Promise<AdoptionLeft>; run: (opts: { limit?: number; budgetMs?: number }, asking?: Household) => Promise<AdoptionRun> };
   progress: ProgressStore;
   sessions: SessionManager;
   subtitles: SubtitleService;
@@ -183,19 +185,24 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   // Copies of the pictures titles show, and of any asked for before there was a copy.
   register("copyImages", () => imageCopies.copyWaiting());
   // Progress, My List, ratings, picked copies and library files from before titles were
-  // named by catalogue id: a few titles a run are placed in the catalogue (brought in with
-  // the first household's key that works) and their rows moved (see TrackingAdoption).
-  const adoption = new TrackingAdoption(db, catalogue.ids);
-  register("adoptTracking", async () => {
-    let first: Household | undefined;
-    for (const id of await householdIds()) {
-      const h = await households.get(id);
-      first ??= h;
-      if (h.tmdb.configured) return adoption.run(h.tmdb);
-    }
-    // No key anywhere: AniList's titles can still be placed.
-    return first ? adoption.run(first.tmdb) : { titles: 0, rows: 0, gone: 0 };
-  });
+  // named by catalogue id: moved from the back office (Status), a few titles a request,
+  // each brought into the catalogue with the asking household's TMDB key, else the first
+  // household's that has one (see TrackingAdoption).
+  const tracking = new TrackingAdoption(db, catalogue.ids);
+  const adoption: Services["adoption"] = {
+    left: () => tracking.left(),
+    run: async (opts, asking) => {
+      if (asking?.tmdb.configured) return tracking.run(asking.tmdb, opts);
+      let first = asking;
+      for (const id of await householdIds()) {
+        const h = await households.get(id);
+        first ??= h;
+        if (h.tmdb.configured) return tracking.run(h.tmdb, opts);
+      }
+      // No key anywhere: AniList's titles can still be placed.
+      return first ? tracking.run(first.tmdb, opts) : { titles: 0, rows: 0, gone: 0 };
+    },
+  };
   // Plays long over, old failed-attempt counts, and sign-ins and one-time links past their
   // expiry: a device's details (address, location) go with its sign-in, as /privacy says.
   register("pruneAuth", async () => {
@@ -269,7 +276,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   log.info(`Running as a ${profile.mode} server`);
 
   return {
-    config, profile, paths, db, settings, auth, households, throttle, cache, once, images: imageCopies, catalogue, progress, sessions, subtitles, jobs, serverId, bonjour, updater, ffmpeg,
+    config, profile, paths, db, settings, auth, households, throttle, cache, once, images: imageCopies, catalogue, adoption, progress, sessions, subtitles, jobs, serverId, bonjour, updater, ffmpeg,
     ffmpegSetup: () => ffmpegSetup, hasAccounts, householdIds, startedAt: Date.now(), shutdown,
   };
 }

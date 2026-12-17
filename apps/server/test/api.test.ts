@@ -108,10 +108,19 @@ describe("setup and auth", () => {
     expect((await server.request("/api/home", { token: bob })).status).toBe(200);
     expect((await server.request("/api/admin/settings", { token: bob })).status).toBe(403);
     // Nothing in the back office answers them, or anyone signed out, not even a path no route has.
-    for (const path of ["/api/admin/catalogue/titles", "/api/admin/logs", "/api/admin/update", "/api/admin/no-such-page", "/api/admin"]) {
+    for (const path of ["/api/admin/catalogue/titles", "/api/admin/logs", "/api/admin/update", "/api/admin/adoption", "/api/admin/no-such-page", "/api/admin"]) {
       expect((await server.request(path, { token: bob })).status).toBe(403);
       expect((await server.request(path)).status).toBe(401);
     }
+    expect((await server.request("/api/admin/adoption/run", { method: "POST", token: bob })).status).toBe(403);
+  });
+
+  test("the back office moves tracking from before catalogue ids when asked, not on a timer", async () => {
+    const none = { titles: 0, tmdbTitles: 0, rows: { progress: 0, myList: 0, ratings: 0, reminders: 0, hidden: 0, picks: 0, files: 0 } };
+    expect(await json(await server.request("/api/admin/adoption", { token }))).toEqual(none);
+    expect(await json(await server.request("/api/admin/adoption/run", { method: "POST", token }))).toEqual({ titles: 0, rows: 0, gone: 0, left: none });
+    const jobs = (await json(await server.request("/api/admin/status", { token }))).jobs.map((j: { name: string }) => j.name);
+    expect(jobs).not.toContain("adoptTracking");
   });
 
   test("a member's QR sign-in code signs a device in as them, once, to watch", async () => {

@@ -133,8 +133,8 @@ the data unless it is deleted explicitly. Media folders can be network shares.
 - `watch_progress`, `watchlist_titles`, `title_ratings`, `title_reminders`,
   `continue_hidden_titles`, `source_choices`: keyed by the catalogue's title (and, for
   progress and picked copies, its episode) since migration 15. The tables they replaced
-  (`progress`, `watchlist`…, keyed by TMDB or AniList id) keep only rows waiting for the
-  `adoptTracking` job; so do `files.legacy_*`.
+  (`progress`, `watchlist`…, keyed by TMDB or AniList id) keep only rows waiting to be
+  moved from the back office (Status); so do `files.legacy_*`.
 - `play_sessions`, `play_reports` (by catalogue title), `auth_attempts`
 - The catalogue (migrations 11, 12 and 14; what the apps and the backoffice read):
   `titles`, `seasons`, `episodes`, `collections`, `title_links` (other sites' ids, an
@@ -265,10 +265,14 @@ be laid over TMDB's without two landing in one place, TMDB's seasons stand.
 picked point at the catalogue's title and episode (`src/progress.ts`,
 `src/sourcePicks.ts`), as do library files and play reports. A play names an episode by
 its show and place (S2E5); `Household.itemOf` finds the episode, bringing its season in
-first. The `adoptTracking` job (`src/adoptTracking.ts`) moves rows from before catalogue
-ids: a few titles a run are placed in the catalogue (TMDB's with a household's key, an
-AniList entry's episodes through `placeEpisode`) and their rows moved; a title TMDB or
-AniList no longer has goes with its rows, and its files go back to the matcher.
+first. Rows from before catalogue ids are moved from the back office, not on a timer: the
+Status page shows what's waiting and "Move them now" calls `POST /api/admin/adoption/run`
+until none is left (`src/adoptTracking.ts`). Each request places five titles at most, in
+about 15 seconds (a Worker's request has only so long, and so many fetches): TMDB's with
+the asking household's key (else the first household's with one), an AniList entry's
+episodes through `placeEpisode`; their rows are moved. A title TMDB or AniList no longer
+has goes with its rows, and its files go back to the matcher. Stopping halfway is safe:
+each title's rows move together.
 
 **Apps from before catalogue ids** (`src/api/legacyRefs.ts`): apps say how they read
 titles with `X-Strata-Refs`. `2` gets catalogue ids. `1` (apps that read refs) gets
@@ -511,7 +515,6 @@ the database, since any instance may run it.
 | `backupDatabase` | home, daily |
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds` | daily |
 | `copyImages` | every 15 min: retries copies that failed (nothing to do where no pictures are kept) |
-| `adoptTracking` | every 15 min (a no-op once nothing is left from before catalogue ids) |
 
 ## Builds and updates
 

@@ -727,3 +727,20 @@ export interface NewCatalogueTitle {
   originalLanguage?: string | null;
   links?: { provider: string; externalId: string }[];
 }
+
+/** Tracking from before catalogue ids, still to be moved (the back office's Status page). */
+export interface AdoptionLeft {
+  titles: number;
+  /** TMDB's titles among them: they need a household's TMDB key to bring in. */
+  tmdbTitles: number;
+  rows: { progress: number; myList: number; ratings: number; reminders: number; hidden: number; picks: number; files: number };
+}
+
+/** One run of the move: titles placed, rows moved, rows naming titles no longer listed, and why it stopped early. */
+export interface AdoptionRun {
+  titles: number;
+  rows: number;
+  gone: number;
+  stopped?: string;
+  left: AdoptionLeft;
+}

@@ -9,6 +9,7 @@ import { ErrorAlert, LiveIndicator, Page, PageHeader, PageSkeleton } from "@/com
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { AdoptionCard } from "@/features/backoffice/adoption-card";
 import { JobsCard } from "@/features/overview/jobs-card";
 import { ServerCard } from "@/features/overview/status-cards";
 
@@ -80,6 +81,7 @@ export default function StatusPage() {
         <Shortcut icon={ScrollText} title="Logs" description="What the server has been doing, newest first." href="/backoffice/logs" />
       </div>
 
+      <AdoptionCard />
       <JobsCard jobs={data.jobs} scope="server" />
     </Page>
   );

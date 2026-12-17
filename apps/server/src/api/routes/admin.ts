@@ -276,6 +276,19 @@ export const adminRoutes = new Hono<Env>()
     return c.json({ ok: true }, 202);
   })
 
+  // Tracking from before catalogue ids (server admin): what's left to move, and a run of a
+  // few titles. The Status page runs it again until none is left; a request stays short
+  // (a Worker's has only so long, and so many fetches).
+  .get("/adoption", async (c) => {
+    assertServerAdmin(c);
+    return c.json(await c.var.services.adoption.left());
+  })
+  .post("/adoption/run", async (c) => {
+    assertServerAdmin(c);
+    const run = await c.var.services.adoption.run({ limit: 5, budgetMs: 15_000 }, c.var.household);
+    return c.json({ ...run, left: await c.var.services.adoption.left() });
+  })
+
   .get("/files", async (c) => {
     const status = z.enum(["pending", "matched", "unmatched", "manual", "ignored"]).optional().parse(c.req.query("status") || undefined);
     const provider = z.enum(["local", "torbox", "link"]).optional().parse(c.req.query("provider") || undefined);

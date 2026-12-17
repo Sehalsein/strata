@@ -30,6 +30,7 @@ export const queryKeys = {
   info: ["info"] as const,
   me: ["auth", "me"] as const,
   status: ["admin", "status"] as const,
+  adoption: ["admin", "adoption"] as const,
   settings: ["admin", "settings"] as const,
   addons: ["admin", "addons"] as const,
   /** Home, Movies, Shows and Anime: their rows, in order. */
