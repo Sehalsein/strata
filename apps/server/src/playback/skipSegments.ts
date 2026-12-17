@@ -3,10 +3,10 @@ import { globalFetch } from "../net";
 import type { ApiCache } from "../catalog/apiCache";
 import type { CatalogueIds } from "../catalog/store/ids";
 import type { TitleTarget } from "../catalog/ref";
+import type { IntroDb, IntroDbQuery, SkipKind } from "./introDb";
 
 const log = logger("skip-segments");
 
-const INTRODB = "https://api.theintrodb.org/v2/media";
 const ANISKIP = "https://api.aniskip.com/v2/skip-times";
 const FETCH_TIMEOUT_MS = 4_000;
 const DAY = 24 * 3_600_000;
@@ -27,7 +27,7 @@ const OVERRUN_TOLERANCE_MS = 30_000;
  *   a post-credits scene, is the apps' to keep: they skip to it, never past it.
  * - preview: the next episode's preview, after the credits
  */
-export type SkipKind = "intro" | "recap" | "credits" | "preview";
+export type { SkipKind };
 export interface SkipSegment {
   kind: SkipKind;
   startMs: number;
@@ -37,14 +37,6 @@ export interface SkipSegment {
 /** A segment as a source gives it: an open end runs to the end of the file. */
 type RawSegment = { kind: SkipKind; startMs: number; endMs: number | null };
 
-/** An open start runs from the start of the file, an open end to its end. */
-type IntroDbSegment = { start_ms: number | null; end_ms: number | null };
-interface IntroDbAnswer {
-  intro?: IntroDbSegment[];
-  recap?: IntroDbSegment[];
-  credits?: IntroDbSegment[];
-  preview?: IntroDbSegment[];
-}
 interface AniSkipAnswer {
   found: boolean;
   results?: { interval: { startTime: number; endTime: number }; skipType: string; episodeLength: number }[];
@@ -54,36 +46,53 @@ class NotFound extends Error {}
 
 /**
  * Where a title's intro, recap, credits and preview are, from two community databases:
- * TheIntroDB (movies and TV, by TMDB id) and, for anime, AniSkip (by MyAnimeList id, for
- * a release of the file's length). Neither needs a key. Answers are cached for every
- * household (`skip:` keys); a lookup that fails or finds nothing is an empty list, never
- * an error: skipping is a nicety, and playback never waits on it for long.
+ * TheIntroDB (films and TV, kept in the catalogue's tables: see IntroDb) and, for anime,
+ * AniSkip (by MyAnimeList id, for a release of the file's length, cached for every
+ * household under `skip:` keys). Neither needs a key. A lookup that fails or finds nothing
+ * is an empty list, never an error: skipping is a nicety, and playback never waits on it
+ * for long.
  */
 export class SkipSegments {
   constructor(
     private readonly cache: ApiCache,
-    /** A title's TMDB and MyAnimeList ids (none: TheIntroDB and AniSkip aren't asked). */
-    private readonly ids?: Pick<CatalogueIds, "links" | "episodeOn" | "onTmdb">,
+    /** A title's ids on other sites (none: TheIntroDB and AniSkip aren't asked). */
+    private readonly ids?: Pick<CatalogueIds, "links" | "episodeOn" | "onTmdb" | "episodeAt">,
     private readonly fetchImpl: typeof fetch = globalFetch,
+    /** TheIntroDB, with its answers kept (none: it isn't asked). */
+    private readonly introDb?: IntroDb,
   ) {}
 
   async find(target: TitleTarget, durationMs: number): Promise<SkipSegment[]> {
     if (!(durationMs > 0) || !this.ids) return [];
-    const [tmdb, mal] = await Promise.all([this.tmdbTarget(target).catch(() => null), this.malTarget(target).catch(() => null)]);
-    const [fromAniSkip, fromIntroDb] = await Promise.all([
-      mal ? this.aniSkip(mal.malId, mal.episode, durationMs) : Promise.resolve([]),
-      tmdb ? this.introDb(tmdb) : Promise.resolve([]),
-    ]);
+    const [mal, fromIntroDb] = await Promise.all([this.malTarget(target).catch(() => null), this.fromIntroDb(target, durationMs).catch(() => [])]);
+    const fromAniSkip = mal ? await this.aniSkip(mal.malId, mal.episode, durationMs) : [];
     // AniSkip's are timed on a release of this length, so they win for what they have.
     return mergeSources([fitToFile(fromAniSkip, durationMs), fitToFile(fromIntroDb, durationMs)]);
   }
 
-  /** The target on TMDB, for TheIntroDB, numbered as TMDB numbers it (an anime's release seasons may not be TMDB's). */
-  private async tmdbTarget(target: TitleTarget): Promise<{ id: number; season?: number; episode?: number } | null> {
-    const id = (await this.ids!.links([target.titleId])).get(target.titleId)?.tmdb;
-    if (!id) return null;
-    if (target.mediaType === "movie" || target.season === undefined || target.episode === undefined) return { id, season: target.season, episode: target.episode };
-    return { id, ...(await this.ids!.onTmdb(target.titleId, target.season, target.episode)) };
+  /**
+   * TheIntroDB's times: a film by its TMDB id (else TVDB's, else IMDb's); an episode by its
+   * show's TMDB id, numbered as TMDB numbers it (an anime's release seasons may not be TMDB's).
+   */
+  private async fromIntroDb(target: TitleTarget, durationMs: number): Promise<RawSegment[]> {
+    if (!this.introDb) return [];
+    const links = (await this.ids!.links([target.titleId])).get(target.titleId);
+    if (!links) return [];
+    let query: IntroDbQuery;
+    let episodeId: string | null = null;
+    if (target.mediaType === "movie") {
+      if (links.tmdb) query = { tmdbId: links.tmdb };
+      else if (links.tvdb) query = { tvdbId: links.tvdb };
+      else if (links.imdb) query = { imdbId: links.imdb };
+      else return [];
+    } else {
+      if (!links.tmdb || target.season === undefined || target.episode === undefined) return [];
+      const [onTmdb, id] = await Promise.all([this.ids!.onTmdb(target.titleId, target.season, target.episode), this.ids!.episodeAt(target.titleId, target.season, target.episode)]);
+      query = { tmdbId: links.tmdb, ...onTmdb };
+      episodeId = id;
+    }
+    const segments = await this.introDb.segments({ titleId: target.titleId, episodeId, kind: target.mediaType }, query, durationMs);
+    return segments.map((s) => ({ kind: s.kind, startMs: s.startMs ?? 0, endMs: s.endMs }));
   }
 
   /** The MyAnimeList entry and its own episode number, for anime (AniSkip). */
@@ -95,25 +104,6 @@ export class SkipSegments {
     if (target.season === undefined || target.episode === undefined) return null;
     const at = await this.ids!.episodeOn(target.titleId, "mal", target.season, target.episode);
     return at && { malId: at.id, episode: at.episode };
-  }
-
-  private async introDb(t: { id: number; season?: number; episode?: number }): Promise<RawSegment[]> {
-    const params = new URLSearchParams({ tmdb_id: String(t.id) });
-    if (t.season !== undefined && t.episode !== undefined) {
-      params.set("season", String(t.season));
-      params.set("episode", String(t.episode));
-    }
-    const answer = await this.cached<IntroDbAnswer>(`skip:introdb:${params}`, async () => {
-      const res = await this.fetchImpl(`${INTRODB}?${params}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { Accept: "application/json" } });
-      if (res.status === 404) throw new NotFound();
-      if (!res.ok) throw new Error(`TheIntroDB ${res.status}`);
-      return (await res.json()) as IntroDbAnswer;
-    });
-    if (!answer) return [];
-    const kinds: SkipKind[] = ["intro", "recap", "credits", "preview"];
-    return kinds.flatMap((kind) =>
-      (answer[kind] ?? []).map((s) => ({ kind, startMs: Number.isFinite(s.start_ms) ? s.start_ms! : 0, endMs: Number.isFinite(s.end_ms) ? s.end_ms : null })),
-    );
   }
 
   private async aniSkip(malId: number, episode: number, durationMs: number): Promise<RawSegment[]> {

@@ -933,4 +933,33 @@ export const migrations: string[] = [
     ON CONFLICT DO NOTHING;
   DROP TABLE season_numbering;
   `,
+  // 18: TheIntroDB's skip times kept with the catalogue: what it said of a film or an
+  // episode (for files of one length, to the minute), and the segments. Asked when one is
+  // first played, asked again once its title is refreshed. Its answers in api_cache go.
+  `
+  CREATE TABLE skip_lookups (
+    id UUID PRIMARY KEY,
+    source TEXT NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE,
+    target_id UUID NOT NULL GENERATED ALWAYS AS (COALESCE(episode_id, title_id)) STORED,
+    length_min INTEGER NOT NULL,
+    cut_ms INTEGER,
+    fetched_at BIGINT,
+    refresh_after BIGINT NOT NULL,
+    CONSTRAINT skip_lookups_target UNIQUE (source, target_id, length_min)
+  );
+  CREATE INDEX skip_lookups_title ON skip_lookups (title_id);
+  CREATE TABLE skip_segments (
+    lookup_id UUID NOT NULL REFERENCES skip_lookups(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    position SMALLINT NOT NULL,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    confidence REAL,
+    submissions INTEGER,
+    PRIMARY KEY (lookup_id, kind, position)
+  );
+  DELETE FROM api_cache WHERE key LIKE 'skip:introdb:%';
+  `,
 ];

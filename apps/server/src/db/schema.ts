@@ -742,6 +742,52 @@ export const titleLinks = pgTable(
 );
 
 /**
+ * What a site that times intros, recaps, credits and previews (TheIntroDB) said of a film
+ * or an episode (`targetId`: the episode, else the film), for files of one length to the
+ * minute: it times each release, and an extended cut's credits aren't the theatrical one's.
+ * `cutMs` is the release it answered for, when it says. Asked when one is first played;
+ * found times are kept until the title is refreshed (`refreshAfter` is then cleared), a
+ * month at most, "none yet" a day, a failure ten minutes. `fetchedAt` null: never answered.
+ */
+export const skipLookups = pgTable(
+  "skip_lookups",
+  {
+    id: id(),
+    source: text("source").notNull(),
+    titleId: uuid("title_id")
+      .notNull()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    episodeId: uuid("episode_id").references(() => episodes.id, { onDelete: "cascade" }),
+    targetId: uuid("target_id")
+      .notNull()
+      .generatedAlwaysAs(sql`COALESCE(episode_id, title_id)`),
+    lengthMin: integer("length_min").notNull(),
+    cutMs: integer("cut_ms"),
+    fetchedAt: ms("fetched_at"),
+    refreshAfter: ms("refresh_after").notNull(),
+  },
+  (t) => [unique("skip_lookups_target").on(t.source, t.targetId, t.lengthMin), index("skip_lookups_title").on(t.titleId)],
+);
+
+/** A lookup's segments, as the site gave them: no start is the file's start, no end its end. */
+export const skipSegments = pgTable(
+  "skip_segments",
+  {
+    lookupId: uuid("lookup_id")
+      .notNull()
+      .references(() => skipLookups.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<"intro" | "recap" | "credits" | "preview">().notNull(),
+    /** Its place among the lookup's segments of this kind (an episode may have two recaps). */
+    position: smallint("position").notNull(),
+    startMs: integer("start_ms"),
+    endMs: integer("end_ms"),
+    confidence: real("confidence"),
+    submissions: integer("submissions"),
+  },
+  (t) => [primaryKey({ columns: [t.lookupId, t.kind, t.position] })],
+);
+
+/**
  * A season's name and overview in a language other than en-US, fetched when a household in
  * that language opens its show (`fetchedAt`), and its episodes' when it opens the season
  * (`episodesAt`; their names are in `episodeTranslations`).

@@ -39,6 +39,7 @@ import { CatalogueEditor } from "./catalog/store/editor";
 import { CatalogueImporter } from "./catalog/store/importer";
 import { CatalogueReader } from "./catalog/store/reader";
 import { CatalogueIds } from "./catalog/store/ids";
+import { IntroDb } from "./playback/introDb";
 import { TrackingAdoption, type AdoptionLeft, type AdoptionRun } from "./adoptTracking";
 
 const log = logger("server");
@@ -133,7 +134,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     !profile.localMedia ? null : { transcodeDir: paths.transcode, getFfmpeg: ffmpeg, keepAwake: new KeepAwake(), maxTranscodes: () => settings.get().maxTranscodes, hwAllowed: () => settings.get().hardwareAcceleration },
   );
   const subtitles = new SubtitleService(join(paths.root, "cache", "subtitles"), ffmpeg);
-  const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, ids: catalogue.ids, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl });
+  const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, ids: catalogue.ids, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl, introDb: new IntroDb(db, fetchImpl) });
 
   /** Runs `fn` for every household, one after another; a failing one doesn't stop the rest. */
   const eachHousehold = async (what: string, fn: (h: Household) => Promise<unknown>) => {

@@ -33,6 +33,7 @@ import {
   type SourceProvider,
   type TitleDataSource,
   type TitleKind,
+  skipLookups,
 } from "../../db/schema";
 import { uuidv7 } from "../../db/uuid7";
 import { storedSize, type ImageCopies } from "../../images/copies";
@@ -465,6 +466,8 @@ export class CatalogueImporter {
     }
     // The title is due when its soonest link is (none fetched: it may have been marked due by hand).
     if (failed.length || !fetched.length) await this.db.transaction((tx) => consolidate(tx, titleId, { titleOnly: true }));
+    // Its films' and episodes' skip times (TheIntroDB) are asked for again at their next play.
+    if (fetched.length) await this.db.update(skipLookups).set({ refreshAfter: 0 }).where(eq(skipLookups.titleId, titleId));
     return { fetched, failed };
   }
 

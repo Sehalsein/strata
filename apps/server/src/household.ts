@@ -18,6 +18,7 @@ import { Library } from "./library";
 import type { FfmpegInfo } from "./platform/ffmpeg";
 import { PlaybackError, PlaybackService, type UnlabeledTrack } from "./playback/service";
 import { SkipSegments } from "./playback/skipSegments";
+import type { IntroDb } from "./playback/introDb";
 import { AddonSubtitleFinder, type OnlineSubtitle } from "./playback/addonSubtitles";
 import { subtitleLanguagesOf } from "./playback/subtitleChoice";
 import { toWebVtt } from "./playback/webvtt";
@@ -76,6 +77,8 @@ export interface Shared {
   sessions: SessionManager;
   ffmpeg: () => FfmpegInfo | null;
   fetch: typeof fetch;
+  /** TheIntroDB's skip times, kept with the catalogue (none: it isn't asked). */
+  introDb?: IntroDb;
 }
 
 /**
@@ -158,7 +161,7 @@ export class Household {
       () => shared.throttle.spend(`adds:${organizationId}`, ADDS_PER_HOUSEHOLD, "This household has added a lot of releases to TorBox today."),
       () => this.addons(), this.addonHealth, (data) => shared.box.seal(data, `link:${organizationId}`));
     this.onlineSubtitles = new AddonSubtitleFinder(() => this.addons(), (t) => this.discovery.stremioIds(t), () => this.subtitleLanguages(), shared.fetch, this.addonHealth);
-    const skipSegments = new SkipSegments(shared.cache, ids, shared.fetch);
+    const skipSegments = new SkipSegments(shared.cache, ids, shared.fetch, shared.introDb);
     this.playback = new PlaybackService(this.library, shared.sessions, shared.progress, settings, shared.ffmpeg, torbox, this.discovery, (_userId, show, s, e) => this.catalog.nextEpisode(show, s, e),
       (id) => this.housekeeping.recordPlayed(id),
       (target) => this.subtitlesFor(target), (ref) => this.followAddonLink(ref), (target, durationMs) => skipSegments.find(target, durationMs));

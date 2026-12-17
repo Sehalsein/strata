@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
-import { apiCache, episodes, episodeSources, imageFiles, images, seasons, titleLinks, titles, titleSources } from "../src/db/schema";
+import { apiCache, episodes, episodeSources, imageFiles, images, seasons, skipLookups, titleLinks, titles, titleSources } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
 import { Tmdb } from "../src/catalog/tmdb";
 import type { Anilist, AnilistTitle } from "../src/catalog/anime/anilist";
@@ -304,9 +304,14 @@ describe("a title from every site it's linked to", () => {
   test("a refresh fetches every link that's due, and the title is due when its soonest one is", async () => {
     const id = (await editor.search({ q: "tmdb:209867" })).items[0]!.id;
     await db.update(titleLinks).set({ refreshAfter: 0 }).where(eq(titleLinks.titleId, id));
+    // TheIntroDB's skip times for one of its episodes, kept a while.
+    const [someEpisode] = await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.titleId, id)).limit(1);
+    await db.insert(skipLookups).values({ source: "introdb", titleId: id, episodeId: someEpisode!.id, lengthMin: 24, fetchedAt: 1, refreshAfter: Date.now() + 86_400_000 });
     const calls = tmdbCalls;
     kitsuEpisodes[0]!.synopsis = "Kitsu's newer words.";
     await importer.refresh(id, tmdb);
+    // Refreshing the title asks for them again at the next play.
+    expect((await db.select({ refreshAfter: skipLookups.refreshAfter }).from(skipLookups).where(eq(skipLookups.titleId, id)))).toEqual([{ refreshAfter: 0 }]);
     expect(tmdbCalls).toBeGreaterThan(calls);
     const [title] = await db.select().from(titles).where(eq(titles.id, id));
     const links = await db.select().from(titleLinks).where(eq(titleLinks.titleId, id));
