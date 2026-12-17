@@ -559,6 +559,9 @@ export const titles = pgTable(
     title: text("title").notNull(),
     originalTitle: text("original_title").notNull(),
     originalLanguage: text("original_language"),
+    /** ISO 639-1 codes ("en", "ja") spoken in it, and ISO 3166-1 codes ("US") of where it's from. */
+    spokenLanguages: text("spoken_languages").array(),
+    countries: text("countries").array(),
     overview: text("overview"),
     tagline: text("tagline"),
     /** A film's release, a show's first air date. */
@@ -605,6 +608,8 @@ export const titleSources = pgTable(
     title: text("title"),
     originalTitle: text("original_title"),
     originalLanguage: text("original_language"),
+    spokenLanguages: text("spoken_languages").array(),
+    countries: text("countries").array(),
     overview: text("overview"),
     tagline: text("tagline"),
     releaseDate: day("release_date"),

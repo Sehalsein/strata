@@ -214,6 +214,8 @@ export class CatalogueReader {
     const common = {
       id: tmdbId,
       original_language: t.originalLanguage ?? undefined,
+      spoken_languages: (t.spokenLanguages ?? []).map((code) => ({ iso_639_1: code })),
+      production_countries: (t.countries ?? []).map((code) => ({ iso_3166_1: code })),
       tagline: tr?.tagline || t.tagline || undefined,
       overview: tr?.overview || t.overview || "",
       genres: genreRows.map((g) => ({ id: g.id ?? 0, name: g.name })),

@@ -64,6 +64,8 @@ export function mergeTitle(sources: TitleSource[], animeLinks: boolean) {
     title: firstOf(list, "title"),
     originalTitle: firstOf(list, "originalTitle"),
     originalLanguage: firstOf(list, "originalLanguage"),
+    spokenLanguages: firstOf(list, "spokenLanguages"),
+    countries: firstOf(list, "countries"),
     overview: firstOf(list, "overview"),
     tagline: firstOf(list, "tagline"),
     releaseDate: firstOf(list, "releaseDate"),

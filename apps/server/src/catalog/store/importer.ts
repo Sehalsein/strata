@@ -65,7 +65,7 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type TitleRow = typeof titles.$inferInsert;
 /** A title's fields as one site has them (`titleSources`). */
 type SourceFields = Partial<Pick<typeof titleSources.$inferInsert, (typeof SOURCE_COLUMNS)[number]>>;
-const SOURCE_COLUMNS = ["title", "originalTitle", "originalLanguage", "overview", "tagline", "releaseDate", "lastAirDate", "status", "runtimeMin", "posterPath", "backdropPath", "popularity", "voteAverage", "voteCount", "adult", "isAnime"] as const;
+const SOURCE_COLUMNS = ["title", "originalTitle", "originalLanguage", "spokenLanguages", "countries", "overview", "tagline", "releaseDate", "lastAirDate", "status", "runtimeMin", "posterPath", "backdropPath", "popularity", "voteAverage", "voteCount", "adult", "isAnime"] as const;
 const EMPTY_SOURCE = Object.fromEntries(SOURCE_COLUMNS.map((c) => [c, null])) as Record<(typeof SOURCE_COLUMNS)[number], null>;
 const pickSource = (fields: SourceFields): SourceFields => Object.fromEntries(SOURCE_COLUMNS.filter((c) => fields[c] !== undefined).map((c) => [c, fields[c]]));
 
@@ -93,6 +93,10 @@ interface TmdbCatalogueTitle {
   original_title?: string;
   original_name?: string;
   original_language?: string;
+  spoken_languages?: { iso_639_1: string }[];
+  /** A show's; a film has only where it was made. */
+  origin_country?: string[];
+  production_countries?: { iso_3166_1: string }[];
   overview?: string;
   tagline?: string;
   release_date?: string;
@@ -1069,6 +1073,8 @@ export class CatalogueImporter {
       title: d.title || d.name || d.original_title || d.original_name || `TMDB ${d.id}`,
       originalTitle: d.original_title || d.original_name || d.title || d.name || `TMDB ${d.id}`,
       originalLanguage: d.original_language || null,
+      spokenLanguages: codes((d.spoken_languages ?? []).map((l) => l.iso_639_1)),
+      countries: codes(d.origin_country?.length ? d.origin_country : (d.production_countries ?? []).map((c) => c.iso_3166_1)),
       overview: d.overview || null,
       tagline: d.tagline || null,
       releaseDate: d.release_date || d.first_air_date || null,
@@ -1751,6 +1757,12 @@ const plainText = (html: string | null | undefined) =>
         .replace(/\n{3,}/g, "\n\n")
         .trim() || null
     : null;
+
+/** Codes in their order without blanks, repeats or "xx" (TMDB's "no language"); null if none. */
+function codes(list: string[]): string[] | null {
+  const kept = [...new Set(list.filter((c) => c && c !== "xx"))];
+  return kept.length ? kept : null;
+}
 
 function uniqueBy<T>(list: T[], key: (item: T) => unknown): T[] {
   const seen = new Set<unknown>();

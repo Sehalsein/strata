@@ -968,4 +968,13 @@ export const migrations: string[] = [
   ALTER TABLE skip_segments ADD COLUMN cut_ms INTEGER;
   DELETE FROM api_cache WHERE key LIKE 'skip:%';
   `,
+  // 20: the languages spoken in a title and the countries it's from, for its page. Titles
+  // fetched before get them at their next fetch, due now.
+  `
+  ALTER TABLE titles ADD COLUMN spoken_languages TEXT[];
+  ALTER TABLE titles ADD COLUMN countries TEXT[];
+  ALTER TABLE title_sources ADD COLUMN spoken_languages TEXT[];
+  ALTER TABLE title_sources ADD COLUMN countries TEXT[];
+  UPDATE titles SET refresh_after = 0 WHERE details_at IS NOT NULL;
+  `,
 ];

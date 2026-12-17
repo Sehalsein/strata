@@ -346,6 +346,13 @@ public struct MovieDetail: Codable, Sendable, Hashable, Identifiable {
     public var logoUrl: URL?
     public var cast: [CastMember]
     public var directors: [String]
+    /// Who made it, with photos, the job as `character` ("Director, Writer"): absent from older servers.
+    public var crew: [CastMember]?
+    /// ISO 639-1 codes ("en"): absent from older servers.
+    public var originalLanguage: String?
+    public var spokenLanguages: [String]?
+    /// ISO 3166-1 codes ("US") of where it was made: absent from older servers.
+    public var regions: [String]?
     public var trailer: Trailer?
     /// Absent from older servers.
     public var videos: [TitleVideo]?
@@ -368,6 +375,7 @@ public struct MovieDetail: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case type, tmdbId, imdbId, title, tagline, overview, year, releaseDate, runtimeMinutes, genres, rating, ratings, certification
         case posterUrl, backdropUrl, logoUrl, cast, directors, trailer, videos, anime, collection, related, recommendations, available, sources
+        case crew, originalLanguage, spokenLanguages, regions
         case progress, inWatchlist, myRating, remind
         case sentRef = "ref"
     }
@@ -462,6 +470,13 @@ public struct ShowDetail: Codable, Sendable, Hashable, Identifiable {
     /// The title's logo for the page's hero; absent from older servers and titles without one.
     public var logoUrl: URL?
     public var cast: [CastMember]
+    /// Who made it, with photos, the job as `character` ("Director, Writer"): absent from older servers.
+    public var crew: [CastMember]?
+    /// ISO 639-1 codes ("en"): absent from older servers.
+    public var originalLanguage: String?
+    public var spokenLanguages: [String]?
+    /// ISO 3166-1 codes ("US") of where it was made: absent from older servers.
+    public var regions: [String]?
     public var trailer: Trailer?
     /// Absent from older servers.
     public var videos: [TitleVideo]?
@@ -482,6 +497,7 @@ public struct ShowDetail: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case type, tmdbId, imdbId, title, tagline, overview, year, firstAirDate, lastAirDate, status, genres, rating, ratings
         case certification, posterUrl, backdropUrl, logoUrl, cast, trailer, videos, anime, seasons, related, recommendations, available
+        case crew, originalLanguage, spokenLanguages, regions
         case upNext, inWatchlist, myRating, remind
         case sentRef = "ref"
     }

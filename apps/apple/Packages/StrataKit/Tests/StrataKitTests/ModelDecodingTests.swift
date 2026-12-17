@@ -174,8 +174,15 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(m.inWatchlist)
         XCTAssertNil(m.myRating)
         XCTAssertEqual(m.target, .movie(.tmdb(.movie, 10378)))
+        XCTAssertEqual(m.crew?.first?.character, "Director")
+        XCTAssertEqual(m.originalLanguage, "en")
+        XCTAssertEqual(m.spokenLanguages, ["en", "fr"])
+        XCTAssertEqual(m.regions, ["US"])
 
         let full = try Fixture.decode(MovieDetail.self, "movie_full")
+        // An older server: no crew, languages or regions.
+        XCTAssertNil(full.crew)
+        XCTAssertNil(full.originalLanguage)
         XCTAssertEqual(full.cast.count, 2)
         XCTAssertNil(full.cast[1].character)
         XCTAssertEqual(full.trailer?.youtubeURL?.absoluteString, "https://www.youtube.com/watch?v=aqz-KE-bpKQ")

@@ -109,6 +109,8 @@ struct MainShell: View {
     @State private var paths = TabPaths()
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The profile card, while it's open (from the avatar in a page's toolbar).
+    @State private var profileCard: ProfileCardRequest?
     #endif
     #if os(tvOS)
     /// The account's picture (or initial) for the sidebar, as the TV app shows its user.
@@ -220,7 +222,7 @@ struct MainShell: View {
                 }
                 .tabPlacement(.sidebarOnly)
                 Tab(value: AppTab.profile) {
-                    SettingsView(embedded: true)
+                    SettingsView(embedded: true).tint(Theme.ink)
                 } label: {
                     Label(services.store.active?.name ?? "Profile", systemImage: "person.crop.circle")
                 }
@@ -255,12 +257,21 @@ struct MainShell: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if !services.isOnline {
-                OfflineBanner(showDownloads: offlineDownloadsShortcut)
+                OfflineBanner(showDownloads: offlineDownloadsShortcut).tint(Theme.ink)
             }
         }
-        // Not on tvOS: there the tint also colors focused labels, which sit on white.
-        .tint(Theme.ink)
-        .sheet(isPresented: $showSettings) { SettingsView() }
+        // The tab bar's and the sidebar's: the pages set ink for themselves (StackHost). The
+        // sidebar fills the selected row with the tint under a white label, so in dark mode
+        // ink (near white) would leave that label unreadable; the phone's tab bar keeps ink.
+        .tint(showsSidebar ? Theme.sidebarTint : Theme.ink)
+        .sheet(isPresented: $showSettings) { SettingsView().tint(Theme.ink) }
+        // Over everything, bars included, so it can grow out of the avatar in the toolbar.
+        .environment(\.openProfileCard, OpenProfileCardAction { profileCard = $0 })
+        .overlay {
+            if let profileCard {
+                ProfileCardOverlay(request: profileCard) { self.profileCard = nil }
+            }
+        }
         #endif
         .environment(\.selectedTab, tab)
         // A link (strata://movie/…, a notification) opens in the tab on screen, or Home
@@ -335,13 +346,25 @@ struct StackHost<Root: View>: View {
     /// The tab this stack is in: only the selected tab's stack takes a pending link.
     let tab: AppTab
     @ViewBuilder let root: () -> Root
+    /// Pages grow out of the cover they're opened from.
+    @Namespace private var zoomSpace
+    @State private var zoom = TitleZoom()
 
     var body: some View {
         NavigationStack(path: Binding(get: { paths[tab] }, set: { paths[tab] = $0 })) {
             root().routeDestinations()
         }
+        #if os(iOS)
+        // Not on tvOS: there the tint also colors focused labels, which sit on white.
+        .tint(Theme.ink)
+        #endif
+        .environment(\.titleZoom, zoom)
+        .environment(\.titleZoomSpace, zoomSpace)
         // A second tap while the page is pushing doesn't push it twice.
-        .environment(\.pushRoute, PushRouteAction { route in if path.last != route { path.append(route) } })
+        .environment(\.pushRoute, PushRouteAction { route, source in
+            zoom.open(route, from: source)
+            if path.last != route { path.append(route) }
+        })
         .onChange(of: services.coordinator.pendingRoute) { openPending() }
         .onChange(of: selectedTab) { openPending() }
         // A link opened before this screen existed (from "Who's watching?" or sign-in).
@@ -350,21 +373,25 @@ struct StackHost<Root: View>: View {
 
     private func openPending() {
         guard selectedTab == tab, services.coordinator.pendingRoute != nil, let next = services.coordinator.consume() else { return }
+        zoom.open(next, from: nil)
         if path.last != next { path.append(next) }
     }
 }
 
 /// Pushes a page onto the enclosing `StackHost`'s stack, for taps that aren't a
-/// NavigationLink (the Home hero's artwork).
+/// NavigationLink (the Home hero's artwork). With `zoomFrom`, the page grows out of the
+/// view marked with that id (`zoomSource(id:)`); without, it slides in.
 struct PushRouteAction {
-    let push: @MainActor @Sendable (Route) -> Void
-    @MainActor func callAsFunction(_ route: Route) { push(route) }
+    let push: @MainActor @Sendable (Route, UUID?) -> Void
+    @MainActor func callAsFunction(_ route: Route, zoomFrom source: UUID? = nil) { push(route, source) }
 }
 
 extension EnvironmentValues {
-    @Entry var pushRoute = PushRouteAction { _ in }
+    @Entry var pushRoute = PushRouteAction { _, _ in }
     /// The iPad sidebar is showing (it has My List, Downloads and the profile).
     @Entry var showsSidebar = false
+    /// A button drawn in a toolbar: plain, as the bar is glass already (iPad title pages' Download).
+    @Entry var inToolbar = false
     /// The main tab on screen, for `StackHost`.
     @Entry var selectedTab: AppTab = .home
 }
@@ -407,20 +434,25 @@ extension View {
     /// The app's navigation destinations, for any stack that pushes a `Route`.
     func routeDestinations() -> some View {
         navigationDestination(for: Route.self) { route in
-            switch route {
-            case .title(let ref):
-                switch ref.type {
-                case .movie: MovieDetailView(ref: ref)
-                case .show: ShowDetailView(ref: ref)
-                }
-            case .browse(let type, let list): BrowseListView(type: type, list: list)
-            case .animeList(let id, let title): AnimeListView(id: id, title: title)
-            case .rowList(let path, let title): AnimeListView(id: path, title: title, fullRow: true)
-            case .shelf(let shelf): ShelfGridView(shelf: shelf)
-            case .person(let id): PersonView(personId: id)
-            case .myList: MyListView()
-            case .calendar: CalendarView()
+            destination(route).zoomDestination(route)
+        }
+    }
+
+    @ViewBuilder private func destination(_ route: Route) -> some View {
+        switch route {
+        case .title(let ref):
+            switch ref.type {
+            case .movie: MovieDetailView(ref: ref)
+            case .show: ShowDetailView(ref: ref)
             }
+        case .browse(let type, let list): BrowseListView(type: type, list: list)
+        case .genre(let type, let genre): BrowseView(type: type, genre: genre)
+        case .animeList(let id, let title): AnimeListView(id: id, title: title)
+        case .rowList(let path, let title): AnimeListView(id: path, title: title, fullRow: true)
+        case .shelf(let shelf): ShelfGridView(shelf: shelf)
+        case .person(let id): PersonView(personId: id)
+        case .myList: MyListView()
+        case .calendar: CalendarView()
         }
     }
 }

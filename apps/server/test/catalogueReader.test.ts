@@ -5,6 +5,7 @@ import { closeDatabase, openDatabase, type Db } from "../src/db";
 import { episodes, episodeTranslations, images, people, personCredits, seasonTranslations, titleLinks, titles, titleTranslations } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
 import { imageUrl, fullSize, logoUrl } from "../src/catalog/tmdb";
+import { crewOf } from "../src/catalog/service";
 import { CatalogueImporter } from "../src/catalog/store/importer";
 import { CatalogueEditor } from "../src/catalog/store/editor";
 import { CatalogueReader, CatalogueTmdb } from "../src/catalog/store/reader";
@@ -39,6 +40,11 @@ const tmdbFetch = (async (input: string | URL | Request) => {
       status: "Returning Series",
       episode_run_time: [48],
       genres: [{ id: 18, name: "Drama" }],
+      spoken_languages: [{ iso_639_1: "en" }, { iso_639_1: "ga" }, { iso_639_1: "xx" }],
+      origin_country: ["IE"],
+      production_countries: [{ iso_3166_1: "GB" }],
+      created_by: [{ id: 81, name: "Nora Quill", profile_path: "/nq.jpg" }],
+      credits: { cast: [], crew: [{ id: 82, name: "Tom Reed", job: "Director", department: "Directing" }, { id: 81, name: "Nora Quill", job: "Writer", department: "Writing" }] },
       seasons: [
         { season_number: 1, name: french ? "Saison 1" : "Season 1", episode_count: 2, air_date: "2025-03-01" },
         { season_number: 2, name: french ? "Saison 2" : "Season 2", overview: french ? "Le retour." : undefined, episode_count: 1, air_date: "2099-01-01" },
@@ -174,6 +180,17 @@ describe("the apps read the catalogue", () => {
 
     await tmdb.show(500);
     expect(asked("/tv/500")).toBe(1);
+  });
+
+  test("a show's makers, languages and countries, as its page reads them", async () => {
+    const show = await tmdb.show(500);
+    expect(crewOf(show.credits, show.created_by).map((c) => [c.name, c.character])).toEqual([
+      ["Nora Quill", "Creator, Writer"],
+      ["Tom Reed", "Director"],
+    ]);
+    expect(show.spoken_languages).toEqual([{ iso_639_1: "en" }, { iso_639_1: "ga" }]);
+    // A show is from its origin country, not where it was made.
+    expect(show.production_countries).toEqual([{ iso_3166_1: "IE" }]);
   });
 
   test("a season's episodes come when it's opened, and the episode already known keeps its id", async () => {

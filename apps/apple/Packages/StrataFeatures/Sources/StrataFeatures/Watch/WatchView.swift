@@ -21,6 +21,8 @@ struct WatchView: View {
     @State private var showSources = false
     /// Apple TV: swipe down brings the controls up with focus on the track buttons.
     @State private var focusTracks = false
+    /// Apple TV: the controls come back with focus on Info, as its card closes.
+    @State private var focusInfo = false
     /// The season's episode list.
     @State private var showEpisodes = false
     #if !os(tvOS)
@@ -139,8 +141,10 @@ struct WatchView: View {
             stateOverlay
 
             // The error and preparing cards have their own buttons; the transport over them would clash.
-            if chromeVisible, !showsStateCard {
-                PlayerChrome(engine: engine, onClose: close, onDetails: { showDetails = true },
+            if chromeVisible, !showsStateCard, showsInfoPanel {
+                infoPanel.transition(.opacity)
+            } else if chromeVisible, !showsStateCard {
+                PlayerChrome(engine: engine, onClose: close, onDetails: openInfo,
                              onPiP: pip.isAvailable ? { pip.toggle() } : nil,
                              // Another copy, also while this one is still trying to start.
                              onSources: request.downloadID == nil ? { showSources = true } : nil,
@@ -152,18 +156,28 @@ struct WatchView: View {
                                  menuOpen = open
                                  if open { hideTask?.cancel() } else { scheduleHide(after: 8) }
                              },
-                             focusTracks: focusTracks,
+                             focusTracks: focusTracks, focusInfo: focusInfo,
                              onEpisodes: isEpisode ? { showEpisodes = true } : nil,
-                             onNext: engine.nextEpisode?.available == true ? { playNext() } : nil)
+                             onNext: engine.nextEpisode?.available == true ? { playNext() } : nil,
+                             info: touchInfoPanel,
+                             shareURL: URL(string: "strata://title/\((engine.target ?? request.target).title)"),
+                             shareTitle: request.meta.title)
                     .transition(.opacity)
             }
 
             // Reads the position itself, so the ticks re-render it and not the whole player.
             #if os(tvOS)
-            PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible,
-                            focus: $promptFocused, onPlay: playNext)
+            // Away while the Info card is up: the card sits where they would, and a skip
+            // button would take focus from it as it came up. Back when the card closes.
+            if !showsInfoPanel {
+                PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible,
+                                focus: $promptFocused, onPlay: playNext)
+            }
             #else
-            PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible, onPlay: playNext)
+            // Away while Info is up, where its buttons are.
+            if !showDetails {
+                PlaybackPrompts(engine: engine, dismissed: $upNextDismissed, watchingCredits: $watchingCredits, raised: chromeVisible, onPlay: playNext)
+            }
             #endif
         }
         .animation(.easeOut(duration: 0.35), value: isStarting)
@@ -175,7 +189,7 @@ struct WatchView: View {
         #if os(tvOS)
         .onPlayPauseCommand { engine.togglePlay(); showChrome() }
         .onExitCommand {
-            if chromeVisible { setChrome(false) } else { close() }
+            if showDetails { closeInfo() } else if chromeVisible { setChrome(false) } else { close() }
         }
         .onMoveCommand(perform: move)
         // A prompt that went away leaves focus nowhere: back to the surface, so the remote still works.
@@ -191,9 +205,6 @@ struct WatchView: View {
             SourcePickerSheet(target: target, title: meta.title, current: engine.session?.candidate.id) { candidate in
                 Task { await engine.load(target: target, meta: meta, candidateId: candidate.id, startMs: at) }
             }
-        }
-        .sheet(isPresented: $showDetails) {
-            StreamDetailsPanel(session: engine.session).presentationDetents([.medium])
         }
         .pickerSheet(isPresented: $showEpisodes) {
             EpisodesPanel(engine: engine, client: services.client, onPick: { play(episode: $0) }, onClose: { showEpisodes = false })
@@ -397,6 +408,67 @@ struct WatchView: View {
         Task { await engine.playNext(meta: meta) }
     }
 
+    /// Info: on the TV its card in place of the controls; on iPhone and iPad in the place of
+    /// the play buttons and the bar below, under the controls' top bar.
+    private func openInfo() {
+        hideTask?.cancel()
+        withAnimation(.easeOut(duration: 0.25)) { showDetails = true }
+    }
+
+    private var showsInfoPanel: Bool {
+        #if os(tvOS)
+        showDetails
+        #else
+        false
+        #endif
+    }
+
+    private func makeInfoPanel() -> PlayerInfoPanel {
+        PlayerInfoPanel(engine: engine, client: services.client,
+                        onFromBeginning: playFromBeginning,
+                        onGoToTitle: goToTitle,
+                        onSources: request.downloadID == nil ? { closeInfo(); showSources = true } : nil,
+                        onDone: closeInfo,
+                        onOpenPerson: { id in open(.person(id)) },
+                        onPlayEpisode: { episode in closeInfo(); play(episode: episode) },
+                        onOpenTitle: { card in open(card.route) })
+    }
+
+    #if os(tvOS)
+    @ViewBuilder private var infoPanel: some View { makeInfoPanel() }
+    private var touchInfoPanel: PlayerInfoPanel? { nil }
+    #else
+    @ViewBuilder private var infoPanel: some View { EmptyView() }
+    private var touchInfoPanel: PlayerInfoPanel? { showDetails ? makeInfoPanel() : nil }
+    #endif
+
+    /// Back to the controls, which then hide as usual.
+    private func closeInfo() {
+        focusTracks = false
+        focusInfo = true
+        withAnimation(.easeOut(duration: 0.2)) { showDetails = false }
+        scheduleHide(after: 8)
+    }
+
+    private func playFromBeginning() {
+        upNextDismissed = false
+        watchingCredits = false
+        withAnimation(.easeOut(duration: 0.2)) { showDetails = false }
+        setChrome(false)
+        Task { await engine.seek(to: 0, thenPlay: true) }
+    }
+
+    /// The movie's or the show's page, in place of the player.
+    private func goToTitle() {
+        open(.title((engine.target ?? request.target).title))
+    }
+
+    /// Leaves the player for a page (the title's, a person's from Cast).
+    private func open(_ route: Route) {
+        services.coordinator.pendingRoute = route
+        close()
+    }
+
     private func close() {
         hideTask?.cancel()
         services.watching = nil
@@ -411,7 +483,8 @@ struct WatchView: View {
 
     #if os(tvOS)
     /// Like the TV app's player: with the controls hidden, left and right skip back and
-    /// on 10 seconds (and show where that landed), down brings up the controls on Audio, up shows
+    /// on 10 seconds (and show where that landed; right twice quickly starts the scrubber's
+    /// auto-scrub), down brings up the controls on Audio, up shows
     /// the controls. With them up, moving around them keeps them up a while longer.
     private func move(_ direction: MoveCommandDirection) {
         if chromeVisible { scheduleHide(after: 8); return }
@@ -420,6 +493,8 @@ struct WatchView: View {
         switch direction {
         case .left, .right:
             if engine.duration > 0 { Task { await engine.skip(direction == .left ? -10 : 10) } }
+            // A second click right on the bar this brings up starts the auto-scrub.
+            if direction == .right { Scrubber.skippedForward = .now }
             showChrome()
         case .down: focusTracks = true; showChrome()
         default: showChrome()
@@ -525,9 +600,18 @@ struct WatchView: View {
     /// The controls' fade. Asked for (a tap, a press), it answers quickly both ways; when
     /// they time out on their own it's slower, so the picture doesn't jump while you watch.
     private func setChrome(_ visible: Bool, timedOut: Bool = false) {
-        if !visible { focusTracks = false }
+        if !visible { focusTracks = false; focusInfo = false }
         guard visible != chromeVisible else { return }
-        withAnimation(.easeOut(duration: timedOut ? 0.4 : visible ? 0.2 : 0.18)) { chromeVisible = visible }
+        let fade = Animation.easeOut(duration: timedOut ? 0.4 : visible ? 0.2 : 0.18)
+        #if !os(tvOS)
+        // Info goes with the controls (a tap on the picture), once they've faded: they come
+        // back without it, and Skip Intro and Up Next, which it kept away, come back now.
+        if !visible, showDetails {
+            withAnimation(fade) { chromeVisible = false } completion: { showDetails = false }
+            return
+        }
+        #endif
+        withAnimation(fade) { chromeVisible = visible }
     }
 
     private func showChrome(autoHide: Bool = true) {
@@ -642,6 +726,11 @@ private struct PlaybackPrompts: View {
         .animation(.smooth(duration: 0.35), value: skip?.from)
         .onChange(of: showsUpNext) { _, shows in
             if shows, shownAt == nil { shownAt = engine.position }
+        }
+        // Back after the Info card, which takes these away: Up Next, already due, counts
+        // down afresh from here rather than waiting for the end of the file.
+        .onAppear {
+            if showsUpNext, shownAt == nil { shownAt = engine.position }
         }
         // Back before the credits (a seek, or the next episode): it comes up afresh there.
         .onChange(of: engine.position < (plan.outroStart ?? .infinity)) { _, before in

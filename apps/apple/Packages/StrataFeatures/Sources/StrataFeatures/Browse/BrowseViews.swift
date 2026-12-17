@@ -17,6 +17,12 @@ struct BrowseView: View {
     /// The server's Shows page; `nil` before it loads, or from an older server.
     @State private var page: [Shelf]?
 
+    /// `genre`: the page opens with that genre chosen, as Search's genre tiles open it.
+    init(type: TitleType, genre: Genre? = nil) {
+        self.type = type
+        _genre = State(initialValue: genre)
+    }
+
     /// Movies have what's newly out to rent or buy after Trending, and what's in cinemas last.
     private var order: [BrowseList] { type == .movie ? [.trending, .latestReleases, .popular, .topRated, .inTheaters] : [.trending, .popular, .topRated] }
     private var title: String { type == .movie ? String(localized: "Movies", bundle: .module) : String(localized: "Shows", bundle: .module) }
@@ -142,6 +148,7 @@ struct BrowseView: View {
                             ForEach(items.prefix(Metrics.railLimit)) { card in
                                 NavigationLink(value: card.route) { PosterCardLabel(card: card) }
                                     .cardButtonStyle()
+                                    .zoomSource(card.route)
                             }
                         }
                     }
@@ -268,7 +275,7 @@ struct BrowseListView: View {
             case .loaded(let cards):
                 PosterGrid {
                     ForEach(cards) { card in
-                        NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle()
+                        NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
                     }
                 }
                 .padding(.vertical, Metrics.space4)
@@ -293,6 +300,45 @@ struct BrowseListView: View {
 }
 
 /// What the Search tab's scope bar narrows results to.
+/// A genre on Search: its name on a tinted tile, opening the Movies or Shows page with the
+/// genre chosen. The tints take turns, so a row of them reads as separate tiles.
+private struct GenreTile: View {
+    let genre: Genre
+    let type: TitleType
+    let index: Int
+
+    private var size: CGSize {
+        if Metrics.isTV { return CGSize(width: 320, height: 140) }
+        return Metrics.isPadOrTV ? CGSize(width: 190, height: 92) : CGSize(width: 156, height: 76)
+    }
+
+    private var tint: Color { Theme.avatarFills[index % Theme.avatarFills.count] }
+
+    var body: some View {
+        NavigationLink(value: Route.genre(type, genre)) {
+            Text(genre.name)
+                .font(Metrics.isTV ? .system(size: 30, weight: .semibold) : .stHeadline)
+                .foregroundStyle(Theme.ink)
+                .multilineTextAlignment(.leading)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .padding(Metrics.isTV ? Metrics.space6 : Metrics.space3)
+                .frame(width: size.width, height: size.height, alignment: .bottomLeading)
+                .background {
+                    LinearGradient(colors: [tint.opacity(0.42), tint.opacity(0.12)], startPoint: .topTrailing, endPoint: .bottomLeading)
+                        .background(Theme.surface2)
+                }
+                .clipShape(.rect(cornerRadius: Metrics.radiusMD, style: .continuous))
+        }
+        #if os(tvOS)
+        .buttonStyle(.card)
+        #else
+        .cardButtonStyle()
+        #endif
+        .accessibilityLabel(Text(type == .movie ? "\(genre.name) movies" : "\(genre.name) shows", bundle: .module))
+    }
+}
+
 enum SearchScope: String, CaseIterable, Identifiable {
     case all, movies, shows
     var id: String { rawValue }
@@ -393,6 +439,8 @@ struct SearchView: View {
     @State private var results: Loadable<[TitleCard]>?
     @State private var recents: [String] = []
     @State private var trending: [TitleCard] = []
+    @State private var movieGenres: [Genre] = []
+    @State private var showGenres: [Genre] = []
 
     /// The page keeps to the safe area on the TV, which already insets it.
     private static var gridInset: CGFloat { Metrics.isTV ? 0 : Metrics.gutter }
@@ -415,7 +463,7 @@ struct SearchView: View {
                 } else {
                     PosterGrid(inset: Self.gridInset) {
                         ForEach(cards) { card in
-                            NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle()
+                            NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
                         }
                     }
                     .padding(.vertical, Metrics.space4)
@@ -428,6 +476,7 @@ struct SearchView: View {
         .pageTitle(String(localized: "Search", bundle: .module))
         .onAppear { recents = recentStore.items }
         .task { await loadTrending() }
+        .task { await loadGenres() }
         .task(id: query) {
             let q = query.trimmingCharacters(in: .whitespaces)
             guard q.count >= 2 else { results = nil; return }
@@ -496,7 +545,7 @@ struct SearchView: View {
         if !trending.isEmpty {
             Rail(String(localized: "Trending", bundle: .module)) {
                 ForEach(trending) { card in
-                    NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle()
+                    NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle().zoomSource(card.route)
                 }
             }
             .padding(.vertical, Metrics.space4)
@@ -505,6 +554,25 @@ struct SearchView: View {
                         message: String(localized: "Find any movie or show to watch or add to My List.", bundle: .module))
                 .frame(minHeight: 400)
         }
+        // Genres to browse when there's nothing in mind, as the Movies and Shows pages
+        // have them, for the scope chosen.
+        if scope != .shows, !movieGenres.isEmpty {
+            Rail(String(localized: "Movie Genres", bundle: .module)) {
+                ForEach(Array(movieGenres.enumerated()), id: \.element.id) { i, genre in GenreTile(genre: genre, type: .movie, index: i) }
+            }
+            .padding(.vertical, Metrics.space4)
+        }
+        if scope != .movies, !showGenres.isEmpty {
+            Rail(String(localized: "Show Genres", bundle: .module)) {
+                ForEach(Array(showGenres.enumerated()), id: \.element.id) { i, genre in GenreTile(genre: genre, type: .show, index: i) }
+            }
+            .padding(.vertical, Metrics.space4)
+        }
+    }
+
+    private func loadGenres() async {
+        await services.loadCached({ try await $0.genres(.movie, $1) }) { if case .loaded(let items) = $0 { movieGenres = items } }
+        await services.loadCached({ try await $0.genres(.show, $1) }) { if case .loaded(let items) = $0 { showGenres = items } }
     }
 
     private func loadTrending() async {
@@ -530,7 +598,7 @@ struct ShelfGridView: View {
             TVPageHeader(title: shelf.title)
             PosterGrid {
                 ForEach(shelf.items) { card in
-                    NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle()
+                    NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
                 }
             }
             .padding(.vertical, Metrics.space4)
@@ -567,7 +635,7 @@ struct MyListView: View {
             case .loaded(let cards):
                 PosterGrid {
                     ForEach(cards) { card in
-                        NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle()
+                        NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
                             .contextMenu {
                                 Button(role: .destructive) {
                                     Task { await remove(card) }
@@ -578,6 +646,18 @@ struct MyListView: View {
                     }
                 }
                 .padding(.vertical, Metrics.space4)
+                // A short list leaves the page mostly empty: how to fill it, as the TV app says.
+                if cards.count < 8 {
+                    Label {
+                        Text("Add movies and shows with \(Image(systemName: "plus")) on their page.", bundle: .module)
+                    } icon: {
+                        Image(systemName: "bookmark")
+                    }
+                    .font(.stFootnote)
+                    .foregroundStyle(Theme.ink3)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, Metrics.space6)
+                }
             }
         }
         .background(Theme.bg.ignoresSafeArea())
