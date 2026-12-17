@@ -19,6 +19,7 @@ import {
   searchResults,
   searches,
   seasons,
+  seasonNumbering,
   seasonSources,
   seasonTranslations,
   syncState,
@@ -43,6 +44,7 @@ import type { Kitsu, KitsuDetails, KitsuEpisode } from "../anime/kitsu";
 import type { Tmdb, TmdbCredits, TmdbListItem, TmdbPersonCredit } from "../tmdb";
 import { bestFit, SLOT_RULES, SLOTS } from "./artwork";
 import { CatalogueError } from "./errors";
+import { keepLayout, ownSeason, releaseLayout, seasonName, storedLayout, type ReleaseLayout, type SeasonPart } from "./numbering";
 import { consolidate, FETCHED_LINKS, SOURCE_ORDER } from "./sources";
 
 const log = logger("catalogue");
@@ -209,17 +211,27 @@ export class CatalogueImporter {
     return id;
   }
 
-  /** Fills or refreshes one season of a TMDB show (bringing the show in first if it isn't here); the season's id. */
+  /**
+   * Fills or refreshes one of a TMDB show's seasons, numbered as the catalogue numbers them
+   * (bringing the show in first if it isn't here); the season's id. A release season is
+   * part of a TMDB season: that one is fetched, and each of ours it holds filled from it.
+   */
   async fromTmdbSeason(tmdb: Tmdb, showId: number, seasonNumber: number): Promise<string> {
     const show = await this.linked("tmdb_show", String(showId));
     const titleId = show?.id ?? (await this.fromTmdb(tmdb, "show", showId, { seasons: "none" }));
-    const season = await tmdb.catalogueSeason<TmdbCatalogueSeason>(showId, seasonNumber);
+    const layout = await storedLayout(this.db, titleId);
+    const tmdbSeason = layout ? layout.tmdbSeasonOf(seasonNumber) : seasonNumber;
+    const parts = layout ? layout.partsOf(tmdbSeason) : ownSeason(seasonNumber);
+    const season = await tmdb.catalogueSeason<TmdbCatalogueSeason>(showId, tmdbSeason);
     return this.db.transaction(async (tx) => {
-      // As for a whole show: this season's episodes step out of the way, then each goes where TMDB says.
-      await tx.execute(sql`UPDATE episodes SET episode_number = -episode_number - 1 WHERE tmdb_id IS NOT NULL AND season_id IN (SELECT id FROM seasons WHERE title_id = ${titleId} AND season_number = ${seasonNumber})`);
-      const seasonId = await this.writeSeason(tx, titleId, season, undefined);
-      await tx.execute(sql`DELETE FROM episodes WHERE season_id = ${seasonId} AND tmdb_id IS NOT NULL AND episode_number < 0`);
-      await consolidate(tx, titleId, { seasonId });
+      const ours = sql`SELECT id FROM seasons WHERE title_id = ${titleId} AND season_number IN (${sql.join(parts.map((p) => sql`${p.season}`), sql`, `)})`;
+      // As for a whole show: these seasons' episodes step out of the way, then each goes where TMDB says.
+      await tx.execute(sql`UPDATE episodes SET episode_number = -episode_number - 1 WHERE tmdb_id IS NOT NULL AND season_id IN (${ours})`);
+      const written = await this.writeSeason(tx, titleId, season, undefined, parts);
+      await tx.execute(sql`DELETE FROM episodes WHERE tmdb_id IS NOT NULL AND episode_number < 0 AND season_id IN (${ours})`);
+      for (const seasonId of written.values()) await consolidate(tx, titleId, { seasonId });
+      const seasonId = written.get(seasonNumber) ?? (await tx.select({ id: seasons.id }).from(seasons).where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, seasonNumber))))[0]?.id;
+      if (!seasonId) throw new CatalogueError("That season isn't in the catalog.", 404);
       return seasonId;
     });
   }
@@ -560,21 +572,27 @@ export class CatalogueImporter {
 
   /**
    * Links anime entries (AniList, Kitsu, MAL and AniDB ids) to the seasons of a TMDB title
-   * the anime id list puts them in, from their offsets, or to the title when they're
-   * numbered straight through. A link someone made to another title stays. A season TMDB
-   * doesn't list is left out, or made with `makeSeasons`.
+   * the anime id list puts them in (as the catalogue numbers them: an anime's release
+   * seasons), from their offsets, or to the title when they're numbered straight through.
+   * A link someone made to another title stays. A season TMDB doesn't list is left out,
+   * or made with `makeSeasons`.
    */
   private async linkEntries(tx: Tx, titleId: string, kind: TitleKind, entries: AnimeEntry[], opts: { makeSeasons?: boolean } = {}) {
     if (!entries.length) return;
     const seasonIds = new Map((await tx.select({ id: seasons.id, n: seasons.seasonNumber }).from(seasons).where(eq(seasons.titleId, titleId))).map((s) => [s.n, s.id]));
+    const layout = kind === "show" ? await storedLayout(tx, titleId) : null;
     const rows: (typeof titleLinks.$inferInsert)[] = [];
     for (const e of entries) {
       let seasonId: string | null = null;
+      let episodeOffset = kind === "show" ? e.tmdbOffset : 0;
       if (kind === "show" && e.tmdbSeason !== undefined) {
-        seasonId = seasonIds.get(e.tmdbSeason) ?? (opts.makeSeasons ? await this.seasonRow(tx, titleId, e.tmdbSeason) : null);
+        // Where its first episode is here.
+        const first = layout ? layout.place(e.tmdbSeason, e.tmdbOffset + 1) : { season: e.tmdbSeason, episode: e.tmdbOffset + 1 };
+        if (!first) continue;
+        seasonId = seasonIds.get(first.season) ?? (opts.makeSeasons ? await this.seasonRow(tx, titleId, first.season) : null);
         if (!seasonId) continue;
+        episodeOffset = first.episode - 1;
       }
-      const episodeOffset = kind === "show" ? e.tmdbOffset : 0;
       for (const [provider, id] of [["anilist", e.anilistId], ["kitsu", e.kitsuId], ["mal", e.malId], ["anidb", e.anidbId]] as const) {
         if (id) rows.push({ provider, externalId: String(id), titleId, seasonId, episodeOffset });
       }
@@ -588,6 +606,10 @@ export class CatalogueImporter {
         set: { seasonId: sql`excluded.season_id`, episodeOffset: sql`excluded.episode_offset` },
         setWhere: sql`${titleLinks.titleId} = excluded.title_id`,
       });
+    // An entry that moved to another season takes what it said of a season with it (its next fetch says it again).
+    await tx.execute(sql`DELETE FROM season_sources ss USING title_links l, seasons s
+      WHERE s.id = ss.season_id AND s.title_id = ${titleId} AND l.title_id = ${titleId} AND l.provider = ss.provider AND l.external_id = ss.external_id
+        AND l.season_id IS DISTINCT FROM ss.season_id`);
   }
 
   // MARK: - Sources
@@ -739,19 +761,28 @@ export class CatalogueImporter {
 
   /** A season, and its episodes' names and overviews, in another language. */
   async seasonInLanguage(tmdb: Tmdb, seasonId: string, showTmdbId: number, seasonNumber: number, language: string) {
-    const d = await tmdb.inLanguage<{ name?: string; overview?: string; episodes?: { id: number; episode_number: number; name?: string; overview?: string }[] }>(`/tv/${showTmdbId}/season/${seasonNumber}`);
+    // A release season is a stretch of one of TMDB's: that one, its episodes from where ours start.
+    const [numbering] = await this.db
+      .select({ ext: seasonNumbering.extSeason, shift: seasonNumbering.episodeOffset })
+      .from(seasonNumbering)
+      .where(and(eq(seasonNumbering.seasonId, seasonId), eq(seasonNumbering.provider, "tmdb")));
+    const tmdbSeason = numbering?.ext ?? seasonNumber;
+    const shift = numbering?.shift ?? 0;
+    // The season's own name and overview are TMDB's for the stretch it starts with, and only for ours of its number.
+    const ownName = shift === 0 && tmdbSeason === seasonNumber;
+    const d = await tmdb.inLanguage<{ name?: string; overview?: string; episodes?: { id: number; episode_number: number; name?: string; overview?: string }[] }>(`/tv/${showTmdbId}/season/${tmdbSeason}`);
     await this.db.transaction(async (tx) => {
       const now = Date.now();
       await tx
         .insert(seasonTranslations)
-        .values({ seasonId, language, name: d.name || null, overview: d.overview || null, fetchedAt: now, episodesAt: now })
+        .values({ seasonId, language, name: (ownName && d.name) || null, overview: (shift === 0 && d.overview) || null, fetchedAt: now, episodesAt: now })
         .onConflictDoUpdate({ target: [seasonTranslations.seasonId, seasonTranslations.language], set: { name: sql`excluded.name`, overview: sql`excluded.overview`, fetchedAt: now, episodesAt: now } });
       const own = await tx.select({ id: episodes.id, tmdbId: episodes.tmdbId, episodeNumber: episodes.episodeNumber }).from(episodes).where(eq(episodes.seasonId, seasonId));
       const byTmdb = new Map(own.filter((e) => e.tmdbId !== null).map((e) => [e.tmdbId!, e.id]));
       const byNumber = new Map(own.map((e) => [e.episodeNumber, e.id]));
       const rows = uniqueBy(
         (d.episodes ?? []).flatMap((e) => {
-          const episodeId = byTmdb.get(e.id) ?? byNumber.get(e.episode_number);
+          const episodeId = byTmdb.get(e.id) ?? (e.episode_number > shift ? byNumber.get(e.episode_number - shift) : undefined);
           return episodeId ? [{ episodeId, language, name: e.name || null, overview: e.overview || null }] : [];
         }),
         (r) => r.episodeId,
@@ -896,13 +927,18 @@ export class CatalogueImporter {
 
     await this.setRecommendations(tx, titleId, kind, d.recommendations?.results ?? []);
 
+    const ids = this.anime?.ids;
+    const entries = !ids ? [] : kind === "show" ? ids.show(d.id) : [ids.movie(d.id)].filter((e) => !!e);
     if (kind === "show") {
-      if (allSeasons) await this.writeSeasons(tx, titleId, d, seasonList);
-      else await this.writeSeasonList(tx, titleId, d);
+      // An anime's seasons are its release seasons, where the id list says they differ from TMDB's.
+      const layout = releaseLayout(entries, (d.seasons ?? []).map((s) => s.season_number));
+      if (allSeasons) await this.writeSeasons(tx, titleId, d, seasonList, layout);
+      else await this.writeSeasonList(tx, titleId, d, layout);
+      // Seasons filled in another layout are filled again when next opened.
+      if ((await keepLayout(tx, titleId, layout)) && !allSeasons) await tx.update(seasons).set({ refreshAfter: 0 }).where(eq(seasons.titleId, titleId));
     }
     // Its anime entries (AniList's, Kitsu's…), each linked to the season it is.
-    const ids = this.anime?.ids;
-    if (ids) await this.linkEntries(tx, titleId, kind, kind === "show" ? ids.show(d.id) : [ids.movie(d.id)].filter((e) => !!e));
+    await this.linkEntries(tx, titleId, kind, entries);
     await consolidate(tx, titleId);
     return titleId;
   }
@@ -1151,44 +1187,55 @@ export class CatalogueImporter {
     if (links.length) await tx.insert(titleGenres).values(links).onConflictDoNothing();
   }
 
-  private async writeSeasons(tx: Tx, titleId: string, d: TmdbCatalogueTitle, seasonList: TmdbCatalogueSeason[]) {
+  private async writeSeasons(tx: Tx, titleId: string, d: TmdbCatalogueTitle, seasonList: TmdbCatalogueSeason[], layout: ReleaseLayout | null) {
     // TMDB sometimes moves episodes, swapping numbers on the way: its episodes here step out
     // of the way first, then each goes where TMDB says. Any TMDB no longer has are removed.
     await tx.execute(sql`UPDATE episodes SET episode_number = -episode_number - 1 WHERE title_id = ${titleId} AND tmdb_id IS NOT NULL`);
     const listed = new Map((d.seasons ?? []).map((s) => [s.season_number, s]));
-    for (const s of seasonList) await this.writeSeason(tx, titleId, s, listed.get(s.season_number));
+    for (const s of seasonList) await this.writeSeason(tx, titleId, s, listed.get(s.season_number), layout ? layout.partsOf(s.season_number) : ownSeason(s.season_number));
     await tx.execute(sql`DELETE FROM episodes WHERE title_id = ${titleId} AND tmdb_id IS NOT NULL AND episode_number < 0`);
     const at = async (e: { season_number: number; episode_number: number } | null | undefined) => {
-      if (!e) return null;
+      const place = e && (layout ? layout.place(e.season_number, e.episode_number) : { season: e.season_number, episode: e.episode_number });
+      if (!place) return null;
       const [row] = await tx
         .select({ id: episodes.id })
         .from(episodes)
         .innerJoin(seasons, eq(seasons.id, episodes.seasonId))
-        .where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, e.season_number), eq(episodes.episodeNumber, e.episode_number)));
+        .where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, place.season), eq(episodes.episodeNumber, place.episode)));
       return row?.id ?? null;
     };
     await tx.update(titles).set({ lastEpisodeId: await at(d.last_episode_to_air), nextEpisodeId: await at(d.next_episode_to_air) }).where(eq(titles.id, titleId));
   }
 
   /**
-   * A show's seasons as its own answer lists them, without their episodes (those come when
-   * a season is opened), and its last and next episodes, so what's airing needs no season.
+   * A show's seasons as its own answer lists them (as our seasons: a release season is
+   * the stretch of TMDB's it is), without their episodes (those come when a season is
+   * opened), and its last and next episodes, so what's airing needs no season.
    */
-  private async writeSeasonList(tx: Tx, titleId: string, d: TmdbCatalogueTitle) {
+  private async writeSeasonList(tx: Tx, titleId: string, d: TmdbCatalogueTitle, layout: ReleaseLayout | null) {
     for (const s of d.seasons ?? []) {
-      const values = { titleId, seasonNumber: s.season_number, name: s.name || null, overview: s.overview || null, airDate: s.air_date || null, episodeCount: s.episode_count ?? null, posterPath: s.poster_path ?? null };
-      const [row] = await tx
-        .insert(seasons)
-        .values(values)
-        .onConflictDoUpdate({ target: [seasons.titleId, seasons.seasonNumber], set: { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath } })
-        .returning({ id: seasons.id });
-      await this.keepSeasonSource(tx, row!.id, "tmdb", "", { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath });
+      const parts = layout ? layout.partsOf(s.season_number) : ownSeason(s.season_number);
+      for (const [i, part] of parts.entries()) {
+        const own = part.shift === 0;
+        const count = parts.length > 1 ? Math.max(0, Math.min(s.episode_count ?? 0, parts[i + 1]?.shift ?? Infinity) - part.shift) : (s.episode_count ?? null);
+        // A release season TMDB has no episodes of yet: the layout keeps its row.
+        if (!own && !count) continue;
+        const name = own && part.season === s.season_number ? s.name || null : seasonName(part.season);
+        const values = { titleId, seasonNumber: part.season, name, overview: own ? s.overview || null : null, airDate: own ? s.air_date || null : null, episodeCount: count || null, posterPath: own ? (s.poster_path ?? null) : null };
+        const [row] = await tx
+          .insert(seasons)
+          .values(values)
+          .onConflictDoUpdate({ target: [seasons.titleId, seasons.seasonNumber], set: { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath } })
+          .returning({ id: seasons.id });
+        await this.keepSeasonSource(tx, row!.id, "tmdb", "", { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath });
+      }
     }
     const keep = async (e: TmdbCatalogueEpisode | null | undefined): Promise<string | null> => {
-      if (!e) return null;
-      const [season] = await tx.select({ id: seasons.id }).from(seasons).where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, e.season_number)));
+      const place = e && (layout ? layout.place(e.season_number, e.episode_number) : { season: e.season_number, episode: e.episode_number });
+      if (!e || !place) return null;
+      const [season] = await tx.select({ id: seasons.id }).from(seasons).where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, place.season)));
       if (!season) return null;
-      const [here] = await tx.select({ id: episodes.id, tmdbId: episodes.tmdbId }).from(episodes).where(and(eq(episodes.seasonId, season.id), eq(episodes.episodeNumber, e.episode_number)));
+      const [here] = await tx.select({ id: episodes.id, tmdbId: episodes.tmdbId }).from(episodes).where(and(eq(episodes.seasonId, season.id), eq(episodes.episodeNumber, place.episode)));
       const fields = { name: e.name || null, overview: e.overview || null, airDate: e.air_date || null, runtimeMin: e.runtime ?? null, stillPath: e.still_path ?? null, voteAverage: e.vote_average ?? null };
       const source = (episodeId: string) => this.keepEpisodeSources(tx, "tmdb", null, [{ episodeId, externalId: e.id ? String(e.id) : "", ...fields }]);
       if (here) {
@@ -1200,93 +1247,113 @@ export class CatalogueImporter {
         return here.id;
       }
       if (e.id && (await tx.select({ id: episodes.id }).from(episodes).where(eq(episodes.tmdbId, e.id))).length) return null; // renumbered: the season's fill sorts it out
-      const [made] = await tx.insert(episodes).values({ titleId, seasonId: season.id, episodeNumber: e.episode_number, tmdbId: e.id ?? null, ...fields }).returning({ id: episodes.id });
+      const [made] = await tx.insert(episodes).values({ titleId, seasonId: season.id, episodeNumber: place.episode, tmdbId: e.id ?? null, ...fields }).returning({ id: episodes.id });
       await source(made!.id);
       return made!.id;
     };
     await tx.update(titles).set({ lastEpisodeId: await keep(d.last_episode_to_air), nextEpisodeId: await keep(d.next_episode_to_air) }).where(eq(titles.id, titleId));
   }
 
-  /** One season and its episodes, from the season's own answer; its id. */
-  private async writeSeason(tx: Tx, titleId: string, s: TmdbCatalogueSeason, summary: NonNullable<TmdbCatalogueTitle["seasons"]>[number] | undefined): Promise<string> {
+  /**
+   * A TMDB season and its episodes, from the season's own answer, as our seasons: `parts`
+   * says which stretch of it each of ours is (just itself, for TMDB's own layout). Our
+   * seasons' ids by number.
+   */
+  private async writeSeason(tx: Tx, titleId: string, s: TmdbCatalogueSeason, summary: NonNullable<TmdbCatalogueTitle["seasons"]>[number] | undefined, parts: SeasonPart[]): Promise<Map<number, string>> {
     const now = Date.now();
-    const values = {
-      titleId,
-      seasonNumber: s.season_number,
-      name: s.name || summary?.name || null,
-      overview: s.overview || summary?.overview || null,
-      airDate: s.air_date || summary?.air_date || null,
-      episodeCount: s.episodes.length || summary?.episode_count || null,
-      posterPath: s.poster_path ?? summary?.poster_path ?? null,
-      detailsAt: now,
-      refreshAfter: seasonRefreshAfter(s.episodes.map((e) => e.air_date)),
-    };
-    const [season] = await tx
-      .insert(seasons)
-      .values(values)
-      .onConflictDoUpdate({
-        target: [seasons.titleId, seasons.seasonNumber],
-        set: { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath, detailsAt: values.detailsAt, refreshAfter: values.refreshAfter },
-      })
-      .returning({ id: seasons.id });
-    const seasonId = season!.id;
-    await this.keepSeasonSource(tx, seasonId, "tmdb", "", { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath });
-    const list = uniqueBy(s.episodes, (e) => e.episode_number);
-    if (list.length) {
-      // Episodes made before the show came from TMDB (by hand, or AniList's) become TMDB's.
-      await tx.execute(sql`UPDATE episodes SET tmdb_id = v.tmdb_id FROM (VALUES ${sql.join(list.map((e) => sql`(${e.episode_number}::int, ${e.id}::int)`), sql`, `)}) AS v(number, tmdb_id)
-        WHERE episodes.season_id = ${seasonId} AND episodes.episode_number = v.number AND episodes.tmdb_id IS NULL
-          AND NOT EXISTS (SELECT 1 FROM episodes taken WHERE taken.tmdb_id = v.tmdb_id)`);
-      const rows = await tx
-        .insert(episodes)
-        .values(
-          list.map((e) => ({
-            titleId,
-            seasonId,
-            episodeNumber: e.episode_number,
-            tmdbId: e.id,
-            name: e.name || null,
-            overview: e.overview || null,
-            airDate: e.air_date || null,
-            runtimeMin: e.runtime ?? null,
-            stillPath: e.still_path ?? null,
-            voteAverage: e.vote_average ?? null,
-          })),
-        )
-        .onConflictDoUpdate({
-          target: episodes.tmdbId,
-          set: {
-            titleId,
-            seasonId,
-            episodeNumber: sql`excluded.episode_number`,
-            name: sql`excluded.name`,
-            overview: sql`excluded.overview`,
-            airDate: sql`excluded.air_date`,
-            runtimeMin: sql`excluded.runtime_min`,
-            stillPath: sql`excluded.still_path`,
-            voteAverage: sql`excluded.vote_average`,
-          },
-        })
-        .returning({ id: episodes.id, tmdbId: episodes.tmdbId });
-      const episodeOf = new Map(rows.map((r) => [r.tmdbId, r.id]));
-      await this.keepEpisodeSources(
-        tx,
-        "tmdb",
-        null,
-        list.flatMap((e) =>
-          episodeOf.has(e.id)
-            ? [{ episodeId: episodeOf.get(e.id)!, externalId: String(e.id), name: e.name || null, overview: e.overview || null, airDate: e.air_date || null, runtimeMin: e.runtime ?? null, stillPath: e.still_path ?? null, voteAverage: e.vote_average ?? null }]
-            : [],
-        ),
-      );
-      await this.upsertImages(
-        tx,
+    const all = uniqueBy(s.episodes, (e) => e.episode_number);
+    // Our seasons of one TMDB season are filled together: they're due when it is.
+    const refreshAfter = seasonRefreshAfter(s.episodes.map((e) => e.air_date));
+    const written = new Map<number, string>();
+    for (const [i, part] of parts.entries()) {
+      const list = all.filter((e) => e.episode_number > part.shift && e.episode_number <= (parts[i + 1]?.shift ?? Infinity));
+      // The stretch TMDB's season starts with has its name, overview and posters.
+      const own = part.shift === 0;
+      if (!own && !list.length) {
+        // A release season TMDB has no episodes of yet: filled, with what its other sources have.
+        const [row] = await tx.update(seasons).set({ detailsAt: now, refreshAfter }).where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, part.season))).returning({ id: seasons.id });
+        if (row) written.set(part.season, row.id);
+        continue;
+      }
+      const values = {
         titleId,
-        list.filter((e) => e.still_path).map((e) => ({ kind: "still" as const, source: "tmdb" as const, sourceRef: e.still_path!, language: null, seasonId, episodeId: episodeOf.get(e.id) ?? null })),
-      );
+        seasonNumber: part.season,
+        name: own && part.season === s.season_number ? s.name || summary?.name || null : seasonName(part.season),
+        overview: own ? s.overview || summary?.overview || null : null,
+        airDate: own ? s.air_date || summary?.air_date || null : list[0]?.air_date || null,
+        episodeCount: (parts.length > 1 ? list.length : s.episodes.length || summary?.episode_count) || null,
+        posterPath: own ? (s.poster_path ?? summary?.poster_path ?? null) : null,
+        detailsAt: now,
+        refreshAfter,
+      };
+      const [season] = await tx
+        .insert(seasons)
+        .values(values)
+        .onConflictDoUpdate({
+          target: [seasons.titleId, seasons.seasonNumber],
+          set: { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath, detailsAt: values.detailsAt, refreshAfter: values.refreshAfter },
+        })
+        .returning({ id: seasons.id });
+      const seasonId = season!.id;
+      written.set(part.season, seasonId);
+      await this.keepSeasonSource(tx, seasonId, "tmdb", "", { name: values.name, overview: values.overview, airDate: values.airDate, episodeCount: values.episodeCount, posterPath: values.posterPath });
+      if (list.length) {
+        const number = (e: TmdbCatalogueEpisode) => e.episode_number - part.shift;
+        // Episodes made before the show came from TMDB (by hand, or AniList's) become TMDB's.
+        await tx.execute(sql`UPDATE episodes SET tmdb_id = v.tmdb_id FROM (VALUES ${sql.join(list.map((e) => sql`(${number(e)}::int, ${e.id}::int)`), sql`, `)}) AS v(number, tmdb_id)
+          WHERE episodes.season_id = ${seasonId} AND episodes.episode_number = v.number AND episodes.tmdb_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM episodes taken WHERE taken.tmdb_id = v.tmdb_id)`);
+        const rows = await tx
+          .insert(episodes)
+          .values(
+            list.map((e) => ({
+              titleId,
+              seasonId,
+              episodeNumber: number(e),
+              tmdbId: e.id,
+              name: e.name || null,
+              overview: e.overview || null,
+              airDate: e.air_date || null,
+              runtimeMin: e.runtime ?? null,
+              stillPath: e.still_path ?? null,
+              voteAverage: e.vote_average ?? null,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: episodes.tmdbId,
+            set: {
+              titleId,
+              seasonId,
+              episodeNumber: sql`excluded.episode_number`,
+              name: sql`excluded.name`,
+              overview: sql`excluded.overview`,
+              airDate: sql`excluded.air_date`,
+              runtimeMin: sql`excluded.runtime_min`,
+              stillPath: sql`excluded.still_path`,
+              voteAverage: sql`excluded.vote_average`,
+            },
+          })
+          .returning({ id: episodes.id, tmdbId: episodes.tmdbId });
+        const episodeOf = new Map(rows.map((r) => [r.tmdbId, r.id]));
+        await this.keepEpisodeSources(
+          tx,
+          "tmdb",
+          null,
+          list.flatMap((e) =>
+            episodeOf.has(e.id)
+              ? [{ episodeId: episodeOf.get(e.id)!, externalId: String(e.id), name: e.name || null, overview: e.overview || null, airDate: e.air_date || null, runtimeMin: e.runtime ?? null, stillPath: e.still_path ?? null, voteAverage: e.vote_average ?? null }]
+              : [],
+          ),
+        );
+        await this.upsertImages(
+          tx,
+          titleId,
+          list.filter((e) => e.still_path).map((e) => ({ kind: "still" as const, source: "tmdb" as const, sourceRef: e.still_path!, language: null, seasonId, episodeId: episodeOf.get(e.id) ?? null })),
+        );
+      }
+      if (own) await this.upsertImages(tx, titleId, (s.images?.posters ?? []).map((i) => ({ ...tmdbPicture("poster", i), seasonId })));
     }
-    await this.upsertImages(tx, titleId, (s.images?.posters ?? []).map((i) => ({ ...tmdbPicture("poster", i), seasonId })));
-    return seasonId;
+    return written;
   }
 
   /** Adds pictures it hasn't yet, and updates what's known of those it has. Ones the source dropped stay (a pick may use them). */
@@ -1305,6 +1372,8 @@ export class CatalogueImporter {
             language: sql`excluded.language`,
             voteAverage: sql`excluded.vote_average`,
             voteCount: sql`excluded.vote_count`,
+            // A still follows its episode when it moves to another season.
+            seasonId: sql`CASE WHEN excluded.kind = 'still' THEN excluded.season_id ELSE ${images.seasonId} END`,
           },
         });
     }

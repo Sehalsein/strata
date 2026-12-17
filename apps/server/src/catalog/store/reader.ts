@@ -35,6 +35,7 @@ import type { ApiCache } from "../apiCache";
 import { Tmdb, TmdbError, type PageInfo, type SearchInfo, type TmdbListItem, type TmdbMovie, type TmdbPage, type TmdbPerson, type TmdbPersonCredit, type TmdbEpisode, type TmdbSeason, type TmdbShow } from "../tmdb";
 import { bestFit, SLOT_RULES, type Slot } from "./artwork";
 import { genreListName, type CatalogueImporter, type TmdbFound } from "./importer";
+import { seasonName } from "./numbering";
 import { FETCHED_LINKS, ownGenres } from "./sources";
 
 const log = logger("catalogue");
@@ -755,7 +756,6 @@ function entriesOf(page: TmdbPage, kind: TitleKind): { kind: TitleKind; item: Tm
     .map((item) => ({ kind: item.media_type === "tv" ? "show" : item.media_type === "movie" ? "movie" : kind, item }));
 }
 
-const seasonName = (n: number) => (n === 0 ? "Specials" : `Season ${n}`);
 
 /** Sorts names as `language` does (or as the server's default, for a tag it doesn't know). */
 function collator(language: string): Intl.Collator {

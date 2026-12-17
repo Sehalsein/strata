@@ -63,7 +63,7 @@ export class SkipSegments {
   constructor(
     private readonly cache: ApiCache,
     /** A title's TMDB and MyAnimeList ids (none: TheIntroDB and AniSkip aren't asked). */
-    private readonly ids?: Pick<CatalogueIds, "links" | "episodeOn">,
+    private readonly ids?: Pick<CatalogueIds, "links" | "episodeOn" | "onTmdb">,
     private readonly fetchImpl: typeof fetch = globalFetch,
   ) {}
 
@@ -78,11 +78,12 @@ export class SkipSegments {
     return mergeSources([fitToFile(fromAniSkip, durationMs), fitToFile(fromIntroDb, durationMs)]);
   }
 
-  /** The target on TMDB, for TheIntroDB: a title with a TMDB link numbers its seasons as TMDB does. */
+  /** The target on TMDB, for TheIntroDB, numbered as TMDB numbers it (an anime's release seasons may not be TMDB's). */
   private async tmdbTarget(target: TitleTarget): Promise<{ id: number; season?: number; episode?: number } | null> {
     const id = (await this.ids!.links([target.titleId])).get(target.titleId)?.tmdb;
     if (!id) return null;
-    return target.mediaType === "movie" ? { id } : { id, season: target.season, episode: target.episode };
+    if (target.mediaType === "movie" || target.season === undefined || target.episode === undefined) return { id, season: target.season, episode: target.episode };
+    return { id, ...(await this.ids!.onTmdb(target.titleId, target.season, target.episode)) };
   }
 
   /** The MyAnimeList entry and its own episode number, for anime (AniSkip). */

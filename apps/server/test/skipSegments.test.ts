@@ -48,13 +48,18 @@ const fakeFetch = (async (input: string | URL | Request) => {
  * The catalogue's links, as SkipSegments reads them: each title's TMDB id (and MAL's for a
  * film), and the MyAnimeList entries a show's seasons are, by where each starts.
  */
-type Title = { type: "movie" | "show"; tmdb?: number; mal?: number; malEntries?: { season: number; offset: number; id: number }[] };
+type Title = { type: "movie" | "show"; tmdb?: number; mal?: number; malEntries?: { season: number; offset: number; id: number }[]; onTmdb?: Record<number, { season: number; shift: number }> };
 const catalogue = (titles: Record<string, Title>) => ({
   links: async (ids: string[]) => new Map(ids.flatMap((id) => (titles[id] ? [[id, { type: titles[id]!.type, tmdb: titles[id]!.tmdb, mal: titles[id]!.mal }] as const] : []))),
   episodeOn: async (titleId: string, provider: string, season: number, episode: number) => {
     if (provider !== "mal") return null;
     const own = (titles[titleId]?.malEntries ?? []).filter((e) => e.season === season && e.offset < episode).sort((a, b) => b.offset - a.offset)[0];
     return own ? { id: own.id, episode: episode - own.offset } : null;
+  },
+  // A release season that's a stretch of one of TMDB's.
+  onTmdb: async (titleId: string, season: number, episode: number) => {
+    const at = titles[titleId]?.onTmdb?.[season];
+    return at ? { season: at.season, episode: episode + at.shift } : { season, episode };
   },
 });
 const ids = catalogue({
@@ -66,6 +71,8 @@ const ids = catalogue({
   animeOnly: { type: "show", malEntries: [{ season: 1, offset: 0, id: 16498 }] },
   // The same anime as a title with no anime site linked: TheIntroDB alone.
   plain: { type: "show", tmdb: 1429 },
+  // Frieren's second season, which TMDB keeps in its first from episode 29.
+  frieren: { type: "show", tmdb: 209867, onTmdb: { 2: { season: 1, shift: 28 } } },
   unknown: { type: "show", tmdb: 42 },
 });
 const cache = async () => new ApiCache(keep(await openDatabase("memory")));
@@ -128,6 +135,13 @@ test("TheIntroDB: an open start runs from the start of the file", async () => {
   const skip = new SkipSegments(await cache(), ids, fakeFetch);
   // No anime site linked: TheIntroDB's own intro, from 0.
   expect((await skip.find({ mediaType: "episode", titleId: "plain", season: 1, episode: 1 }, 1_447_000))[0]).toEqual({ kind: "intro", startMs: 0, endMs: 215000 });
+});
+
+test("TheIntroDB is asked for the episode as TMDB numbers it", async () => {
+  const skip = new SkipSegments(await cache(), ids, fakeFetch);
+  calls = [];
+  await skip.find({ mediaType: "episode", titleId: "frieren", season: 2, episode: 3 }, 1_447_000);
+  expect(calls.find((c) => c.startsWith("api.theintrodb.org"))).toContain("tmdb_id=209867&season=1&episode=31");
 });
 
 test("fitToFile and mergeSources", () => {

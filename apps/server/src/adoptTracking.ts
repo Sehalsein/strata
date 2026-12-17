@@ -107,7 +107,14 @@ export class TrackingAdoption {
   private async place(tmdb: CatalogueTmdb, title: LegacyTitle): Promise<Placed | null> {
     if (title.source === "tmdb") {
       const titleId = await this.ids.tmdb(tmdb, title.type, title.id);
-      return { titleId, episode: (season, episode) => this.episodeOf(tmdb, titleId, season, episode) };
+      // Numbered as TMDB numbered it then: an anime's release seasons may number it otherwise now.
+      return {
+        titleId,
+        episode: async (season, episode) => {
+          const at = await this.ids.fromTmdb(titleId, season, episode);
+          return at ? this.episodeOf(tmdb, titleId, at.season, at.episode) : null;
+        },
+      };
     }
     const at = await this.ids.anilist(tmdb, title.id);
     // An AniList entry is a season of the catalogue's show (or the film itself), counted from where it starts.

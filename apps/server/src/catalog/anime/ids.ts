@@ -27,6 +27,8 @@ export interface AnimeEntry {
   tvdbSeason?: number;
   /** Episodes of the TMDB season before this entry's first (e.g. Frieren S2 = TMDB S1 E29+). */
   tmdbOffset: number;
+  /** Episodes of the TVDB season before this entry's first (a season in two cours: the second's). */
+  tvdbOffset?: number;
 }
 
 export interface RawEntry {
@@ -150,6 +152,9 @@ export class AnimeIds {
       if (r.season?.tmdb !== undefined && count(r.season.tmdb) === undefined) continue;
       if (r.season?.tvdb !== undefined && count(r.season.tvdb) === undefined) continue;
       if (r.episode_offset?.tmdb !== undefined && count(r.episode_offset.tmdb) === undefined) continue;
+      // An offset that's present but invalid: the entry keeps TMDB's numbers alone.
+      const tvdbOffset = count(r.episode_offset?.tvdb);
+      const tvdbValid = r.episode_offset?.tvdb === undefined || tvdbOffset !== undefined;
       const entry: AnimeEntry = {
         anilistId: id(r.anilist_id),
         kitsuId: id(r.kitsu_id),
@@ -159,8 +164,9 @@ export class AnimeIds {
         tmdbTv: id(tmdb.tv),
         tmdbMovie: id(Array.isArray(tmdb.movie) ? tmdb.movie[0] : tmdb.movie),
         tmdbSeason: count(r.season?.tmdb),
-        tvdbSeason: count(r.season?.tvdb),
+        tvdbSeason: tvdbValid ? count(r.season?.tvdb) : undefined,
         tmdbOffset: count(r.episode_offset?.tmdb) ?? 0,
+        tvdbOffset: tvdbOffset ?? 0,
       };
       if (entry.anilistId) this.byAnilist.set(entry.anilistId, entry);
       if (entry.kitsuId) this.byKitsu.set(entry.kitsuId, entry);

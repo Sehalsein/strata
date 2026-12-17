@@ -7,6 +7,7 @@ import type { AnimeIds } from "../anime/ids";
 import type { TitleRef, TitleType } from "../ref";
 import type { Tmdb } from "../tmdb";
 import type { CatalogueImporter } from "./importer";
+import { storedLayout } from "./numbering";
 import type { CatalogueReader } from "./reader";
 
 const log = logger("catalogue-ids");
@@ -318,6 +319,26 @@ export class CatalogueIds {
       season = s.n + 1;
     }
     return { season, episode: n };
+  }
+
+  /**
+   * An episode as TMDB numbers it. The same as the catalogue's, but for an anime numbered by
+   * its release seasons where TMDB's differ (see ReleaseLayout).
+   */
+  async onTmdb(titleId: string, season: number, episode: number): Promise<{ season: number; episode: number }> {
+    const layout = await storedLayout(this.db, titleId);
+    return layout ? layout.tmdb(season, episode) : { season, episode };
+  }
+
+  /** TMDB's episode as the catalogue numbers it (see `onTmdb`); null when it has no place here. */
+  async fromTmdb(titleId: string, season: number, episode: number): Promise<{ season: number; episode: number } | null> {
+    const layout = await storedLayout(this.db, titleId);
+    return layout ? layout.place(season, episode) : { season, episode };
+  }
+
+  /** The release layout a show follows, if it isn't TMDB's (see ReleaseLayout). */
+  layout(titleId: string) {
+    return storedLayout(this.db, titleId);
   }
 
   /** The catalogue's episode at a place in a show, if it's there (its season fetched). */

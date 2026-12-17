@@ -51,14 +51,21 @@ export class AnimeMatcher {
     return { titleId: place.titleId, type, ...(await this.catalogue.placeEpisode(place, parsed.episode)) };
   }
 
-  /** The TMDB title an id-list entry maps to, numbered as TMDB numbers it. */
+  /** The TMDB title an id-list entry maps to, numbered as the catalogue numbers it. */
   private async matchTmdb(parsed: ParsedName, entry: AnimeEntry): Promise<MatchResult | null> {
     if (parsed.episode === undefined) return entry.tmdbMovie ? { titleId: await this.catalogue.tmdb(this.tmdb, "movie", entry.tmdbMovie), type: "movie" } : null;
     if (!entry.tmdbTv) return null;
+    const titleId = await this.catalogue.tmdb(this.tmdb, "show", entry.tmdbTv);
     const show = await this.tmdb.show(entry.tmdbTv);
     const seasons = show.seasons.filter((s) => s.season_number > 0).map((s) => ({ season: s.season_number, episodes: s.episode_count }));
-    const at = resolveEpisode(this.ids.show(entry.tmdbTv), entry, parsed.season, parsed.episode, seasons);
-    return { titleId: await this.catalogue.tmdb(this.tmdb, "show", entry.tmdbTv), type: "show", season: at.season, episode: at.episode };
+    // The list places entries in TMDB's seasons; the catalogue's may be the release seasons.
+    const layout = await this.catalogue.layout(titleId);
+    const ours = (e: AnimeEntry): AnimeEntry => {
+      const first = layout && e.tmdbSeason !== undefined ? layout.place(e.tmdbSeason, e.tmdbOffset + 1) : null;
+      return first ? { ...e, tmdbSeason: first.season, tmdbOffset: first.episode - 1 } : e;
+    };
+    const at = resolveEpisode(this.ids.show(entry.tmdbTv).map(ours), ours(entry), parsed.season, parsed.episode, seasons);
+    return { titleId, type: "show", season: at.season, episode: at.episode };
   }
 }
 
@@ -80,7 +87,8 @@ export function pickAnime(results: AnilistMedia[], parsed: ParsedName): AnilistM
 }
 
 /**
- * Translates a release's episode to TMDB's season/episode:
+ * Translates a release's episode to the show's season/episode (the entries placed as the
+ * catalogue numbers its seasons, and `tmdbSeasons` its seasons' lengths):
  * 1. "S2 - 03": the entry for that (TVDB) season gives the TMDB season and offset.
  * 2. "- 12": the matched entry's TMDB season and offset, if the episode fits in it.
  * 3. Otherwise the number is absolute ("One Piece - 1122"): walk TMDB's seasons.

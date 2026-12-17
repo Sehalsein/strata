@@ -908,4 +908,11 @@ export const migrations: string[] = [
   ALTER TABLE play_reports ALTER COLUMN title_id SET NOT NULL;
   DELETE FROM play_sessions;
   `,
+  // 16: anime shows follow their release seasons where TMDB's differ (season_numbering): the
+  // ones here are due, so their next open lays them out anew.
+  `
+  UPDATE title_links SET refresh_after = 0
+    WHERE provider = 'tmdb_show' AND title_id IN (SELECT id FROM titles WHERE is_anime AND kind = 'show');
+  UPDATE titles SET refresh_after = 0 WHERE is_anime AND kind = 'show';
+  `,
 ];

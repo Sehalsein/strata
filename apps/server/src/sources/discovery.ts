@@ -441,8 +441,9 @@ export class Discovery {
   }
 
   /**
-   * The title's IMDb id, for a title TMDB has: its seasons are numbered as TMDB's, which is
-   * what add-ons asked by IMDb id go by. An anime only the anime sites list has none.
+   * The title's IMDb id, for a title TMDB has. Add-ons asked by IMDb id number seasons as
+   * IMDb does: TMDB's for most shows, and for an anime usually its release seasons, as the
+   * catalogue numbers them. An anime only the anime sites list has none.
    */
   private async imdbId(target: DiscoveryTarget): Promise<string | null> {
     const links = await this.ids.links(target.titleId);
