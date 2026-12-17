@@ -260,8 +260,15 @@ asks (a big title has hundreds of pictures on TMDB). The `copyImages` job works 
 what's waiting, retrying failures with backoff. Where copies go (`src/images/store.ts`):
 
 - **Home**: the data folder's `images/`.
-- **Cloud**: the R2 bucket bound as `IMAGES` (`strata-images`). A deploy without it keeps
-  no copies, and its pictures load from TMDB and AniList.
+- **Cloud**: the R2 bucket `strata`, bound as `IMAGES`. A deploy without it keeps no
+  copies, and its pictures load from TMDB and AniList.
+
+Either way a copy's key follows the tables it belongs to (`storageKey` in
+`src/images/copies.ts`): `titles/<title>/images/<image>/w780.jpg` for a title's picture,
+`titles/<title>/seasons/<season>/images/<image>/…` for a season's,
+`titles/<title>/seasons/<season>/episodes/<episode>/images/<image>/…` for an episode's
+still, and `people/<person>/images/<image>/…` for a person's. Each copy's key is kept in
+`image_files.storage_key`, so copies made under an older layout are still found.
 
 Uploads (PNG, JPEG, WebP, up to 25 MB) are only ever kept on the server, so they need one
 of these.

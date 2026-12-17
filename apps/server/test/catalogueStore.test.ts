@@ -10,7 +10,7 @@ import type { Kitsu, KitsuDetails, KitsuEpisode } from "../src/catalog/anime/kit
 import { CatalogueImporter } from "../src/catalog/store/importer";
 import { CatalogueEditor } from "../src/catalog/store/editor";
 import { bestFit, fitScore, type ArtworkCandidate } from "../src/catalog/store/artwork";
-import { ImageCopies } from "../src/images/copies";
+import { ImageCopies, storageKey } from "../src/images/copies";
 import { MemoryImages } from "../src/images/store";
 import { sniffImage } from "../src/images/sniff";
 import { FetchOnce } from "../src/fetchOnce";
@@ -150,6 +150,14 @@ beforeAll(async () => {
 afterAll(() => closeDatabase(db));
 
 describe("pictures", () => {
+  test("copies are kept under what they belong to, as the tables are", () => {
+    expect(storageKey({ titleId: "t" }, "i", "w780.jpg")).toBe("titles/t/images/i/w780.jpg");
+    expect(storageKey({ titleId: "t", seasonId: "s" }, "i", "original.png")).toBe("titles/t/seasons/s/images/i/original.png");
+    expect(storageKey({ titleId: "t", seasonId: "s", episodeId: "e" }, "i", "w342.jpg")).toBe("titles/t/seasons/s/episodes/e/images/i/w342.jpg");
+    expect(storageKey({ personId: "p" }, "i", "w342.jpg")).toBe("people/p/images/i/w342.jpg");
+    expect(storageKey({}, "i", "w342.jpg")).toBe("images/i/w342.jpg");
+  });
+
   test("their type and size come from their own bytes", () => {
     expect(sniffImage(png(500, 750))).toEqual({ contentType: "image/png", width: 500, height: 750 });
     expect(sniffImage(jpeg(1920, 1080))).toEqual({ contentType: "image/jpeg", width: 1920, height: 1080 });
@@ -377,6 +385,7 @@ describe("artwork", () => {
     expect(second.status).toBe(200);
     expect(second.headers.get("content-type")).toBe("image/jpeg");
     expect(second.headers.get("cache-control")).toContain("immutable");
+    expect(store.files.has(`titles/${id}/images/${poster.id}/w780.jpg`)).toBe(true);
   });
 
   test("the job copies what's waiting; a still's full size tells what TMDB didn't", async () => {
@@ -388,6 +397,11 @@ describe("artwork", () => {
     expect(result.waiting).toBe(0);
     const [after] = await db.select().from(images).where(eq(images.id, still!.id));
     expect(after).toMatchObject({ width: 2000, height: 3000 });
+    // Kept under its episode, under the episode's season, under the show.
+    const [episode] = await db.select({ seasonId: episodes.seasonId }).from(episodes).where(eq(episodes.id, still!.episodeId!));
+    const key = `titles/${still!.titleId}/seasons/${episode!.seasonId}/episodes/${still!.episodeId}/images/${still!.id}/original.jpg`;
+    expect((await db.select({ key: imageFiles.storageKey }).from(imageFiles).where(eq(imageFiles.imageId, still!.id)))[0]?.key).toBe(key);
+    expect(store.files.has(key)).toBe(true);
   });
 
   test("uploads must be pictures; they're kept, and only they can be removed", async () => {
@@ -403,7 +417,8 @@ describe("artwork", () => {
     expect((await editor.get(id)).artwork.find((a) => a.slot === "logo")?.auto).toBe(made.id);
     const tmdbPoster = (await editor.get(id)).images.find((i) => i.source === "tmdb")!;
     await expect(editor.removeImage(tmdbPoster.id)).rejects.toThrow("Hide this one instead");
-    const keys = [...store.files.keys()].filter((k) => k.startsWith(made.id));
+    const keys = [...store.files.keys()].filter((k) => k.includes(made.id));
+    expect(keys).toEqual([`titles/${id}/images/${made.id}/original.png`]);
     await editor.removeImage(made.id);
     for (const k of keys) expect(store.files.has(k)).toBe(false);
   });

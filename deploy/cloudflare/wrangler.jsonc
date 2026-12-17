@@ -30,8 +30,8 @@
   // connection (src/worker.ts); Better Auth's own limits on sign-in stay the strict ones.
   "ratelimits": [{ "name": "EDGE_LIMIT", "namespace_id": "4102", "simple": { "limit": 600, "period": 60 } }],
   // The catalogue's pictures (copies of TMDB's and AniList's, and backoffice uploads), served
-  // through /api/images/*. Make the bucket once: npx wrangler r2 bucket create strata-images
-  "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "strata-images" }],
+  // through /api/images/*. Make the bucket once: npx wrangler r2 bucket create strata
+  "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "strata" }],
   "triggers": { "crons": ["*/15 * * * *", "17 4 * * *"] },
   "limits": { "cpu_ms": 30000 },
   // Logs and traces (traces show each request's database round trips). Query strings are

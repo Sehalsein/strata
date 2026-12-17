@@ -76,7 +76,7 @@ test("a show made by hand, with a season, and a poster uploaded for it that anyo
   expect(res.status).toBe(200);
   expect(res.headers.get("content-type")).toBe("image/png");
   expect((await res.arrayBuffer()).byteLength).toBe(big.byteLength);
-  expect(existsSync(join(server.dataDir, "images", image.id, "original.png"))).toBe(true);
+  expect(existsSync(join(server.dataDir, "images", "titles", id, "images", image.id, "original.png"))).toBe(true);
   expect((await json(await api("/titles?q=only%20here"))).items[0].posterUrl).toBe(`/api/images/${image.id}/w342`);
 
   // Not a picture; and anything else that large is still refused.

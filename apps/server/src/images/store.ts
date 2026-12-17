@@ -9,9 +9,10 @@ export interface StoredFile {
 }
 
 /**
- * Where the server keeps its copies of pictures, by key ("<image id>/w342.jpg"): a folder
- * on a home server's disk, an R2 bucket for the cloud server. Keys are made by the server
- * (images/copies.ts), never taken from a request.
+ * Where the server keeps its copies of pictures, by key: a folder on a home server's disk,
+ * an R2 bucket for the cloud server. Keys are laid out as the tables are
+ * ("titles/<title id>/images/<image id>/w342.jpg", see `storageKey` in images/copies.ts),
+ * made by the server, never taken from a request.
  */
 export interface ImageStore {
   /** Shown in the backoffice: "folder", "r2". */
@@ -67,7 +68,7 @@ export interface R2BucketLike {
   delete(key: string): Promise<void>;
 }
 
-/** An R2 bucket bound to the Worker (`IMAGES` in deploy/cloudflare/wrangler.jsonc). */
+/** The R2 bucket `strata`, bound to the Worker as `IMAGES` (deploy/cloudflare/wrangler.jsonc). */
 export class R2Images implements ImageStore {
   readonly kind = "r2";
 

@@ -1,7 +1,7 @@
 import { and, asc, eq, isNull, lte, sql } from "drizzle-orm";
 import { runtime } from "#runtime";
 import type { Db } from "../db";
-import { imageFiles, images, type ImageKind, type ImageSource } from "../db/schema";
+import { episodes, imageFiles, images, type ImageKind, type ImageSource } from "../db/schema";
 import { uuidv7 } from "../db/uuid7";
 import type { FetchOnce } from "../fetchOnce";
 import { logger } from "../log";
@@ -30,6 +30,32 @@ const FETCH_TIMEOUT_MS = 20_000;
 const MAX_BYTES = 25 * 1024 * 1024;
 
 type Picture = { id: string; kind: ImageKind; source: ImageSource; sourceRef: string };
+
+/** What a picture belongs to: a title (and one of its seasons or episodes), or a person. */
+export interface ImageOwner {
+  titleId?: string | null;
+  seasonId?: string | null;
+  episodeId?: string | null;
+  personId?: string | null;
+}
+
+/**
+ * Where a copy is kept in the store, laid out as the tables are: under the title, then its
+ * season and episode, or under the person.
+ * "titles/<title>/seasons/<season>/episodes/<episode>/images/<image>/w780.jpg",
+ * "titles/<title>/images/<image>/original.png", "people/<person>/images/<image>/w342.jpg".
+ */
+export function storageKey(owner: ImageOwner, imageId: string, file: string): string {
+  const path: string[] = [];
+  if (owner.titleId) {
+    path.push("titles", owner.titleId);
+    if (owner.seasonId) path.push("seasons", owner.seasonId);
+    if (owner.episodeId) path.push("episodes", owner.episodeId);
+  } else if (owner.personId) {
+    path.push("people", owner.personId);
+  }
+  return [...path, "images", imageId, file].join("/");
+}
 
 /** Where the apps get a picture: from this server, which sends the copy or, until there is one, the source's. */
 export const imagePath = (imageId: string, size: SizeClass) => `/api/images/${imageId}/${size}`;
@@ -142,7 +168,7 @@ export class ImageCopies {
     const sniffed = sniffImage(bytes);
     if (!sniffed) throw new ImageError("That isn't a JPEG, PNG or WebP picture.", 400);
     const id = uuidv7();
-    const key = `${id}/original.${extensionFor(sniffed.contentType)}`;
+    const key = storageKey(await this.withSeason(owner), id, `original.${extensionFor(sniffed.contentType)}`);
     await this.store.put(key, bytes, sniffed.contentType);
     const now = Date.now();
     await this.db.transaction(async (tx) => {
@@ -157,6 +183,13 @@ export class ImageCopies {
     const files = await this.db.select({ key: imageFiles.storageKey }).from(imageFiles).where(eq(imageFiles.imageId, imageId));
     await this.db.delete(images).where(eq(images.id, imageId));
     if (this.store) for (const f of files) if (f.key) await this.store.delete(f.key).catch((err) => log.warn(`Couldn't delete ${f.key}`, err));
+  }
+
+  /** The owner with an episode's season filled in, so the episode's pictures are kept under it. */
+  private async withSeason(owner: ImageOwner): Promise<ImageOwner> {
+    if (!owner.episodeId || owner.seasonId) return owner;
+    const [episode] = await this.db.select({ seasonId: episodes.seasonId }).from(episodes).where(eq(episodes.id, owner.episodeId));
+    return { ...owner, seasonId: episode?.seasonId ?? null };
   }
 
   /** Fetches the picture from its source and keeps it; on failure, tries again later (less and less often). */
@@ -176,7 +209,7 @@ export class ImageCopies {
       if (bytes.byteLength > MAX_BYTES) throw new ImageError("Too large", 413);
       const sniffed = sniffImage(bytes);
       if (!sniffed) throw new ImageError("Not a JPEG, PNG or WebP picture", 502);
-      const key = `${imageId}/${size}.${extensionFor(sniffed.contentType)}`;
+      const key = storageKey(await this.withSeason(image), imageId, `${size}.${extensionFor(sniffed.contentType)}`);
       await this.store.put(key, bytes, sniffed.contentType);
       const now = Date.now();
       await this.db
