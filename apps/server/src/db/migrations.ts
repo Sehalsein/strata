@@ -915,4 +915,22 @@ export const migrations: string[] = [
     WHERE provider = 'tmdb_show' AND title_id IN (SELECT id FROM titles WHERE is_anime AND kind = 'show');
   UPDATE titles SET refresh_after = 0 WHERE is_anime AND kind = 'show';
   `,
+  // 17: where a show's seasons sit on TMDB is kept with its other outside ids, as
+  // tmdb_season links (show:season, and :first-episode for a stretch that starts later),
+  // each to the season it is here; season_numbering's rows become those. A show's grouping
+  // can be set in the back office (titles.season_layout: null by the anime id list, else
+  // tmdb or manual).
+  `
+  ALTER TABLE titles ADD COLUMN season_layout TEXT;
+  INSERT INTO title_links (provider, external_id, title_id, season_id, episode_offset)
+    SELECT 'tmdb_season',
+        l.external_id || ':' || n.ext_season || CASE WHEN n.episode_offset > 0 THEN ':' || (n.episode_offset + 1) ELSE '' END,
+        s.title_id, n.season_id, 0
+      FROM season_numbering n
+      JOIN seasons s ON s.id = n.season_id
+      JOIN title_links l ON l.title_id = s.title_id AND l.provider = 'tmdb_show'
+      WHERE n.provider = 'tmdb' AND n.ext_season IS NOT NULL
+    ON CONFLICT DO NOTHING;
+  DROP TABLE season_numbering;
+  `,
 ];

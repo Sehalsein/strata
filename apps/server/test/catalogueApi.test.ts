@@ -49,6 +49,15 @@ test("import from TMDB, find it, change it (locking the field), and let it go ag
   expect((await api("/titles/not-an-id")).status).toBe(404);
 });
 
+test("a show not from TMDB has no TMDB seasons to group", async () => {
+  const { id } = await json(await api("/titles", { method: "POST", json: { kind: "show", title: "Grouped By Hand" } }));
+  expect(await json(await api(`/titles/${id}/season-grouping`))).toEqual({ grouping: null });
+  expect((await api(`/titles/${id}/season-grouping`, { method: "PUT", json: { mode: "tmdb" } })).status).toBe(409);
+  expect((await api(`/titles/${id}/season-grouping`, { method: "PUT", json: { mode: "sideways" } })).status).toBe(400);
+  // Where TMDB's seasons are is the grouping's to say, not a link to take away.
+  expect((await api(`/titles/${id}/links/tmdb_season/1:1`, { method: "DELETE" })).status).toBe(409);
+});
+
 test("a show made by hand, with a season, and a poster uploaded for it that anyone can load", async () => {
   const made = await api("/titles", { method: "POST", json: { kind: "show", title: "Only Here", isAnime: true, links: [{ provider: "anilist", externalId: "424242" }] } });
   expect(made.status).toBe(201);

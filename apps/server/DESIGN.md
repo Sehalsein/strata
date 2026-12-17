@@ -139,8 +139,8 @@ the data unless it is deleted explicitly. Media folders can be network shares.
 - The catalogue (migrations 11, 12 and 14; what the apps and the backoffice read):
   `titles`, `seasons`, `episodes`, `collections`, `title_links` (other sites' ids, an
   anime season AniList or Kitsu lists on its own pointing at that season, with when each
-  was last fetched), `season_numbering` (an anime's release seasons in TMDB's numbers),
-  translations, genres, `certifications`,
+  was last fetched, and each stretch of a TMDB show's seasons pointing at the season it
+  is here), translations, genres, `certifications`,
   `title_releases` (a film's releases by country and type), `people`, `credits`, `videos`,
   `recommendations`, `lists`/`list_items` (rails), `searches`/`search_results`,
   `sync_state`. Ids are UUID v7 made by the app (`db/uuid7.ts`).
@@ -237,12 +237,26 @@ and 39 on. The anime id list gives each entry's TVDB season and offset beside TM
 `releaseLayout` turns those into stretches of TMDB's seasons, each one of ours. When the
 list's seasons are TMDB's (Attack on Titan), number straight through (One Piece), or can't
 be laid over TMDB's without two landing in one place, TMDB's seasons stand.
-- `season_numbering` keeps the layout: a row per season of a title that follows one
-  (TMDB's season, and the episodes of it before ours starts). No rows: TMDB's numbers.
-- Opening a release season fetches the TMDB season it's part of and fills every season of
-  ours in it. A layout that changes (the id list moved an entry) makes the title's seasons
-  due, renumbers library files matched to them, and moves links; episodes keep their ids,
-  so watch progress follows them. Migration 16 makes anime shows already stored due.
+- The layout is kept in `title_links`, like every other outside id: a `tmdb_season` link
+  per stretch, `show:season` or `show:season:first episode` ("209867:1:29"), pointing at
+  the season it is here, with the offset its first episode lands at in it (a TMDB season
+  joined onto ours partway). Every TMDB show has them, TMDB's own grouping included; a show
+  stored before migration 17 has none until its next refresh (TMDB's numbers meanwhile).
+  Refreshes follow them: whatever the grouping, the right TMDB season is fetched into the
+  right season here. Migration 17 turned `season_numbering`'s rows into these.
+- Opening a season fetches the TMDB seasons it's made of (`SeasonLayout.around`) and fills
+  every season of ours they fill. A layout that changes (the id list moved an entry) makes
+  the title's seasons due, renumbers library files matched to them, and moves links;
+  episodes keep their ids, so watch progress follows them.
+- **Grouping by hand**: the back office's Seasons tab shows TMDB's episodes as strips, one
+  colour per season here. Click an episode to start a season there; tick a TMDB season to
+  carry on the one before; or pick a preset (as released, as TMDB has them).
+  `titles.season_layout` keeps the choice (null: the id list's, `tmdb`, `manual`; a manual
+  grouping gives a later TMDB season a season of its own). Saving
+  (`PUT /api/admin/catalogue/titles/:id/season-grouping`) moves episodes, library files
+  and anime-site links at once, without TMDB, and checks nothing overlaps
+  (`layoutProblem`); a refresh then brings TMDB's names and counts. A `tmdb_season` link
+  can't be removed on its own.
 - `CatalogueIds.onTmdb` / `fromTmdb` translate: TheIntroDB is asked in TMDB's numbers, and
   tracking rows from before catalogue ids (TMDB's numbers then) are placed in ours.
   Add-ons asked by IMDb id get ours, which is what IMDb mostly uses for anime too.

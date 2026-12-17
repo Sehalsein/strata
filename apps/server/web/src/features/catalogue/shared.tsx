@@ -24,6 +24,14 @@ export const yearOf = (date: string | null | undefined) => (date ? date.slice(0,
 export const PROVIDERS: Record<string, { label: string; url?: (id: string) => string }> = {
   tmdb_movie: { label: "TMDB (movie)", url: (id) => `https://www.themoviedb.org/movie/${id}` },
   tmdb_show: { label: "TMDB (show)", url: (id) => `https://www.themoviedb.org/tv/${id}` },
+  // "show:season" or "show:season:first episode": a stretch of TMDB's season, set with the season grouping.
+  tmdb_season: {
+    label: "TMDB (season)",
+    url: (id) => {
+      const [show, season, from] = id.split(":");
+      return `https://www.themoviedb.org/tv/${show}/season/${season}${from ? `/episode/${from}` : ""}`;
+    },
+  },
   imdb: { label: "IMDb", url: (id) => `https://www.imdb.com/title/${id}/` },
   tvdb: { label: "TheTVDB", url: (id) => `https://thetvdb.com/dereferrer/series/${id}` },
   anilist: { label: "AniList", url: (id) => `https://anilist.co/anime/${id}` },

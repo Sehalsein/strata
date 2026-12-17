@@ -59,6 +59,7 @@ export const queryKeys = {
   catalogueSearch: (params: { q?: string; source?: string; kind?: string; page?: number }) => ["admin", "catalogue", "search", params] as const,
   catalogueTitle: (id: string) => ["admin", "catalogue", "title", id] as const,
   catalogueEpisodes: (seasonId: string) => ["admin", "catalogue", "episodes", seasonId] as const,
+  catalogueGrouping: (id: string) => ["admin", "catalogue", "grouping", id] as const,
 };
 
 /**

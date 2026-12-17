@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { and, eq, sql } from "drizzle-orm";
 import { closeDatabase, openDatabase, rowsOf, type Db } from "../src/db";
-import { certifications, episodes, searchResults, searches, seasonNumbering, seasons, titleLinks, titles } from "../src/db/schema";
+import { certifications, episodes, searchResults, searches, seasons, titleLinks, titles } from "../src/db/schema";
 import { uuidv7 } from "../src/db/uuid7";
 
 let db: Db;
@@ -69,18 +69,18 @@ test("an AniList entry for one season points into the one show, and TMDB's numbe
     { provider: "anilist", externalId: "154587", titleId: frieren, seasonId: s1!.id },
     { provider: "anilist", externalId: "182255", titleId: frieren, seasonId: s2!.id },
   ]);
-  // TMDB has the second season as season 1 from episode 29.
-  await db.insert(seasonNumbering).values({ seasonId: s2!.id, provider: "tmdb", extSeason: 1, episodeOffset: 28 });
+  // TMDB has the second season as season 1 from episode 29: a link of its own, to the season it is here.
+  await db.insert(titleLinks).values({ provider: "tmdb_season", externalId: "209867:1:29", titleId: frieren, seasonId: s2!.id });
 
   const rows = rowsOf<{ title_id: string; season_number: number; episode_number: number; tmdb_season: number; tmdb_episode: number }>(
     await db.execute(sql`
       SELECT l.title_id, s.season_number, e.episode_number,
-             coalesce(n.ext_season, s.season_number) AS tmdb_season,
-             e.episode_number + coalesce(n.episode_offset, 0) AS tmdb_episode
+             split_part(n.external_id, ':', 2)::int AS tmdb_season,
+             e.episode_number - n.episode_offset + coalesce(nullif(split_part(n.external_id, ':', 3), '')::int, 1) - 1 AS tmdb_episode
       FROM title_links l
       JOIN seasons s ON s.id = l.season_id
       JOIN episodes e ON e.season_id = s.id AND e.episode_number = l.episode_offset + 3
-      LEFT JOIN season_numbering n ON n.season_id = s.id AND n.provider = 'tmdb'
+      JOIN title_links n ON n.season_id = s.id AND n.provider = 'tmdb_season'
       WHERE l.provider = 'anilist' AND l.external_id = '182255'`),
   );
   expect(rows).toEqual([{ title_id: frieren, season_number: 2, episode_number: 3, tmdb_season: 1, tmdb_episode: 31 }]);

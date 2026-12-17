@@ -554,6 +554,8 @@ export const titles = pgTable(
     kind: text("kind").$type<TitleKind>().notNull(),
     dataSource: text("data_source").$type<TitleDataSource>().notNull(),
     isAnime: boolean("is_anime").notNull().default(false),
+    /** How its seasons are grouped (a show from TMDB): null by the anime id list's release seasons, else "tmdb" or "manual" (see numbering.ts). */
+    seasonLayout: text("season_layout").$type<"tmdb" | "manual">(),
     title: text("title").notNull(),
     originalTitle: text("original_title").notNull(),
     originalLanguage: text("original_language"),
@@ -718,6 +720,8 @@ export const episodeSources = pgTable(
  * Other sites' ids for a title: tmdb_movie, tmdb_show, imdb, tvdb, anilist, kitsu, mal,
  * anidb… A site that lists one season as a title of its own (AniList, Kitsu, MAL, add-on
  * catalogs) points at that season, its episode 1 being our episode `episodeOffset + 1`.
+ * So does each stretch of a TMDB show's seasons (tmdb_season, "show:season" or
+ * "show:season:first episode"): where TMDB's episodes are here, whatever the grouping.
  * The ones details come from (TMDB, AniList, Kitsu) note when they were last fetched, and
  * when they're due again.
  */
@@ -735,25 +739,6 @@ export const titleLinks = pgTable(
     refreshAfter: ms("refresh_after"),
   },
   (t) => [primaryKey({ columns: [t.provider, t.externalId] }), index("title_links_title").on(t.titleId), index("title_links_due").on(t.refreshAfter)],
-);
-
-/**
- * Where one of our seasons sits in another numbering (tmdb, tvdb, absolute), when it
- * isn't the same: Frieren's season 2 is TMDB's season 1 from episode 29. No row: the
- * same numbers as ours.
- */
-export const seasonNumbering = pgTable(
-  "season_numbering",
-  {
-    seasonId: uuid("season_id")
-      .notNull()
-      .references(() => seasons.id, { onDelete: "cascade" }),
-    provider: text("provider").notNull(),
-    /** Null for absolute numbering. */
-    extSeason: integer("ext_season"),
-    episodeOffset: integer("episode_offset").notNull().default(0),
-  },
-  (t) => [primaryKey({ columns: [t.seasonId, t.provider] })],
 );
 
 /**

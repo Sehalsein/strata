@@ -23,6 +23,9 @@ import type {
   PlayLink,
   ArtworkSlot,
   CatalogueDetail,
+  SeasonGrouping,
+  SeasonGroupingMode,
+  SeasonPart,
   CatalogueEpisode,
   CatalogueKind,
   CatalogueSource,
@@ -182,6 +185,10 @@ export const api = {
       request<null>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/links`, link),
     removeLink: (id: string, provider: string, externalId: string) =>
       request<null>("DELETE", `/admin/catalogue/titles/${encodeURIComponent(id)}/links/${encodeURIComponent(provider)}/${encodeURIComponent(externalId)}`),
+    seasonGrouping: (id: string) => request<{ grouping: SeasonGrouping | null }>("GET", `/admin/catalogue/titles/${encodeURIComponent(id)}/season-grouping`),
+    /** Groups a TMDB show's seasons anew; its episodes, files and links move at once. */
+    setSeasonGrouping: (id: string, input: { mode: SeasonGroupingMode; parts?: SeasonPart[] }) =>
+      request<{ grouping: SeasonGrouping | null; title: CatalogueDetail; failed: { link: string; message: string }[] }>("PUT", `/admin/catalogue/titles/${encodeURIComponent(id)}/season-grouping`, input),
     addSeason: (id: string, input: { seasonNumber?: number; name?: string | null; airDate?: string | null; episodes?: number }) =>
       request<{ id: string }>("POST", `/admin/catalogue/titles/${encodeURIComponent(id)}/seasons`, input),
     updateSeason: (seasonId: string, patch: { name?: string | null; overview?: string | null; airDate?: string | null }) =>

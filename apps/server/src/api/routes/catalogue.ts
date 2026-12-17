@@ -3,6 +3,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { SLOTS } from "../../catalog/store/artwork";
 import { LINK_PROVIDERS } from "../../catalog/store/editor";
+import { LAYOUT_MODES } from "../../catalog/store/numbering";
 import { EDITABLE_FIELDS, FETCHED_LINKS } from "../../catalog/store/sources";
 import { CatalogueError } from "../../catalog/store/errors";
 import { TmdbError } from "../../catalog/tmdb";
@@ -41,6 +42,17 @@ const link = z.object({
   seasonNumber: z.number().int().min(0).max(1000).nullable().optional(),
   episodeOffset: z.number().int().min(0).max(100_000).optional(),
 });
+
+/** A stretch of a TMDB season and the season it is here (see SeasonPart). */
+const seasonPart = z
+  .object({
+    tmdbSeason: z.number().int().min(0).max(1000),
+    from: z.number().int().min(1).max(100_000),
+    season: z.number().int().min(0).max(1000),
+    offset: z.number().int().min(0).max(100_000),
+  })
+  .strict();
+const grouping = z.object({ mode: z.enum(LAYOUT_MODES), parts: z.array(seasonPart).max(2000).optional() }).strict();
 
 /** The catalogue's errors, and TMDB's and the image store's, as the API's. */
 async function answer<T>(work: () => Promise<T>): Promise<T> {
@@ -136,6 +148,19 @@ export const catalogueRoutes = new Hono<Env>()
     const { fetched, failed } = await answer(() => importer.refresh(id, c.var.household.tmdb, { force: true, seasons: "all" }));
     if (failed.length && !fetched.length) throw new HTTPException(502, { message: failed.map((f) => `${f.link}: ${f.message}`).join(" ") });
     return c.json({ ...(await editor.get(id)), failed });
+  })
+
+  // How a TMDB show's seasons are grouped: TMDB's seasons, where each stretch of them is here, where the anime id list would put them.
+  .get("/titles/:id/season-grouping", async (c) => c.json({ grouping: await answer(() => c.var.services.catalogue.importer.seasonGrouping(idParam(c))) }))
+
+  // Groups them anew: episodes and files move at once; TMDB's names and counts for the seasons as they now are come with a refresh.
+  .put("/titles/:id/season-grouping", requireHousehold, async (c) => {
+    const input = await body(c, grouping);
+    const { editor, importer } = c.var.services.catalogue;
+    const id = idParam(c);
+    await answer(() => importer.setSeasonGrouping(id, input.mode, input.parts));
+    const { failed } = await importer.refresh(id, c.var.household.tmdb, { force: true }).catch((err: unknown) => ({ failed: [{ link: "tmdb_show", message: err instanceof Error ? err.message : String(err) }] }));
+    return c.json({ grouping: await importer.seasonGrouping(id), title: await editor.get(id), failed });
   })
 
   .delete("/titles/:id/locks/:field", async (c) => {

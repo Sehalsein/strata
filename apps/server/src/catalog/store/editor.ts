@@ -27,6 +27,7 @@ import { imagePath, storedSize, type ImageCopies } from "../../images/copies";
 import { imageUrl } from "../tmdb";
 import { bestFit, SLOT_RULES, SLOTS, type Slot } from "./artwork";
 import { CatalogueError } from "./errors";
+import { TMDB_SEASON } from "./numbering";
 import { consolidate, EDITABLE_FIELDS, FETCHED_LINKS, ownGenres, SOURCE_ORDER } from "./sources";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -340,11 +341,14 @@ export class CatalogueEditor {
   async removeLink(id: string, provider: string, externalId: string) {
     const title = await this.title(id);
     const source = FETCHED_LINKS[provider];
+    if (provider === TMDB_SEASON) throw new CatalogueError("Where TMDB's seasons are here is set with the season grouping.", 409);
     await this.db.transaction(async (tx) => {
       const gone = await tx
         .delete(titleLinks)
         .where(and(eq(titleLinks.titleId, id), eq(titleLinks.provider, provider), eq(titleLinks.externalId, externalId)))
         .returning({ provider: titleLinks.provider });
+      // Not TMDB's show any more: nor are its seasons TMDB's.
+      if (gone.length && provider === "tmdb_show") await tx.delete(titleLinks).where(and(eq(titleLinks.titleId, id), eq(titleLinks.provider, TMDB_SEASON)));
       if (!gone.length || !source) return;
       // TMDB's details are the title's TMDB link's; AniList's and Kitsu's are each entry's.
       const own = source === "tmdb" ? sql`TRUE` : sql`external_id = ${externalId}`;

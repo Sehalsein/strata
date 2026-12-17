@@ -639,6 +639,28 @@ export interface CatalogueLink {
   refreshAfter: number | null;
 }
 
+/** A stretch of a TMDB season and the season it is here: TMDB's episodes from `from` on are season `season`'s from its episode `offset + 1`. */
+export interface SeasonPart {
+  tmdbSeason: number;
+  from: number;
+  season: number;
+  offset: number;
+}
+
+/** auto: as the anime id list says they were released (else TMDB's); tmdb: TMDB's; manual: set here. */
+export type SeasonGroupingMode = "auto" | "tmdb" | "manual";
+
+/** How a TMDB show's seasons are grouped here. */
+export interface SeasonGrouping {
+  mode: SeasonGroupingMode;
+  tmdbShowId: number;
+  /** TMDB's seasons (not its specials) and how many episodes each has, as far as the catalogue knows. */
+  tmdbSeasons: { season: number; episodes: number }[];
+  parts: SeasonPart[];
+  /** Where the anime id list says they were released; null when it has nothing to say. */
+  released: SeasonPart[] | null;
+}
+
 export interface CatalogueSeason {
   id: string;
   seasonNumber: number;

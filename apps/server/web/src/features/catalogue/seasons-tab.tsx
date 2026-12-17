@@ -13,6 +13,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { SeasonGroupingCard } from "./season-grouping";
 import { listOf, SOURCE_LABEL } from "./shared";
 
 /** The sites that list a season or episode (not the backoffice): it can't be taken away while they do. */
@@ -48,6 +49,7 @@ export function SeasonsTab({ detail }: { detail: CatalogueDetail }) {
 
   return (
     <div className="flex flex-col gap-4">
+      {detail.links.some((l) => l.provider === "tmdb_show") && <SeasonGroupingCard titleId={id} />}
       <Card>
         <CardHeader>
           <CardTitle>Seasons</CardTitle>

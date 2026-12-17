@@ -323,7 +323,7 @@ export class CatalogueIds {
 
   /**
    * An episode as TMDB numbers it. The same as the catalogue's, but for an anime numbered by
-   * its release seasons where TMDB's differ (see ReleaseLayout).
+   * its seasons are grouped otherwise (see SeasonLayout).
    */
   async onTmdb(titleId: string, season: number, episode: number): Promise<{ season: number; episode: number }> {
     const layout = await storedLayout(this.db, titleId);
@@ -336,7 +336,7 @@ export class CatalogueIds {
     return layout ? layout.place(season, episode) : { season, episode };
   }
 
-  /** The release layout a show follows, if it isn't TMDB's (see ReleaseLayout). */
+  /** Where a show's TMDB episodes are here, from its tmdb_season links (see SeasonLayout); null without any. */
   layout(titleId: string) {
     return storedLayout(this.db, titleId);
   }

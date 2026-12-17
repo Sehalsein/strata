@@ -200,12 +200,13 @@ describe("importing from TMDB", () => {
     const [title] = await db.select().from(titles).where(eq(titles.id, id));
     expect(title).toMatchObject({ kind: "show", dataSource: "tmdb", isAnime: true, title: "Frieren: Beyond Journey's End", detailLevel: "full", runtimeMin: 24 });
     const detail = await editor.get(id);
-    // Its anime entries too, each at the season it is.
+    // Its anime entries too, each at the season it is, and where TMDB's season sits here.
     expect(detail.links.map((l) => `${l.provider}:${l.externalId}:${l.seasonNumber}`).sort()).toEqual([
       "anilist:154587:1",
       "imdb:tt22248376:null",
       "kitsu:46474:1",
       "mal:52991:1",
+      "tmdb_season:209867:1:1",
       "tmdb_show:209867:null",
       "tvdb:424536:null",
     ]);

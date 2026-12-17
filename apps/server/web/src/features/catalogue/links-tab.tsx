@@ -6,10 +6,29 @@ import { queryKeys, useApiMutation } from "@/lib/query";
 import type { CatalogueDetail } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { FETCHED_LINKS, PROVIDERS } from "./shared";
 
 /**
@@ -20,7 +39,9 @@ import { FETCHED_LINKS, PROVIDERS } from "./shared";
 export function LinksTab({ detail }: { detail: CatalogueDetail }) {
   const id = detail.title.id;
   const show = detail.title.kind === "show";
-  const [provider, setProvider] = useState(detail.title.isAnime ? "anilist" : "imdb");
+  const [provider, setProvider] = useState(
+    detail.title.isAnime ? "anilist" : "imdb",
+  );
   const [externalId, setExternalId] = useState("");
   const [season, setSeason] = useState("");
   const [offset, setOffset] = useState("");
@@ -43,10 +64,17 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
       invalidate: [queryKeys.catalogueTitle(id)],
     },
   );
-  const remove = useApiMutation(({ provider, externalId }: { provider: string; externalId: string }) => api.catalogue.removeLink(id, provider, externalId), {
-    success: (_, l) => (FETCHED_LINKS[l.provider] ? "Link removed, with what the title had from it" : "Link removed"),
-    invalidate: [queryKeys.catalogueTitle(id), queryKeys.catalogueAll],
-  });
+  const remove = useApiMutation(
+    ({ provider, externalId }: { provider: string; externalId: string }) =>
+      api.catalogue.removeLink(id, provider, externalId),
+    {
+      success: (_, l) =>
+        FETCHED_LINKS[l.provider]
+          ? "Link removed, with what the title had from it"
+          : "Link removed",
+      invalidate: [queryKeys.catalogueTitle(id), queryKeys.catalogueAll],
+    },
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -70,10 +98,17 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
               const fetched = !!FETCHED_LINKS[l.provider];
               return (
                 <TableRow key={`${l.provider}:${l.externalId}`}>
-                  <TableCell className="pl-4">{site?.label ?? l.provider}</TableCell>
+                  <TableCell className="pl-4">
+                    {site?.label ?? l.provider}
+                  </TableCell>
                   <TableCell className="font-mono text-xs">
                     {url ? (
-                      <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline-offset-2 hover:underline">
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
+                      >
                         {l.externalId} <ExternalLink className="size-3" />
                       </a>
                     ) : (
@@ -85,10 +120,17 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
                       {l.seasonNumber !== null ? (
                         <>
                           Season {l.seasonNumber}
-                          {l.episodeOffset ? <span className="text-muted-foreground"> · episodes from {l.episodeOffset + 1}</span> : null}
+                          {l.episodeOffset ? (
+                            <span className="text-muted-foreground">
+                              {" "}
+                              · episodes from {l.episodeOffset + 1}
+                            </span>
+                          ) : null}
                         </>
                       ) : (
-                        <span className="text-muted-foreground">The whole show</span>
+                        <span className="text-muted-foreground">
+                          The whole show
+                        </span>
                       )}
                     </TableCell>
                   )}
@@ -96,7 +138,13 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
                     {!fetched ? (
                       <span className="text-muted-foreground">—</span>
                     ) : l.fetchedAt ? (
-                      <span title={l.refreshAfter ? `Due again ${new Date(l.refreshAfter).toLocaleString()}` : undefined}>
+                      <span
+                        title={
+                          l.refreshAfter
+                            ? `Due again ${new Date(l.refreshAfter).toLocaleString()}`
+                            : undefined
+                        }
+                      >
                         <Badge variant="secondary" className="text-[0.65rem]">
                           Fetched {relativeTime(l.fetchedAt)}
                         </Badge>
@@ -108,24 +156,42 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
                     )}
                   </TableCell>
                   <TableCell className="pr-4 text-right">
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label={`Remove the ${site?.label ?? l.provider} link`}
-                      disabled={remove.isPending}
-                      onClick={() => {
-                        if (!fetched || confirm(`Unlink ${site?.label ?? l.provider} ${l.externalId}? What the title has from it goes with it.`)) remove.mutate({ provider: l.provider, externalId: l.externalId });
-                      }}
-                    >
-                      <Trash2 />
-                    </Button>
+                    {l.provider === "tmdb_season" ? (
+                      <span className="text-muted-foreground text-xs">
+                        Set with the season grouping
+                      </span>
+                    ) : (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={`Remove the ${site?.label ?? l.provider} link`}
+                        disabled={remove.isPending}
+                        onClick={() => {
+                          if (
+                            !fetched ||
+                            confirm(
+                              `Unlink ${site?.label ?? l.provider} ${l.externalId}? What the title has from it goes with it.`,
+                            )
+                          )
+                            remove.mutate({
+                              provider: l.provider,
+                              externalId: l.externalId,
+                            });
+                        }}
+                      >
+                        <Trash2 />
+                      </Button>
+                    )}
                   </TableCell>
                 </TableRow>
               );
             })}
             {detail.links.length === 0 && (
               <TableRow>
-                <TableCell colSpan={5} className="text-muted-foreground py-6 text-center text-sm">
+                <TableCell
+                  colSpan={5}
+                  className="text-muted-foreground py-6 text-center text-sm"
+                >
                   Not linked anywhere yet
                 </TableCell>
               </TableRow>
@@ -168,22 +234,49 @@ export function LinksTab({ detail }: { detail: CatalogueDetail }) {
             </label>
             <label className="flex flex-col gap-1.5 text-sm">
               Id there
-              <Input value={externalId} onChange={(e) => setExternalId(e.target.value)} placeholder={provider === "imdb" ? "tt0903747" : "12345"} className="font-mono" maxLength={40} />
+              <Input
+                value={externalId}
+                onChange={(e) => setExternalId(e.target.value)}
+                placeholder={provider === "imdb" ? "tt0903747" : "12345"}
+                className="font-mono"
+                maxLength={40}
+              />
             </label>
             {show && (
               <label className="flex flex-col gap-1.5 text-sm">
                 Season
-                <Input inputMode="numeric" value={season} onChange={(e) => setSeason(e.target.value.replace(/\D/g, ""))} placeholder="All" className="font-mono" />
+                <Input
+                  inputMode="numeric"
+                  value={season}
+                  onChange={(e) => setSeason(e.target.value.replace(/\D/g, ""))}
+                  placeholder="All"
+                  className="font-mono"
+                />
               </label>
             )}
             {show && (
               <label className="flex flex-col gap-1.5 text-sm">
                 Episode offset
-                <Input inputMode="numeric" value={offset} onChange={(e) => setOffset(e.target.value.replace(/\D/g, ""))} placeholder="0" className="font-mono" disabled={season === ""} />
+                <Input
+                  inputMode="numeric"
+                  value={offset}
+                  onChange={(e) => setOffset(e.target.value.replace(/\D/g, ""))}
+                  placeholder="0"
+                  className="font-mono"
+                  disabled={season === ""}
+                />
               </label>
             )}
-            <Button type="submit" disabled={add.isPending || !externalId.trim()}>
-              {add.isPending ? <LoaderCircle className="animate-spin" /> : <Plus />} Link
+            <Button
+              type="submit"
+              disabled={add.isPending || !externalId.trim()}
+            >
+              {add.isPending ? (
+                <LoaderCircle className="animate-spin" />
+              ) : (
+                <Plus />
+              )}{" "}
+              Link
             </Button>
           </form>
         </CardContent>
