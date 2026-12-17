@@ -39,7 +39,9 @@ import { CatalogueEditor } from "./catalog/store/editor";
 import { CatalogueImporter } from "./catalog/store/importer";
 import { CatalogueReader } from "./catalog/store/reader";
 import { CatalogueIds } from "./catalog/store/ids";
-import { IntroDb } from "./playback/introDb";
+import { SkipTimes } from "./playback/skipTimes";
+import { AniSkip } from "./playback/skipSources/aniSkip";
+import { TheIntroDb } from "./playback/skipSources/theIntroDb";
 import { TrackingAdoption, type AdoptionLeft, type AdoptionRun } from "./adoptTracking";
 
 const log = logger("server");
@@ -134,7 +136,10 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     !profile.localMedia ? null : { transcodeDir: paths.transcode, getFfmpeg: ffmpeg, keepAwake: new KeepAwake(), maxTranscodes: () => settings.get().maxTranscodes, hwAllowed: () => settings.get().hardwareAcceleration },
   );
   const subtitles = new SubtitleService(join(paths.root, "cache", "subtitles"), ffmpeg);
-  const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, ids: catalogue.ids, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl, introDb: new IntroDb(db, fetchImpl) });
+  // Skip times, best source first: AniSkip's are timed on a release of the file's length,
+  // so they win for the kinds they have. Another source is one more SkipSource here.
+  const skipTimes = new SkipTimes(db, catalogue.ids, [new AniSkip(fetchImpl), new TheIntroDb(fetchImpl)]);
+  const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, ids: catalogue.ids, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl, skipTimes });
 
   /** Runs `fn` for every household, one after another; a failing one doesn't stop the rest. */
   const eachHousehold = async (what: string, fn: (h: Household) => Promise<unknown>) => {

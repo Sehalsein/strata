@@ -962,4 +962,10 @@ export const migrations: string[] = [
   );
   DELETE FROM api_cache WHERE key LIKE 'skip:introdb:%';
   `,
+  // 19: every skip-time source's answers are kept there (SkipTimes), AniSkip's too: each of
+  // its segments says the length of the release it was timed on. The api_cache entries go.
+  `
+  ALTER TABLE skip_segments ADD COLUMN cut_ms INTEGER;
+  DELETE FROM api_cache WHERE key LIKE 'skip:%';
+  `,
 ];

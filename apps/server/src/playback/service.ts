@@ -16,7 +16,7 @@ import type { EpisodeRef } from "../catalog/service";
 import { targetRef, type TitleRef } from "../catalog/ref";
 import type { SessionManager, SessionTarget, PlaybackSession } from "./sessions";
 import { runtime } from "#runtime";
-import type { SkipSegment } from "./skipSegments";
+import type { SkipSegment } from "./skipTimes";
 
 const log = logger("playback");
 

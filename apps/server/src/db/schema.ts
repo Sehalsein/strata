@@ -742,12 +742,13 @@ export const titleLinks = pgTable(
 );
 
 /**
- * What a site that times intros, recaps, credits and previews (TheIntroDB) said of a film
- * or an episode (`targetId`: the episode, else the film), for files of one length to the
- * minute: it times each release, and an extended cut's credits aren't the theatrical one's.
- * `cutMs` is the release it answered for, when it says. Asked when one is first played;
- * found times are kept until the title is refreshed (`refreshAfter` is then cleared), a
- * month at most, "none yet" a day, a failure ten minutes. `fetchedAt` null: never answered.
+ * What a site that times intros, recaps, credits and previews (`source`: a SkipSource's
+ * name, as aniskip or introdb) said of a film or an episode (`targetId`: the episode, else
+ * the film), for files of one length to the minute: sites time each release, and an
+ * extended cut's credits aren't the theatrical one's. `cutMs` is the release it answered
+ * for, when it says. Asked when one is first played (SkipTimes); found times are kept until
+ * the title is refreshed (`refreshAfter` is then cleared), a month at most, "none yet" a
+ * day, a failure ten minutes. `fetchedAt` null: never answered.
  */
 export const skipLookups = pgTable(
   "skip_lookups",
@@ -781,6 +782,8 @@ export const skipSegments = pgTable(
     position: smallint("position").notNull(),
     startMs: integer("start_ms"),
     endMs: integer("end_ms"),
+    /** The length of the release it was timed on, where the source says so per segment (AniSkip). */
+    cutMs: integer("cut_ms"),
     confidence: real("confidence"),
     submissions: integer("submissions"),
   },

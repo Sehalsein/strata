@@ -3,9 +3,9 @@ import { eq } from "drizzle-orm";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
 import { episodes, seasons, skipLookups, skipSegments, titles } from "../src/db/schema";
 import { uuidv7 } from "../src/db/uuid7";
-import { ApiCache } from "../src/catalog/apiCache";
-import { IntroDb } from "../src/playback/introDb";
-import { SkipSegments, fitToFile, mergeSources, type SkipSegment } from "../src/playback/skipSegments";
+import { SkipNotFound, SkipTimes, fitToFile, mergeSources, type SkipSegment, type SkipSource } from "../src/playback/skipTimes";
+import { AniSkip } from "../src/playback/skipSources/aniSkip";
+import { TheIntroDb } from "../src/playback/skipSources/theIntroDb";
 
 const opened: Db[] = [];
 const keep = (db: Db) => (opened.push(db), db);
@@ -59,9 +59,9 @@ const fakeFetch = (async (input: string | URL | Request) => {
 }) as unknown as typeof fetch;
 
 /**
- * The catalogue's links, as SkipSegments reads them: each title's TMDB id (and MAL's for a
+ * The catalogue's links, as SkipTimes reads them: each title's TMDB id (and MAL's for a
  * film), and the MyAnimeList entries a show's seasons are, by where each starts. The titles
- * and the episodes `episodes` lists are rows in the database too, where TheIntroDB's
+ * and the episodes `episodes` lists are rows in the database too, where the sources'
  * answers are kept.
  */
 type Title = {
@@ -88,8 +88,8 @@ const TITLES: Record<string, Title> = {
   busy: { type: "movie", tmdb: 429 },
 };
 
-/** A database with the titles above, and SkipSegments over it; `ids` names them by their key. */
-async function setup() {
+/** A database with the titles above, and SkipTimes over it (AniSkip, then TheIntroDB, then `more`); `ids` names them by their key. */
+async function setup(more: SkipSource[] = []) {
   const db = keep(await openDatabase("memory"));
   const ids: Record<string, string> = {};
   const episodeIds = new Map<string, string>();
@@ -121,10 +121,12 @@ async function setup() {
     },
     episodeAt: async (titleId: string, season: number, episode: number) => episodeIds.get(`${titleId}:${season}:${episode}`) ?? null,
   };
-  const skip = new SkipSegments(new ApiCache(db), catalogue, fakeFetch, new IntroDb(db, fakeFetch));
+  const skip = new SkipTimes(db, catalogue, [new AniSkip(fakeFetch), new TheIntroDb(fakeFetch), ...more]);
   return { db, ids, skip, catalogue };
 }
 const introDbCalls = () => calls.filter((c) => c.startsWith("api.theintrodb.org"));
+const aniSkipCalls = () => calls.filter((c) => c.startsWith("api.aniskip.com"));
+const DOWN = (async () => new Response("down", { status: 503 })) as unknown as typeof fetch;
 
 test("TheIntroDB: an open end runs to the file's end, and its answer is kept in the database", async () => {
   const { db, ids, skip } = await setup();
@@ -137,7 +139,10 @@ test("TheIntroDB: an open end runs to the file's end, and its answer is kept in 
   expect(await skip.find(target, 3_480_000)).toEqual(expected);
   expect(introDbCalls()).toHaveLength(1);
   // Kept against the catalogue's episode, for files of this length (to the minute), with the release it's for.
-  const [lookup] = await db.select().from(skipLookups);
+  // Breaking Bad has no MyAnimeList entry: AniSkip has no way to name it, and nothing of it is kept.
+  expect(aniSkipCalls()).toEqual([]);
+  const [lookup, ...others] = await db.select().from(skipLookups);
+  expect(others).toEqual([]);
   expect(lookup).toMatchObject({ source: "introdb", titleId: ids.bb, lengthMin: 58, cutMs: 3_481_000, fetchedAt: expect.any(Number) });
   expect(lookup!.episodeId).toBe(lookup!.targetId);
   expect(lookup!.refreshAfter - Date.now()).toBeGreaterThan(29 * 24 * 3_600_000);
@@ -147,7 +152,7 @@ test("TheIntroDB: an open end runs to the file's end, and its answer is kept in 
   ]);
   // Played again, by anyone, a few seconds' difference in length or not: read from the database.
   expect(await skip.find(target, 3_481_500)).toEqual([expected[0]!, { ...expected[1]!, endMs: 3_481_500 }]);
-  expect(await new SkipSegments(new ApiCache(db), (skip as any).ids, fakeFetch, new IntroDb(db, fakeFetch)).find(target, 3_480_000)).toEqual(expected);
+  expect(await new SkipTimes(db, (skip as any).ids, [new TheIntroDb(fakeFetch)]).find(target, 3_480_000)).toEqual(expected);
   expect(introDbCalls()).toHaveLength(1);
   // Another release (an extended cut): asked for on its own.
   await skip.find(target, 3_900_000);
@@ -196,7 +201,7 @@ test("Times for a longer cut than the file are dropped", async () => {
 });
 
 test("Anime: AniSkip, for a release of the file's length, wins over TheIntroDB for what it has", async () => {
-  const { ids, skip } = await setup();
+  const { db, ids, skip } = await setup();
   calls = [];
   const segments = await skip.find({ mediaType: "episode", titleId: ids.anime!, season: 1, episode: 1 }, 1_447_000);
   expect(segments).toEqual([
@@ -205,6 +210,24 @@ test("Anime: AniSkip, for a release of the file's length, wins over TheIntroDB f
     { kind: "preview", startMs: 1432000, endMs: 1447000 },
   ]);
   expect(calls.some((c) => c.includes("episodeLength=1447"))).toBe(true);
+  // AniSkip's answer is kept too, each segment with the length of the release it was timed on,
+  // the longer release's recap among them (left out on this file).
+  const kept = await db
+    .select({ kind: skipSegments.kind, startMs: skipSegments.startMs, cutMs: skipSegments.cutMs })
+    .from(skipSegments)
+    .innerJoin(skipLookups, eq(skipLookups.id, skipSegments.lookupId))
+    .where(eq(skipLookups.source, "aniskip"));
+  expect(kept.sort((a, b) => a.startMs! - b.startMs!)).toEqual([
+    { kind: "intro", startMs: 47365, cutMs: 1446500 },
+    { kind: "recap", startMs: 200000, cutMs: 1540000 },
+    { kind: "credits", startMs: 1342795, cutMs: 1446997 },
+  ]);
+  // Played again: nobody is asked.
+  calls = [];
+  expect(await skip.find({ mediaType: "episode", titleId: ids.anime!, season: 1, episode: 1 }, 1_447_000)).toEqual(segments);
+  expect(calls).toEqual([]);
+  // A 1540-second release of it, a minute and a half longer: its recap is the one that fits.
+  expect((await skip.find({ mediaType: "episode", titleId: ids.anime!, season: 1, episode: 1 }, 1_540_000)).find((s) => s.kind === "recap")).toEqual({ kind: "recap", startMs: 200000, endMs: 290000 });
   // An anime TMDB doesn't have: AniSkip alone, by its MAL entry.
   expect(await skip.find({ mediaType: "episode", titleId: ids.animeOnly!, season: 1, episode: 1 }, 1_447_000)).toEqual(segments.filter((s) => s.kind !== "preview"));
 });
@@ -220,12 +243,12 @@ test("Nothing known, or the services down: no segments, no error; \"none yet\" i
   expect(none!.refreshAfter - Date.now()).toBeGreaterThan(23 * 3_600_000);
   expect(none!.refreshAfter - Date.now()).toBeLessThan(25 * 3_600_000);
   expect(await skip.find({ mediaType: "episode", titleId: "not-in-the-catalogue", season: 1, episode: 1 }, 1_400_000)).toEqual([]);
-  const down = new SkipSegments(new ApiCache(db), catalogue, (async () => new Response("down", { status: 503 })) as unknown as typeof fetch, new IntroDb(db, (async () => new Response("down", { status: 503 })) as unknown as typeof fetch));
+  const down = new SkipTimes(db, catalogue, [new AniSkip(DOWN), new TheIntroDb(DOWN)]);
   expect(await down.find({ mediaType: "episode", titleId: ids.bb!, season: 1, episode: 1 }, 3_480_000)).toEqual([]);
   expect(await skip.find({ mediaType: "movie", titleId: ids.im! }, 0)).toEqual([]);
   // No catalogue links to go by: nothing is asked.
   calls = [];
-  expect(await new SkipSegments(new ApiCache(db), undefined, fakeFetch, new IntroDb(db, fakeFetch)).find({ mediaType: "movie", titleId: ids.im! }, 7_563_000)).toEqual([]);
+  expect(await new SkipTimes(db, catalogue, []).find({ mediaType: "movie", titleId: ids.im! }, 7_563_000)).toEqual([]);
   expect(calls).toEqual([]);
 }, 20_000);
 
@@ -258,9 +281,38 @@ test("TheIntroDB is asked for the episode as TMDB numbers it, and its answer kep
   expect(await db.select().from(skipLookups)).toHaveLength(1);
 });
 
+test("Another source is one more SkipSource: asked, kept and merged after the ones before it", async () => {
+  let asked = 0;
+  // Say, chapter marks someone keeps for films: a recap nobody else has, and credits.
+  const chapters: SkipSource = {
+    name: "chapters",
+    lookup: async (subject) => {
+      asked++;
+      if (subject.kind !== "movie") return null;
+      if (!subject.links.tmdb) throw new SkipNotFound();
+      return { segments: [{ kind: "recap", startMs: null, endMs: 60_000 }, { kind: "credits", startMs: 7_000_000, endMs: null }] };
+    },
+  };
+  const { db, ids, skip } = await setup([chapters]);
+  const film = { mediaType: "movie" as const, titleId: ids.im! };
+  // TheIntroDB's credits win (it comes first); the recap is the new source's alone.
+  expect(await skip.find(film, 7_563_000)).toEqual([
+    { kind: "recap", startMs: 0, endMs: 60_000 },
+    { kind: "credits", startMs: 7039000, endMs: 7512000 },
+    { kind: "credits", startMs: 7546000, endMs: 7561000 },
+  ]);
+  expect((await db.select({ source: skipLookups.source }).from(skipLookups)).map((r) => r.source).sort()).toEqual(["chapters", "introdb"]);
+  await skip.find(film, 7_563_000);
+  expect(asked).toBe(1);
+  // An episode it has no way to name: nothing kept for it.
+  await skip.find({ mediaType: "episode", titleId: ids.bb!, season: 1, episode: 1 }, 3_480_000);
+  expect(await db.select().from(skipLookups).where(eq(skipLookups.source, "chapters"))).toHaveLength(1);
+});
+
 test("fitToFile and mergeSources", () => {
   expect(fitToFile([{ kind: "recap", startMs: 0, endMs: 0 }, { kind: "intro", startMs: 10_000, endMs: 70_000 }], 1_000_000)).toEqual([{ kind: "intro", startMs: 10_000, endMs: 70_000 }]);
   expect(fitToFile([{ kind: "credits", startMs: 1_200_000, endMs: null }], 1_000_000)).toEqual([]);
+  expect(fitToFile([{ kind: "intro", startMs: null, endMs: 90_000 }], 1_000_000)).toEqual([{ kind: "intro", startMs: 0, endMs: 90_000 }]);
   expect(
     mergeSources([
       [{ kind: "intro", startMs: 5, endMs: 10 }],

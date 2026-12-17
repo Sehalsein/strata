@@ -153,8 +153,8 @@ the data unless it is deleted explicitly. Media folders can be network shares.
     votes, a focus point to crop around, hidden. `image_files`: the copies the server
     keeps, per size, and those waiting to be copied. `artwork_picks`: the picture chosen
     for a slot.
-  - `skip_lookups`, `skip_segments`: TheIntroDB's intro, recap, credits and preview times
-    for a film or episode, per file length (see "Skip segments" under Playback).
+  - `skip_lookups`, `skip_segments`: each skip-time source's intro, recap, credits and
+    preview times for a film or episode, per file length (see "Skip segments").
 - `fetch_leases`: who's fetching what, so a title or rail many ask for at once is fetched
   once across every server on the database. `FetchOnce` (`src/fetchOnce.ts`) does the
   asking, over any `LeaseStore` (`src/leases.ts`: Postgres, or memory for one process).
@@ -395,24 +395,30 @@ only, when the audio is foreign, or always) and the audio's language
 (`src/playback/subtitleChoice.ts`).
 
 Skip segments: `segments` in the play and download responses lists the title's intro,
-recap, credits and preview in media time (`src/playback/skipSegments.ts`). They come from
-TheIntroDB and, for anime, AniSkip (by MyAnimeList id, for a release of the file's length,
-which wins for the kinds it has). Neither needs a key.
+recap, credits and preview in media time. `SkipTimes` (`src/playback/skipTimes.ts`) is
+the one place they come from. It asks every `SkipSource` it's given, keeps each answer,
+and merges them; nothing uses `api_cache` for them (migration 19 cleared its `skip:`
+keys). A source is a name and one `lookup(subject, durationMs)`:
+`src/playback/skipSources/` has AniSkip (anime, by MyAnimeList entry and its own episode
+number) and TheIntroDB (`GET https://api.theintrodb.org/v4/media` with `duration_ms` and
+`details`, plain `fetch`: a film by its TMDB id, else TVDB's, else IMDb's; an episode by
+its show's TMDB id in TMDB's numbering, from the tmdb_season links, so a regrouped anime
+still asks for the right episode). Neither needs a key. Another source is one more class
+listed in services.ts. Sources are listed best first: for each kind, the first that has
+it wins (AniSkip's are timed on a release of the file's length, so it leads).
 
-TheIntroDB's answers are kept with the catalogue (`src/playback/introDb.ts`, migration 18):
-`skip_lookups` holds what it said of a film or an episode, by our episode's id, for files
-of one length to the minute (it times each release on its own, and says which in
-`cut_ms`); `skip_segments` holds the segments as it gave them, an open start or end left
-null. It's asked (`GET https://api.theintrodb.org/v4/media`, with `duration_ms` and
-`details`; plain `fetch`, no package) when a film or episode is first played: a film by
-its TMDB id (else TVDB's, else IMDb's), an episode by its show's TMDB id in TMDB's
-numbering (`CatalogueIds.onTmdb`, from the tmdb_season links, so a regrouped anime still
-asks for the right episode). Found times are kept until the title is refreshed
-(`CatalogueImporter.refresh` clears `refresh_after`, so they're asked again at the next
-play), a month at most; "none yet" a day; a failure keeps what was there and waits ten
-minutes; a 429 pauses every ask until its reset. An episode whose season isn't filled yet
-is asked about but not kept. AniSkip's answers are cached in `api_cache` for every
-household (`skip:` keys, a week; "none yet" a day). A source with
+Answers are kept with the catalogue (migrations 18 and 19): `skip_lookups` holds what one
+source said of a film or an episode, by our episode's id, for files of one length to the
+minute (sources time each release on their own; `cut_ms` is the release it answered for,
+when it says); `skip_segments` holds its segments as given, an open start or end left
+null, with the length each was timed on where the source says so per segment (AniSkip):
+one timed on a release more than 10 s from the file's is left out when reading. A source
+is asked when a film or episode is first played. Found times are kept until the title is
+refreshed (`CatalogueImporter.refresh` clears `refresh_after`, so they're asked again at
+the next play), a month at most; "none yet" a day; a failure keeps what was there and
+waits ten minutes; a 429 pauses that source until its reset. A source with no id it knows
+for the title keeps nothing. An episode whose season isn't filled yet is asked about but
+not kept. A source with
 a segment well past the file's end was timed on another cut, so none of its times are
 used. A start waits at most 1.5 s for segments it hasn't cached, and the next episode's
 are fetched during pre-warm. The apps add segments from chapter names ("Opening", "ED",
