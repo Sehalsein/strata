@@ -1,5 +1,5 @@
 import { logger } from "../../log";
-import type { ApiCache } from "../apiCache";
+import type { ApiCache, CacheOptions } from "../apiCache";
 import type { AnilistMedia } from "./anilist";
 import { globalFetch } from "../../net";
 
@@ -38,6 +38,7 @@ interface KitsuDetailAttributes {
   coverImage?: { original?: string | null; large?: string | null } | null;
   averageRating?: string | null;
   nsfw?: boolean | null;
+  ageRating?: string | null;
 }
 interface KitsuEpisodeAttributes {
   canonicalTitle?: string | null;
@@ -71,6 +72,8 @@ export interface KitsuDetails {
   /** Out of 100. */
   averageRating: number | null;
   nsfw: boolean;
+  /** Kitsu's age rating ("G", "PG", "R", "R18"), or null. */
+  ageRating: string | null;
 }
 
 export interface KitsuEpisode {
@@ -103,9 +106,20 @@ const SEASONS = ["winter", "spring", "summer", "fall"] as const;
 export class Kitsu {
 
   constructor(
-    private readonly cache: ApiCache,
+    /** null: every answer is Kitsu's own (the catalogue keeps what it needs, not api_cache). */
+    private readonly cache: ApiCache | null,
     private readonly fetchImpl: typeof fetch = globalFetch,
   ) {}
+
+  /** This client without api_cache: the catalogue's. */
+  uncached(): Kitsu {
+    return new Kitsu(null, this.fetchImpl);
+  }
+
+  /** `cache.get`, or the fetch itself without a cache. */
+  private cached<T>(key: string, opts: CacheOptions, fetch: () => Promise<T>): Promise<T> {
+    return this.cache ? this.cache.get<T>(key, opts, fetch) : fetch();
+  }
 
   /** Kitsu ids, in rank order, for one rail of series or films. */
   async rail(kind: "series" | "films", rail: KitsuRail, opts: { category?: string; now?: Date } = {}): Promise<number[]> {
@@ -163,7 +177,7 @@ export class Kitsu {
    */
   async ageRating(kitsuId: number): Promise<string | null> {
     if (!Number.isInteger(kitsuId) || kitsuId <= 0) return null;
-    return this.cache.get<string | null>(`kitsu:age:${kitsuId}`, { ttl: 30 * 24 * HOUR, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, async () => {
+    return this.cached<string | null>(`kitsu:age:${kitsuId}`, { ttl: 30 * 24 * HOUR, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, async () => {
       const res = await this.fetchImpl(`${BASE}/anime/${kitsuId}?fields%5Banime%5D=ageRating`, { headers: { Accept: "application/vnd.api+json" }, signal: AbortSignal.timeout(15_000) });
       // Kitsu doesn't have it: no rating (remembered like one).
       if (res.status === 404) return null;
@@ -180,7 +194,7 @@ export class Kitsu {
    */
   async anime(kitsuId: number): Promise<KitsuDetails | null> {
     if (!Number.isInteger(kitsuId) || kitsuId <= 0) return null;
-    return this.cache.get<KitsuDetails | null>(`kitsu:anime:${kitsuId}`, { ttl: 24 * HOUR, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, async () => {
+    return this.cached<KitsuDetails | null>(`kitsu:anime:${kitsuId}`, { ttl: 24 * HOUR, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, async () => {
       const body = await this.fetchJson<{ data?: { id: string; attributes?: KitsuDetailAttributes } }>(`anime/${kitsuId}`);
       const a = body?.data?.attributes;
       if (!a) return null;
@@ -199,6 +213,7 @@ export class Kitsu {
         cover: a.coverImage?.original ?? a.coverImage?.large ?? null,
         averageRating: a.averageRating ? Number(a.averageRating) || null : null,
         nsfw: !!a.nsfw,
+        ageRating: typeof a.ageRating === "string" && a.ageRating ? a.ageRating : null,
       };
     });
   }
@@ -209,7 +224,7 @@ export class Kitsu {
    */
   async episodes(kitsuId: number, max = 100): Promise<KitsuEpisode[]> {
     if (!Number.isInteger(kitsuId) || kitsuId <= 0) return [];
-    return this.cache.get<KitsuEpisode[]>(`kitsu:episodes:${kitsuId}:${max}`, { ttl: 24 * HOUR, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, async () => {
+    return this.cached<KitsuEpisode[]>(`kitsu:episodes:${kitsuId}:${max}`, { ttl: 24 * HOUR, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, async () => {
       const all: KitsuEpisode[] = [];
       for (let offset = 0; offset < max; offset += 20) {
         const q = new URLSearchParams({ "page[limit]": "20", "page[offset]": String(offset), sort: "number" });
@@ -242,7 +257,7 @@ export class Kitsu {
 
   private async request(path: string, cacheKey: string, ttl: number): Promise<KitsuAnime[] | null> {
     try {
-      return await this.cache.get<KitsuAnime[]>(cacheKey, { ttl, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, async () => {
+      return await this.cached<KitsuAnime[]>(cacheKey, { ttl, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, async () => {
         const res = await this.fetchImpl(`${BASE}/${path}`, { headers: { Accept: "application/vnd.api+json" }, signal: AbortSignal.timeout(15_000) });
         if (!res.ok) throw new Error(`Kitsu HTTP ${res.status}`);
         const body = (await res.json()) as { data?: unknown };

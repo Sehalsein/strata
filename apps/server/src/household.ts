@@ -1,4 +1,5 @@
 import { CalendarServiceV2 } from "./catalog/calendarV2";
+import { ContentFilterV2 } from "./catalog/contentRatingV2";
 import { CatalogService } from "./catalog/service";
 import { CatalogServiceV2 } from "./catalog/serviceV2";
 import { CatalogueTmdbV2 } from "./catalog/store/catalogueTmdbV2";
@@ -101,6 +102,8 @@ export class Household {
   /** The v2 API's calendar: v1's, on the v2 catalogue client. */
   readonly calendarV2: CalendarService;
   readonly content: ContentFilter;
+  /** The v2 API's: the same rules, from the catalogue alone. */
+  readonly contentV2: ContentFilterV2;
   readonly discovery: Discovery;
   readonly housekeeping: TorboxHousekeeping;
   readonly playback: PlaybackService;
@@ -138,13 +141,17 @@ export class Household {
     this.library = new Library(db, organizationId, tmdb, new Matcher(tmdb, ids, new AnimeMatcher(anime.anilist, anime.ids, tmdb, ids, anime.kitsu)));
     const addonRows = (this.addonRows = new AddonRows(() => this.addons(), (id, type) => ids.external(tmdb, id, type), (titleIds) => this.catalog.titleCards(titleIds), shared.fetch, this.addonHealth));
     this.catalog = new CatalogService(tmdb, ids, this.library, shared.progress, settings, anime, this.omdb, [addonRows]);
-    const tmdbV2 = new CatalogueTmdbV2(shared.catalogue, new FastReader(db), organizationId, shared.cache, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch);
-    this.catalogV2 = new CatalogServiceV2(tmdbV2, ids, this.library, shared.progress, settings, anime, this.omdb, [addonRows]);
+    const tmdbV2 = new CatalogueTmdbV2(shared.catalogue, new FastReader(db), organizationId, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch);
+    // v2 asks AniList and Kitsu only for what the catalogue keeps (its jobs), never through api_cache;
+    // OMDb's scores are the importer's, asked whenever it fetches a title.
+    const animeV2 = { ids: anime.ids, anilist: anime.anilist.uncached(), kitsu: anime.kitsu.uncached() };
+    this.catalogV2 = new CatalogServiceV2(tmdbV2, ids, this.library, shared.progress, settings, animeV2, undefined, [addonRows]);
     this.content = new ContentFilter(db, organizationId, tmdb, ids, settings, anime.kitsu);
+    this.contentV2 = new ContentFilterV2(db, organizationId, tmdbV2, ids, settings);
     // Out, not in the library, but ready on TorBox (or an add-on's ready link): it plays now too.
     // Each check is a release search, so it spends the household's search allowance like
     // the Sources screen does; once that's used up, the calendar just doesn't say.
-    const calendarOn = (client: CatalogueTmdb, Calendar: typeof CalendarService = CalendarService) => new Calendar(client, ids, this.library, shared.progress, anime.anilist, (userId, show) => this.content.allowed(userId, show), () => this.settings().region,
+    const calendarOn = (client: CatalogueTmdb, Calendar: typeof CalendarService = CalendarService, anilist = anime.anilist, content = () => this.content) => new Calendar(client, ids, this.library, shared.progress, anilist, (userId, show) => content().allowed(userId, show), () => this.settings().region,
       async (target) => {
         if (!this.discovery.available) return false;
         try {
@@ -155,7 +162,7 @@ export class Household {
         return !!(await this.discovery.bestCached(target));
       });
     this.calendar = calendarOn(tmdb);
-    this.calendarV2 = calendarOn(tmdbV2, CalendarServiceV2);
+    this.calendarV2 = calendarOn(tmdbV2, CalendarServiceV2, animeV2.anilist, () => this.contentV2);
     this.housekeeping = new TorboxHousekeeping(db, organizationId, this.library);
     this.plays = new HouseholdPlays(shared.sessions, organizationId, this.library);
     this.playReports = new PlayReports(db, organizationId);

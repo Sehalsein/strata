@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { setUp, startTestServer, type TestServer } from "./helpers";
+import { ApiCache } from "../src/catalog/apiCache";
+import { rowsOf } from "../src/db";
 
 // The v2 API (/api/v2, routes/v2.ts): resources by catalogue id, the method says what's done.
 let server: TestServer;
@@ -183,5 +185,51 @@ describe("the same answers as v1", () => {
   test("stats", async () => {
     await send("PUT", `/me/watched/${pilot}`);
     expect(await get("/me/stats")).toEqual(await v1("/stats"));
+  });
+});
+
+describe("the catalogue alone", () => {
+  test("no v2 route, nor the jobs that fill what it reads, uses api_cache", async () => {
+    const used: string[] = [];
+    const proto = ApiCache.prototype as unknown as Record<"get" | "read" | "write", (...args: unknown[]) => unknown>;
+    const originals = { get: proto.get, read: proto.read, write: proto.write };
+    for (const op of ["get", "read", "write"] as const) {
+      proto[op] = function (this: ApiCache, ...args: unknown[]) {
+        used.push(`${op} ${String(args[0])}`);
+        return originals[op].apply(this, args);
+      };
+    }
+    try {
+      const genre = (await get("/genres?type=movie")).items[0];
+      const [person] = rowsOf<{ person_id: string }>(await server.services.db.execute(sql`SELECT person_id FROM title_links WHERE source = 'tmdb_person' AND source_id = '77'`));
+      for (const path of [
+        "/rails",
+        "/rails?type=movie",
+        "/rails?type=show",
+        "/rails?type=anime",
+        "/rails/movie:trending",
+        "/rails/me:continueWatching",
+        "/genres?type=anime",
+        ...(genre ? [`/genres/${genre.id}?type=movie`] : []),
+        `/titles/${bunny}`,
+        `/titles/${show}`,
+        `/titles/${show}/seasons/1`,
+        `/titles/${bunny}/sources`,
+        ...(person ? [`/people/${person.person_id}`] : []),
+        "/search?q=bunny",
+        "/calendar",
+        "/me/watchlist",
+        "/me/history",
+        "/me/stats",
+      ]) {
+        expect((await send("GET", path)).status).toBeLessThan(500);
+      }
+      for (const job of ["syncGenres", "buildRails", "catalogueSimilar"]) await server.services.jobs.run(job);
+      // What's started in the background (a due title's refresh) has its turn.
+      await Bun.sleep(50);
+    } finally {
+      Object.assign(proto, originals);
+    }
+    expect(used).toEqual([]);
   });
 });

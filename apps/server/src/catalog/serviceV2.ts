@@ -4,6 +4,7 @@ import { logger } from "../log";
 import { applyLayout, PAGE_IDS } from "./pageLayouts";
 import { GENERAL_RAILS, railKey, userRailPrefix, type BuiltRail, type GeneralRail } from "./rails";
 import {
+  RELATION_LABELS,
   ANIME_LISTS,
   animeListTitle,
   CatalogService,
@@ -347,14 +348,10 @@ export class CatalogServiceV2 extends CatalogService {
     return { page, recommendations: this.cards(items, type) };
   }
 
-  protected override async movieParts(userId: string, ref: TitleRef, m: CatalogueTitle, imdbId: string | null) {
+  protected override async movieParts(userId: string, ref: TitleRef, m: CatalogueTitle, _imdbId: string | null) {
     const { page, recommendations } = await this.titlePage(userId, ref, m, "movie");
-    const [anime, related, ratings, cards] = await Promise.all([
-      this.animeInfo(ref.id, page.anilist).catch(() => null),
-      this.related(ref.id, page.anilist),
-      this.ratings(imdbId),
-      recommendations,
-    ]);
+    const [related, cards] = await Promise.all([this.relatedCards(page), recommendations]);
+    const { anime, scores: ratings } = page;
     const progress = page.progress.find((p) => p.episodeId === null);
     return {
       anime,
@@ -366,18 +363,24 @@ export class CatalogServiceV2 extends CatalogService {
     };
   }
 
-  protected override async showParts(userId: string, ref: TitleRef, s: ShowTitle, imdbId: string | null) {
+  protected override async showParts(userId: string, ref: TitleRef, s: ShowTitle, _imdbId: string | null) {
     const { page, recommendations } = await this.titlePage(userId, ref, s, "show");
     const available = page.files.filter((f) => f.mediaType === "episode");
     const watched = page.progress.filter((p) => p.episodeId !== null);
-    const [anime, related, ratings, upNext, cards] = await Promise.all([
-      this.animeInfo(ref.id, page.anilist).catch(() => null),
-      this.related(ref.id, page.anilist),
-      this.ratings(imdbId),
-      this.showUpNext(ref, s, watched, available),
-      recommendations,
-    ]);
+    const [related, upNext, cards] = await Promise.all([this.relatedCards(page), this.showUpNext(ref, s, watched, available), recommendations]);
+    const { anime, scores: ratings } = page;
     return { available, anime, related, ratings, upNext, mine: { listed: page.listed, reminded: page.reminded, rating: page.rating, progress: undefined }, recommendations: cards };
+  }
+
+  /** The page's related anime as cards, each labelled with how it's related ("Sequel"…). */
+  private async relatedCards(page: FastTitlePage): Promise<TitleCard[]> {
+    const label = new Map(page.related.map((r) => [r.item.strata_id, RELATION_LABELS[r.relation] ?? r.relation]));
+    return (await this.cards(page.related.map((r) => r.item), "show")).map((c) => ({ ...c, badge: label.get(c.ref) }));
+  }
+
+  /** A season's IMDb ratings per episode, as the importer keeps them. */
+  protected override episodeRatings(titleId: string, seasonNumber: number): Promise<Map<number, number>> {
+    return this.fastTmdb.seasonScores(titleId, seasonNumber).catch(() => new Map<number, number>());
   }
 
   /** A person's page by their catalogue id (the answer's `id` is it); null for one the catalogue hasn't got. */

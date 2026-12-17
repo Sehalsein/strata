@@ -165,3 +165,26 @@ export class CachedMissing extends Error {}
 function isMissing(value: unknown): value is Missing {
   return typeof value === "object" && value !== null && (value as Missing).__missing === true;
 }
+
+/**
+ * The cache v2 is given (its TMDB client): none. The catalogue, refreshed by its links'
+ * `refresh_after`, is what replaces api_cache, so anything of v2's that still asks the
+ * cache is a mistake, and fails loudly rather than quietly reading or filling it.
+ */
+export class NoApiCache extends ApiCache {
+  constructor() {
+    super(null as unknown as Db, null);
+  }
+  override get<T>(key: string): Promise<T> {
+    return Promise.reject(new Error(`v2 doesn't use api_cache (asked for ${key})`));
+  }
+  override read(key: string): Promise<Entry | null> {
+    return Promise.reject(new Error(`v2 doesn't use api_cache (asked for ${key})`));
+  }
+  override write(key: string): Promise<void> {
+    return Promise.reject(new Error(`v2 doesn't use api_cache (asked to keep ${key})`));
+  }
+  override async prune(): Promise<number> {
+    return 0;
+  }
+}

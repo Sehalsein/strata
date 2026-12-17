@@ -30,6 +30,8 @@ const DAY = 24 * HOUR;
 const MAX_PENDING = 20;
 /** A lookup that failed isn't retried for this long. */
 const FAILURE_TTL_MS = 10 * 60_000;
+/** How long the catalogue's requests leave AniList alone after one fails. */
+const DOWN_MS = 60_000;
 const MAX_STALE_MS = 30 * DAY;
 
 export interface AnilistMedia {
@@ -219,6 +221,23 @@ const TITLE = `query ($id: Int) {
 /** A title page's lifetime: a week once the title is finished, else 12 hours. */
 const titleTtl = (data: { Media?: { status?: string | null } | null } | null) => (FINISHED.has(data?.Media?.status ?? "") ? TTL.finishedTitle : TTL.title);
 
+/** A request of the catalogue's not made: one before it just failed (`DOWN_MS`). */
+class AnilistDown extends Error {}
+
+/** AniList answered, with an error about this query: not a sign it's down. */
+class AnilistQueryError extends Error {
+  constructor(message: string) {
+    super(`AniList: ${message}`);
+  }
+}
+
+/** AniList said to slow down (429): the lane waits `waitMs` before its next request. */
+class AnilistRateLimited extends Error {
+  constructor(readonly waitMs: number) {
+    super("AniList rate limit");
+  }
+}
+
 /** AniList couldn't answer (down, rate limited): not the same as finding nothing. */
 export class AnilistUnavailableError extends Error {
   constructor() {
@@ -231,15 +250,19 @@ export class AnilistUnavailableError extends Error {
  * and title pages. Responses are cached (see TTL) and requests spaced to the rate limit.
  */
 export class Anilist {
-  private queue: Promise<unknown> = Promise.resolve();
-  private last = 0;
-  private pending = 0;
-
   constructor(
-    private readonly cache: ApiCache,
+    /** null: every answer is AniList's own (the catalogue keeps what it needs, not api_cache). */
+    private readonly cache: ApiCache | null,
     private readonly fetchImpl: typeof fetch = globalFetch,
     private readonly relay?: AnilistRelay,
+    /** The rate limit's lane, shared with `uncached()` views of this client. */
+    private readonly lane: { queue: Promise<unknown>; last: number; pending: number; downUntil: number } = { queue: Promise.resolve(), last: 0, pending: 0, downUntil: 0 },
   ) {}
+
+  /** This client without api_cache, in the same lane (AniList's rate limit is the server's): the catalogue's. */
+  uncached(): Anilist {
+    return new Anilist(null, this.fetchImpl, this.relay, this.lane);
+  }
 
   /** Anime whose titles match `query`, best first. Throws when AniList can't answer (rather than finding nothing). */
   async search(query: string): Promise<AnilistMedia[]> {
@@ -317,13 +340,31 @@ export class Anilist {
 
   /** A cached answer, or AniList's. A `ttl` that depends on the answer is decided by the copy already cached. */
   private async request<T>(query: string, variables: Record<string, unknown>, cacheKey: string, ttl: number | ((cached: T | null) => number)): Promise<T | null> {
-    if (this.pending >= MAX_PENDING) {
+    const cache = this.cache;
+    if (!cache) {
+      // The catalogue's (its importer and jobs): it waits its turn in the lane, however long,
+      // and past a rate limit (twice at most). Once AniList fails, nothing's asked of it for
+      // a minute: with nothing cached, each would otherwise wait its turn only to fail too.
+      for (let attempt = 0; ; attempt++) {
+        if (Date.now() < this.lane.downUntil) return null;
+        try {
+          return await timed("anilist", () => this.fetchQueued<T>(query, variables, true));
+        } catch (err) {
+          if (err instanceof AnilistDown) return null;
+          if (err instanceof AnilistRateLimited && attempt < 2) continue;
+          if (!(err instanceof AnilistQueryError)) this.lane.downUntil = Date.now() + DOWN_MS;
+          log.warn(`AniList request failed`, err);
+          return null;
+        }
+      }
+    }
+    if (this.lane.pending >= MAX_PENDING) {
       // Too many waiting for AniList's slow lane: whatever is cached will do.
-      return ((await this.cache.read(cacheKey))?.value as T | undefined) ?? null;
+      return ((await cache.read(cacheKey))?.value as T | undefined) ?? null;
     }
     try {
-      const lifetime = typeof ttl === "number" ? ttl : ttl(((await this.cache.read(cacheKey))?.value as T | undefined) ?? null);
-      return await this.cache.get<T | null>(cacheKey, { ttl: lifetime, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, () => timed("anilist", () => this.fetchQueued<T>(query, variables)));
+      const lifetime = typeof ttl === "number" ? ttl : ttl(((await cache.read(cacheKey))?.value as T | undefined) ?? null);
+      return await cache.get<T | null>(cacheKey, { ttl: lifetime, maxStale: MAX_STALE_MS, backoff: FAILURE_TTL_MS }, () => timed("anilist", () => this.fetchQueued<T>(query, variables)));
     } catch (err) {
       log.warn(`AniList request failed`, err);
       return null;
@@ -331,30 +372,37 @@ export class Anilist {
   }
 
   /** One request at a time, at least MIN_INTERVAL_MS apart (AniList's rate limit). */
-  private async fetchQueued<T>(query: string, variables: Record<string, unknown>): Promise<T | null> {
-    this.pending++;
+  private async fetchQueued<T>(query: string, variables: Record<string, unknown>, unlessDown = false): Promise<T | null> {
+    this.lane.pending++;
     // One at a time, spaced to the rate limit (on Workers, per request: see inFlight.ts).
-    const run = (shareInFlight ? this.queue : Promise.resolve()).then(async () => {
-      const wait = this.last + MIN_INTERVAL_MS - Date.now();
+    const run = (shareInFlight ? this.lane.queue : Promise.resolve()).then(async () => {
+      const wait = this.lane.last + MIN_INTERVAL_MS - Date.now();
+      if (unlessDown && Date.now() < this.lane.downUntil) throw new AnilistDown();
       if (wait > 0) await runtime.sleep(wait);
-      this.last = Date.now();
+      if (unlessDown && Date.now() < this.lane.downUntil) throw new AnilistDown();
+      this.lane.last = Date.now();
       const res = await this.fetchImpl(this.relay?.url ?? ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", ...(this.relay && { Authorization: `Bearer ${this.relay.secret}` }) },
         body: JSON.stringify({ query, variables }),
         signal: AbortSignal.timeout(15_000),
       });
-      if (res.status === 429) throw new Error("AniList rate limit");
+      if (res.status === 429) {
+        // The whole lane waits as AniList says (a minute if it doesn't).
+        const wait = Math.min(120, Number(res.headers.get("Retry-After")) || 60) * 1000;
+        this.lane.last = Date.now() + wait - MIN_INTERVAL_MS;
+        throw new AnilistRateLimited(wait);
+      }
       if (!res.ok) throw new Error(`AniList HTTP ${res.status}`);
       const body = (await res.json()) as { data?: T; errors?: { message: string }[] };
-      if (body.errors?.length) throw new Error(`AniList: ${body.errors[0]!.message}`);
+      if (body.errors?.length) throw new AnilistQueryError(body.errors[0]!.message);
       return body.data ?? null;
     });
-    this.queue = run.catch(() => {});
+    this.lane.queue = run.catch(() => {});
     try {
       return await run;
     } finally {
-      this.pending--;
+      this.lane.pending--;
     }
   }
 }

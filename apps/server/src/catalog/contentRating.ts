@@ -72,7 +72,7 @@ export function certificationAge(raw: string, region: string): number | null {
   return UNRECOGNISED;
 }
 
-function movieCertification(m: TmdbMovie, region: string): string | null {
+export function movieCertification(m: TmdbMovie, region: string): string | null {
   const pick = (r: string) => {
     const dates = m.release_dates?.results.find((x) => x.iso_3166_1 === r)?.release_dates ?? [];
     // Prefer the theatrical rating (type 3), then any rating given.
@@ -81,7 +81,7 @@ function movieCertification(m: TmdbMovie, region: string): string | null {
   return pick(region) ?? (region !== "US" ? pick("US") : null);
 }
 
-function showCertification(s: TmdbShow, region: string): string | null {
+export function showCertification(s: TmdbShow, region: string): string | null {
   const pick = (r: string) => s.content_ratings?.results.find((x) => x.iso_3166_1 === r)?.rating || null;
   return pick(region) ?? (region !== "US" ? pick("US") : null);
 }
@@ -90,10 +90,10 @@ function showCertification(s: TmdbShow, region: string): string | null {
  * Kitsu's age ratings, as the youngest age each allows. Kitsu has no PG-13: its PG covers
  * what MAL rates PG-13 too, so it counts as 13. R18 is adult content: it never fits a limit.
  */
-const KITSU_AGES: Record<string, number> = { G: 0, PG: 13, R: 17, R18: UNRECOGNISED };
+export const KITSU_AGES: Record<string, number> = { G: 0, PG: 13, R: 17, R18: UNRECOGNISED };
 
 /** What a title's rating says: the youngest age it allows (null: unrated), its genres, and whether unrated means hidden. */
-interface TitleRating {
+export interface TitleRating {
   age: number | null;
   genres: number[];
   /** An anime site's title: unrated isn't safe by its genres (they're its own, not TMDB's). */
@@ -152,7 +152,7 @@ export class ContentFilter {
     return cards.filter((_, i) => keep[i]);
   }
 
-  private async fits(maxAge: number, ref: TitleRef): Promise<boolean> {
+  protected async fits(maxAge: number, ref: TitleRef): Promise<boolean> {
     try {
       const { age, genres, strict } = await this.rating(ref);
       if (age !== null) return age <= maxAge;

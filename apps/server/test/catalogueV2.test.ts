@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { closeDatabase, openDatabase, rowsOf, type Db } from "../src/db";
 import { continueHiddenTitles, episodes, images, seasons, titleLinks, titles, user, watchProgress } from "../src/db/schema";
-import { ApiCache } from "../src/catalog/apiCache";
+import { ApiCache, NoApiCache } from "../src/catalog/apiCache";
+import { Omdb } from "../src/catalog/omdb";
 import { bestFit, SLOTS, type Slot } from "../src/catalog/store/artwork";
 import { CatalogueImporter } from "../src/catalog/store/importer";
 import { CatalogueReader, CatalogueTmdb } from "../src/catalog/store/reader";
@@ -117,7 +118,7 @@ beforeAll(async () => {
   reader = new CatalogueReader(db, new CatalogueImporter(db, new ImageCopies(db, null, once, tmdbFetch)), once);
   for (const language of ["en-US", "fr-FR"]) {
     v1[language] = new CatalogueTmdb(reader, new ApiCache(db), () => "key", () => language, tmdbFetch);
-    v2[language] = new CatalogueTmdbV2(reader, new FastReader(db), ORG, new ApiCache(db), () => "key", () => language, tmdbFetch);
+    v2[language] = new CatalogueTmdbV2(reader, new FastReader(db), ORG, () => "key", () => language, tmdbFetch);
   }
   // Everything fetched once, through v1: both then read the same tables.
   await v1["en-US"]!.show(700);
@@ -337,3 +338,42 @@ describe("Continue Watching and Up Next, a statement each", () => {
 });
 
 
+
+describe("scores, asked when a title is fetched", () => {
+  test("a title's and each season's, past a key at its limit; pages read them", async () => {
+    const id = await titleOf("tmdb_show", 700);
+    const asked: string[] = [];
+    const omdbFetch = (key: string) =>
+      (async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        asked.push(`${key}:${url.searchParams.get("i")}:${url.searchParams.get("Season") ?? "-"}`);
+        if (key === "spent") return json({ Response: "False", Error: "Request limit reached!" });
+        const season = url.searchParams.get("Season");
+        if (!season) return json({ Response: "True", imdbRating: "8.1", Ratings: [{ Source: "Rotten Tomatoes", Value: "91%" }] });
+        if (season === "1") return json({ Response: "True", Episodes: [{ Episode: "1", imdbRating: "7.9" }, { Episode: "2", imdbRating: "N/A" }] });
+        if (season === "2") return json({ Response: "True", Episodes: [{ Episode: "1", imdbRating: "8.4" }] });
+        return json({ Response: "False", Error: "Series or season not found!" });
+      }) as typeof fetch;
+    const keys = ["spent", "good"].map((key) => new Omdb(new NoApiCache(), () => key, omdbFetch(key)));
+    const importer = new CatalogueImporter(db, new ImageCopies(db, null, new FetchOnce(new MemoryLeases(), { shareInFlight: true }), tmdbFetch));
+    importer.scoresFrom(async () => keys);
+
+    // A refresh of the whole show, as the crawl or the backoffice does it.
+    await importer.fromTmdb(v1["en-US"]!, "show", 700);
+    // The spent key was asked once, then left for the day; OMDb has no specials.
+    expect(asked.filter((a) => a.startsWith("spent"))).toHaveLength(1);
+    expect(asked.filter((a) => a.startsWith("good")).sort()).toEqual(["good:tt7000700:-", "good:tt7000700:1", "good:tt7000700:2", "good:tt7000700:3"]);
+
+    // Read from the tables, nothing asked of OMDb.
+    const before = asked.length;
+    const page = await new FastReader(db).titlePage(id, "nobody", ORG, []);
+    expect(page.scores).toEqual({ imdb: 8.1, rottenTomatoes: 91 });
+    expect([...(await v2["en-US"]!.seasonScores(id, 1))]).toEqual([[1, 7.9]]);
+    expect([...(await v2["en-US"]!.seasonScores(id, 2))]).toEqual([[1, 8.4]]);
+    expect(asked.length).toBe(before);
+
+    // One season fetched again (opened when it's due): its scores again, with the key that isn't spent.
+    await importer.fromTmdbSeason(v1["en-US"]!, 700, 1);
+    expect(asked.slice(before)).toEqual(["good:tt7000700:1"]);
+  });
+});

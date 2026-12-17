@@ -288,17 +288,22 @@ export class Viewer {
 
   private maxAge?: Promise<number | null>;
 
+  /** Content limits: v2's are judged from the catalogue alone. */
+  private get content() {
+    return this.v2 ? this.household.contentV2 : this.household.content;
+  }
+
   private limited(): Promise<boolean> {
-    this.maxAge ??= this.household.content.maxAge(this.userId);
+    this.maxAge ??= this.content.maxAge(this.userId);
     return this.maxAge.then((age) => age !== null);
   }
 
   private async assertAllowed(ref: TitleRef) {
-    if (await this.limited()) await this.household.content.assertAllowed(this.userId, ref);
+    if (await this.limited()) await this.content.assertAllowed(this.userId, ref);
   }
 
   private async cards<T extends { ref: string; type: TitleType }>(cards: T[]): Promise<T[]> {
-    return (await this.limited()) ? this.household.content.filter(this.userId, cards) : cards;
+    return (await this.limited()) ? this.content.filter(this.userId, cards) : cards;
   }
 
   /**
@@ -326,7 +331,7 @@ export class Viewer {
     if (!(await this.limited())) return true;
     const file = await this.household.library.get(fileId);
     if (!file?.mediaType || !file.titleId) return false;
-    return this.household.content.allowed(this.userId, targetRef({ mediaType: file.mediaType, titleId: file.titleId }));
+    return this.content.allowed(this.userId, targetRef({ mediaType: file.mediaType, titleId: file.titleId }));
   }
 
   private async assertFile(fileId: number) {

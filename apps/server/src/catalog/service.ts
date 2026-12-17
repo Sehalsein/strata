@@ -237,7 +237,7 @@ export class CatalogService {
   }
 
   /** IMDb rating per episode of one season (empty without an OMDb key). */
-  private async episodeRatings(titleId: string, seasonNumber: number): Promise<Map<number, number>> {
+  protected async episodeRatings(titleId: string, seasonNumber: number): Promise<Map<number, number>> {
     if (!this.omdb?.configured) return new Map();
     const lookup = async () => {
       const imdbId = (await this.ids.links([titleId])).get(titleId)?.imdb;
@@ -1426,7 +1426,7 @@ function languageCodes(languages?: { iso_639_1: string }[]) {
 }
 
 /** AniList relations shown with an anime's page, in order, with their labels. */
-const RELATION_LABELS: Record<string, string> = { SEQUEL: "Sequel", PREQUEL: "Prequel", SIDE_STORY: "Side Story", SPIN_OFF: "Spin-off", ALTERNATIVE: "Alternative" };
+export const RELATION_LABELS: Record<string, string> = { SEQUEL: "Sequel", PREQUEL: "Prequel", SIDE_STORY: "Side Story", SPIN_OFF: "Spin-off", ALTERNATIVE: "Alternative" };
 const RELATION_ORDER = Object.keys(RELATION_LABELS);
 
 const today = () => new Date().toISOString().slice(0, 10);

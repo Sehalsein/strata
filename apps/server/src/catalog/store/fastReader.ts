@@ -8,6 +8,7 @@ import type { TmdbEpisode } from "../tmdb";
 import { SLOT_RULES, type Slot } from "./artwork";
 import { assembleItem, type ItemRows, type ListItem, type SeasonRows, type TitleRows, type Translation } from "./reader";
 import { FETCHED_LINKS } from "./sources";
+import { ANIME_RELATIONS } from "./importer";
 import { RESUME_FLOOR_MS, RESUME_MIN_MS, RESUME_MIN_RATIO, type ProgressRow, type TrackedTitle } from "../../progress";
 
 /**
@@ -402,10 +403,35 @@ export class FastReader {
   async titleWithPage(titleId: string, language: string, userId: string, organizationId: string): Promise<{ title: FastTitle; page: FastTitlePage } | undefined> {
     const others = sql`ARRAY(SELECT rc.recommended_id FROM recommendations rc WHERE rc.title_id = ${titleId})`;
     const result = await this.db.execute(sql`
-      SELECT json_build_object('title', ${titleDoc(language)}, 'page', ${pageDoc(titleId, userId, organizationId, others)})::text AS doc
+      SELECT json_build_object('title', ${titleDoc(language)}, 'page', ${pageDoc(titleId, userId, organizationId, others, language)})::text AS doc
       FROM titles t WHERE t.id = ${titleId}`);
     const [d] = docs<{ title: unknown; page: FastTitlePageJson }>(result);
     return d ? { title: titleOf(d.title), page: pageOf(d.page) } : undefined;
+  }
+
+  /**
+   * What a content limit judges titles by, besides their certifications: Kitsu's age
+   * rating (its first entry's, as the importer keeps it) and their genres' slugs, in one statement.
+   */
+  async contentFacts(ids: string[]): Promise<Map<string, { kitsuAge: string | null; genres: string[] }>> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return new Map();
+    const result = await this.db.execute(sql`
+      SELECT json_build_object('id', t.id,
+        'kitsuAge', (SELECT ae.age_rating FROM title_links l JOIN anime_entries ae ON ae.link_id = l.id LEFT JOIN seasons s ON s.id = l.season_id
+          WHERE l.title_id = t.id AND l.source = 'kitsu' ORDER BY s.season_number NULLS FIRST, l.episode_offset LIMIT 1),
+        'genres', (SELECT coalesce(json_agg(g.slug), '[]'::json) FROM title_genres tg JOIN genres g ON g.id = tg.genre_id
+          WHERE tg.title_id = t.id AND tg.provider = ${genreProvider(sql`t.id`)})
+      )::text AS doc FROM titles t WHERE t.id IN (${list(unique)})`);
+    return new Map(docs<{ id: string; kitsuAge: string | null; genres: string[] }>(result).map((d) => [d.id, { kitsuAge: d.kitsuAge, genres: d.genres }]));
+  }
+
+  /** A season's IMDb rating per episode number (`season_scores`, the importer's); empty when it has none. */
+  async seasonScores(titleId: string, seasonNumber: number): Promise<Map<number, number>> {
+    const result = await this.db.execute(sql`
+      SELECT coalesce((SELECT sc.imdb FROM season_scores sc JOIN seasons s ON s.id = sc.season_id WHERE s.title_id = ${titleId} AND s.season_number = ${seasonNumber}), '{}'::jsonb)::text AS doc`);
+    const [scores] = docs<Record<string, number>>(result);
+    return new Map(Object.entries(scores ?? {}).map(([n, r]) => [Number(n), r]));
   }
 
   /** A season's rows, in one statement; undefined if the catalogue hasn't the season. In the catalogue's own language only. */
@@ -512,9 +538,9 @@ export class FastReader {
    * episode's), My List, reminder and rating, and which of `others` (its recommendations)
    * the library has.
    */
-  async titlePage(titleId: string, userId: string, organizationId: string, others: string[]): Promise<FastTitlePage> {
+  async titlePage(titleId: string, userId: string, organizationId: string, others: string[], language = "en-US"): Promise<FastTitlePage> {
     const otherIds = others.length ? sql`ARRAY[${sql.join(others.map((id) => sql`${id}`), sql`, `)}]::uuid[]` : sql`ARRAY[]::uuid[]`;
-    const result = await this.db.execute(sql`SELECT ${pageDoc(titleId, userId, organizationId, otherIds)}::text AS doc`);
+    const result = await this.db.execute(sql`SELECT ${pageDoc(titleId, userId, organizationId, otherIds, language)}::text AS doc`);
     const [page] = docs<FastTitlePageJson>(result);
     return pageOf(page!);
   }
@@ -567,9 +593,11 @@ export class FastReader {
           FROM title_links l LEFT JOIN seasons s ON s.id = l.season_id WHERE l.title_id = t.id AND l.source = 'anilist'),
         'latest', (SELECT json_build_object('season', s.season_number, 'fetched', s.details_at IS NOT NULL, 'fresh', coalesce(s.refresh_after, 0) > ${Date.now()})
           FROM seasons s WHERE s.title_id = t.id AND s.season_number > 0 ORDER BY s.season_number DESC LIMIT 1),
-        'episodes', (SELECT coalesce(json_agg(json_build_object('season', s.season_number, 'episode', e.episode_number, 'name', e.name, 'airDate', e.air_date)
+        'episodes', (SELECT coalesce(json_agg(json_build_object('season', s.season_number, 'episode', e.episode_number, 'name', e.name, 'airDate', e.air_date, 'airsAt', es.airs_at)
             ORDER BY s.season_number, e.episode_number), '[]'::json)
-          FROM episodes e JOIN seasons s ON s.id = e.season_id WHERE s.title_id = t.id AND e.air_date >= ${from}::date AND e.air_date < ${to}::date),
+          FROM episodes e JOIN seasons s ON s.id = e.season_id
+          LEFT JOIN episode_sources es ON es.episode_id = e.id AND es.provider = 'anilist'
+          WHERE s.title_id = t.id AND e.air_date >= ${from}::date AND e.air_date < ${to}::date),
         'owned', (SELECT coalesce(json_agg(DISTINCT f.season || ':' || f.episode), '[]'::json)
           FROM files f WHERE f.organization_id = ${organizationId} AND f.title_id = t.id AND f.media_type = 'episode' AND NOT f.missing
             AND f.match_status NOT IN ('ignored', 'pending', 'unmatched') AND f.season IS NOT NULL AND f.episode IS NOT NULL)
@@ -740,6 +768,9 @@ function nextOf(d: NextJson): FastNext {
 
 interface FastTitlePageJson {
   anilist: { id: string; season: number | null; offset: number }[];
+  anime: FastAnimeInfo | null;
+  related: { relation: string; item: ItemJson }[];
+  scores: { imdb: number | null; rottenTomatoes: number | null } | null;
   files: FileRow[];
   progress: ProgressRow[];
   listed: boolean;
@@ -751,12 +782,28 @@ interface FastTitlePageJson {
 /** A title page's own reads (`FastReader.titlePage`). */
 export interface FastTitlePage {
   anilist: EntryLink[];
+  /** What its first AniList entry says (and its latest, of the next episode), as the catalogue keeps it; null when it has none. */
+  anime: FastAnimeInfo | null;
+  /** The anime it's related to, in the catalogue, in the order a page shows them. */
+  related: { relation: string; item: FastItem }[];
+  /** OMDb's scores as the importer keeps them; null before it has. */
+  scores: { imdb?: number; rottenTomatoes?: number } | null;
   files: FileRow[];
   progress: ProgressRow[];
   listed: boolean;
   reminded: boolean;
   rating: Rating | null;
   available: Map<string, FileProvider[]>;
+}
+
+/** An anime's details from AniList (`FastTitlePage.anime`), the shape title pages answer. */
+export interface FastAnimeInfo {
+  anilistId: number;
+  romaji: string | null;
+  native: string | null;
+  studios: string[];
+  score: number | null;
+  nextEpisode: { episode: number; airsAt: number } | null;
 }
 
 /** A person and their credits (`FastReader.person`). */
@@ -779,7 +826,8 @@ export interface FastCalendarShow {
   anilist: EntryLink[];
   /** Its latest season (not specials): whether its episodes are here, and fresh. */
   latest: { season: number; fetched: boolean; fresh: boolean } | null;
-  episodes: { season: number; episode: number; name: string | null; airDate: string }[];
+  /** `airsAt`: when it airs to the minute, where AniList's schedule says (anime). */
+  episodes: { season: number; episode: number; name: string | null; airDate: string; airsAt: number | null }[];
   /** The episodes the library has, "season:episode". */
   owned: string[];
 }
@@ -872,7 +920,8 @@ function titleOf(raw: unknown): FastTitle {
 }
 
 /** SQL: the rest of a title's page for a person, one JSON object (FastReader.titlePage); `others`, a uuid[] of its recommendations. */
-function pageDoc(titleId: string, userId: string, organizationId: string, others: SQL): SQL {
+function pageDoc(titleId: string, userId: string, organizationId: string, others: SQL, language: string): SQL {
+  const relationOrder = sql`ARRAY[${sql.join(ANIME_RELATIONS.map((r) => sql`${r}`), sql`, `)}]::text[]`;
   const fileKeys = Object.entries(getTableColumns(files)).map(([key, column]) => sql`${key}::text, f.${sql.identifier(column.name)}`);
   return sql`json_build_object(
     'anilist', (SELECT coalesce(json_agg(json_build_object('id', l.source_id, 'season', s.season_number, 'offset', l.episode_offset)
@@ -886,6 +935,21 @@ function pageDoc(titleId: string, userId: string, organizationId: string, others
         COALESCE(s.season_number, 0) AS season, COALESCE(e.episode_number, 0) AS episode, wp.position_ms, wp.duration_ms, wp.completed, wp.updated_at
       FROM watch_progress wp LEFT JOIN episodes e ON e.id = wp.episode_id LEFT JOIN seasons s ON s.id = e.season_id
       WHERE wp.user_id = ${userId} AND wp.title_id = ${titleId}) pr),
+    'anime', (SELECT json_build_object('anilistId', fl.source_id::int, 'romaji', fe.romaji, 'native', fe.native, 'studios', fe.studios, 'score', fe.score,
+        'nextEpisode', (SELECT CASE WHEN le.next_airs_at > ${Date.now()} THEN json_build_object('episode', le.next_episode, 'airsAt', le.next_airs_at) END
+          FROM title_links ll JOIN anime_entries le ON le.link_id = ll.id LEFT JOIN seasons ls ON ls.id = ll.season_id
+          WHERE ll.title_id = ${titleId} AND ll.source = 'anilist' ORDER BY ls.season_number DESC NULLS LAST, ll.episode_offset DESC LIMIT 1))
+      FROM title_links fl JOIN anime_entries fe ON fe.link_id = fl.id LEFT JOIN seasons fs ON fs.id = fl.season_id
+      WHERE fl.title_id = ${titleId} AND fl.source = 'anilist' ORDER BY fs.season_number NULLS FIRST, fl.episode_offset LIMIT 1),
+    'related', (SELECT coalesce(json_agg(json_build_object('relation', x.relation, 'item', ${itemJson("t", language, organizationId)}) ORDER BY x.ord, x.season, x.episode_offset, x.position), '[]'::json)
+      FROM (
+        SELECT DISTINCT ON (r.related_title_id) r.related_title_id, r.relation, r.position, array_position(${relationOrder}, r.relation) AS ord,
+          coalesce(s.season_number, -1) AS season, l.episode_offset
+        FROM title_links l JOIN anime_relations r ON r.link_id = l.id LEFT JOIN seasons s ON s.id = l.season_id
+        WHERE l.title_id = ${titleId} AND l.source = 'anilist' AND r.related_title_id IS NOT NULL AND r.related_title_id <> ${titleId}
+        ORDER BY r.related_title_id, array_position(${relationOrder}, r.relation), coalesce(s.season_number, -1), l.episode_offset, r.position
+      ) x JOIN titles t ON t.id = x.related_title_id AND NOT t.adult),
+    'scores', (SELECT json_build_object('imdb', sc.imdb, 'rottenTomatoes', sc.rotten_tomatoes) FROM title_scores sc WHERE sc.title_id = ${titleId}),
     'listed', EXISTS (SELECT 1 FROM watchlist_titles WHERE user_id = ${userId} AND title_id = ${titleId}),
     'reminded', EXISTS (SELECT 1 FROM title_reminders WHERE user_id = ${userId} AND title_id = ${titleId}),
     'rating', (SELECT rating FROM title_ratings WHERE user_id = ${userId} AND title_id = ${titleId}),
@@ -900,6 +964,11 @@ function pageDoc(titleId: string, userId: string, organizationId: string, others
 function pageOf(page: FastTitlePageJson): FastTitlePage {
   return {
     anilist: page.anilist.map((e) => ({ provider: "anilist" as const, id: Number(e.id), season: e.season, offset: e.offset })),
+    anime: page.anime,
+    related: page.related.map((r) => ({ relation: r.relation, item: itemOf(r.item) })),
+    scores: page.scores && (page.scores.imdb !== null || page.scores.rottenTomatoes !== null)
+      ? { ...(page.scores.imdb !== null ? { imdb: page.scores.imdb } : {}), ...(page.scores.rottenTomatoes !== null ? { rottenTomatoes: page.scores.rottenTomatoes } : {}) }
+      : null,
     files: page.files,
     progress: page.progress,
     listed: page.listed,

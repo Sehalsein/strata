@@ -410,11 +410,14 @@ describe("other sites' ids lead to the catalogue's", () => {
       anilistAsked.push(id);
       return { id, format: id === 9002 ? "MOVIE" : "TV", title: { romaji: `Entry ${id}` } } as AnilistTitle;
     },
+    uncached() {
+      return this;
+    },
   };
   let ids: CatalogueIds;
   beforeAll(() => {
     const once = new FetchOnce(new MemoryLeases(), { shareInFlight: true });
-    const importer = new CatalogueImporter(db, new ImageCopies(db, null, once, tmdbFetch), { ids: anime, anilist: anilist as never, kitsu: {} as never });
+    const importer = new CatalogueImporter(db, new ImageCopies(db, null, once, tmdbFetch), { ids: anime, anilist: anilist as never, kitsu: { uncached: () => ({}) } as never });
     ids = new CatalogueIds(db, reader, importer, anime);
   });
 

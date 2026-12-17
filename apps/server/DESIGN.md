@@ -159,6 +159,15 @@ the data unless it is deleted explicitly. Media folders can be network shares.
   - `skip_lookups`, `skip_segments`: each skip-time source's intro, recap, credits and
     preview times for a film or episode, per file length, or for any release (see "Skip
     segments").
+  - `anime_entries`: what a title page shows of an AniList or Kitsu entry besides the
+    merged details (its romaji and native names, studios, score, next episode and when it
+    airs; Kitsu's age rating), one row per link. `anime_relations`: an AniList entry's
+    sequels, prequels, side stories, spin-offs and alternatives, each pointing at the
+    catalogue title once it's here. `episode_sources.airs_at`: AniList's air time, to the
+    minute, for the calendar.
+  - `title_scores`, `season_scores`: IMDb and Rotten Tomatoes scores of a title, IMDb's
+    per episode of a season, asked of OMDb each time the importer fetches the title or
+    season (below).
   - `catalogue_similar_queue`: stubs the `catalogueSimilar` job is to fill, with how many
     steps of "similar to" each is from a title someone opened (1 or 2), and when a failed
     fill is tried again.
@@ -203,10 +212,39 @@ household's own key. A household's `Tmdb` is a `CatalogueTmdb`
   genre names in languages other than English still come from TMDB's cached answers.
 - **Many at once**: `FetchOnce` makes one fetch of a title, season, list or search however
   many ask at the same moment, across every server sharing the database.
-- **When it can't answer** (TMDB hasn't got the title, or an import failed), the cached
-  TMDB answer is tried instead (`api_cache`). Look-ups by other sites' ids are still
-  TMDB's, cached. Genre lists are the `syncGenres` job's (TMDB's film and show lists, in
-  each household's language, daily): requests only read the `genres` table.
+- **When it can't answer** (TMDB hasn't got the title, or an import failed), v1 tries the
+  cached TMDB answer instead (`api_cache`); v2 doesn't (below). Genre lists are the
+  `syncGenres` job's (TMDB's film and show lists, in each household's language, daily):
+  requests only read the `genres` table.
+
+### v2 and api_cache
+
+The v2 API reads the catalogue alone: the catalogue, refreshed by each link's
+`refresh_after`, is what replaces `api_cache`. Its TMDB client (`CatalogueTmdbV2`) is given
+`NoApiCache`, which fails anything that asks it; its AniList and Kitsu clients are
+`uncached()` views (in the same rate-limit lane as v1's); it has no OMDb client. What v1
+asks of those sites at request time is kept by the importer and the jobs instead:
+
+- **Anime details and related entries**: the importer keeps what AniList's entry says
+  (`anime_entries`, `anime_relations`, AniList's air times) whenever it fetches it, and an
+  entry's refresh is due an hour after its next episode airs. The crawl brings in related
+  entries the catalogue hasn't got yet (`SimilarTitles.relate`, 10 a run, backing off on
+  failure). A title page reads them in its one statement.
+- **Scores**: asked of OMDb whenever the importer fetches a title (its IMDb and Rotten
+  Tomatoes scores) or a season (IMDb's per episode), alongside TMDB, with the households'
+  keys in turn: on first import, on refresh, in the crawl's fills. They're as fresh as the
+  title's last refresh, never refreshed on their own. A key OMDb says is at its daily limit
+  is left until the next UTC day; with none left, imports go on without scores and what
+  was kept stays.
+- **Content limits**: `ContentFilterV2` judges titles from the catalogue (certifications,
+  Kitsu's age rating, genre slugs), many at once, never asking Kitsu or TMDB.
+- **Calendar**: every show, anime included, from the catalogue's episodes (with AniList's
+  air times where there are any), not AniList's schedule.
+
+The importer and jobs ask AniList and Kitsu uncached for v1 too. With nothing cached, a
+failed AniList request leaves AniList alone for a minute, so queued requests don't each
+wait their turn only to fail; a 429 makes the lane wait as AniList says, then retry. Still
+in `api_cache`: the anime id list (`cachedAnimeIdStore`), and everything v1 asks.
 
 ### Catalogue sources
 
@@ -598,7 +636,8 @@ the database, since any instance may run it.
 | `backupDatabase` | home, daily |
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds`, `syncGenres` | daily |
 | `copyImages` | every 15 min: retries copies that failed (nothing to do where no pictures are kept) |
-| `catalogueSimilar` | every 15 min: fills 15 queued similar titles (see below) |
+| `catalogueSimilar` | every 15 min: fills 15 queued similar titles, then up to 10 related anime (see below) |
+| `buildRails` | every 15 min: rails 6 hours old (see "Rails") |
 
 The catalogue grows from what people open. Each time a title is brought in or refreshed
 (`CatalogueImporter.whenFilled`, not for one season of it), `SimilarTitles.queueFrom`

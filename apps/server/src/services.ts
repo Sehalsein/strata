@@ -156,6 +156,8 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     if (!seasonIds) runtime.background(similar.queueFrom(titleId).catch((err) => log.warn("Couldn't queue similar titles", err)));
   });
   const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, ids: catalogue.ids, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl, skipTimes });
+  // Scores are asked whenever a title or season is fetched, with the households' OMDb keys in turn.
+  importer.scoresFrom(async () => (await Promise.all((await householdIds()).map((id) => households.get(id)))).filter((h) => h.omdb.configured).map((h) => h.omdb));
 
   /** Runs `fn` for every household, one after another; a failing one doesn't stop the rest. */
   const eachHousehold = async (what: string, fn: (h: Household) => Promise<unknown>) => {
@@ -242,11 +244,13 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     if (!keyed.length) return { waiting: "No household has a TMDB key" };
     const nextKey = () => keyed[keyTurn++ % keyed.length]!.settingsStore.getSecret("tmdbApiKey");
     const noLibrary = { availability: async () => new Map() } as unknown as Library;
+    // AniList's and Kitsu's lists straight from them: the rails are where they're kept, not api_cache.
+    const animeUncached = { ids: anime.ids, anilist: anime.anilist.uncached(), kitsu: anime.kitsu.uncached() };
     // A service of the job's own: no household's layout, add-ons or library, in a region.
     const serviceIn = (region: string) => {
       const settings = { ...keyed[0]!.settings(), region, pageLayouts: {} };
-      const tmdb = new CatalogueTmdbV2(catalogue.reader, new FastReader(db), "", cache, nextKey, () => "en-US", fetchImpl);
-      return new CatalogServiceV2(tmdb, catalogue.ids, noLibrary, progress, () => settings, anime, keyed[0]!.omdb, []);
+      const tmdb = new CatalogueTmdbV2(catalogue.reader, new FastReader(db), "", nextKey, () => "en-US", fetchImpl);
+      return new CatalogServiceV2(tmdb, catalogue.ids, noLibrary, progress, () => settings, animeUncached, undefined, []);
     };
     const now = Date.now();
     const stale = (at: number | undefined) => at === undefined || now - at >= RAIL_EVERY_MS;

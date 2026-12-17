@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, date, index, integer, pgTable, primaryKey, real, smallint, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, date, index, integer, jsonb, pgTable, primaryKey, real, smallint, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { TitleSource } from "../catalog/ref";
 import { uuidv7 } from "./uuid7";
 
@@ -714,6 +714,8 @@ export const episodeSources = pgTable(
     runtimeMin: integer("runtime_min"),
     stillPath: text("still_path"),
     voteAverage: real("vote_average"),
+    /** When it airs, to the minute (AniList's schedule); `airDate` is its day. */
+    airsAt: ms("airs_at"),
     fetchedAt: ms("fetched_at").notNull(),
   },
   (t) => [primaryKey({ columns: [t.episodeId, t.provider] })],
@@ -1225,6 +1227,67 @@ export const railItems = pgTable(
   },
   (t) => [primaryKey({ columns: [t.railKey, t.position] }), index("rail_items_title").on(t.titleId)],
 );
+
+/**
+ * What an anime site's entry says beyond a title's details, by its link: AniList's romaji,
+ * studios, score and next episode; Kitsu's age rating.
+ */
+export const animeEntries = pgTable("anime_entries", {
+  linkId: uuid("link_id")
+    .primaryKey()
+    .references(() => titleLinks.id, { onDelete: "cascade" }),
+  romaji: text("romaji"),
+  native: text("native"),
+  studios: text("studios").array().notNull().default(sql`'{}'`),
+  /** AniList's average score, 0–100. */
+  score: integer("score"),
+  /** The entry's next episode, by its own numbering, and when it airs. */
+  nextEpisode: integer("next_episode"),
+  nextAirsAt: ms("next_airs_at"),
+  /** Kitsu's age rating ("G", "PG", "R", "R18"). */
+  ageRating: text("age_rating"),
+});
+
+/**
+ * An AniList entry's related anime (sequels, side stories, films…), in AniList's order. A
+ * relation points at the catalogue's title once the crawl has brought it in
+ * (`related_title_id`); until then `anilist_id` is what to fetch.
+ */
+export const animeRelations = pgTable(
+  "anime_relations",
+  {
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => titleLinks.id, { onDelete: "cascade" }),
+    anilistId: integer("anilist_id").notNull(),
+    /** AniList's relation type ("SEQUEL", "SIDE_STORY"…). */
+    relation: text("relation").notNull(),
+    position: integer("position").notNull(),
+    relatedTitleId: uuid("related_title_id").references(() => titles.id, { onDelete: "set null" }),
+    tries: integer("tries").notNull().default(0),
+    nextTryAt: ms("next_try_at").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.linkId, t.anilistId] }), index("anime_relations_open").on(t.nextTryAt).where(sql`related_title_id IS NULL`), index("anime_relations_related").on(t.relatedTitleId)],
+);
+
+/** A title's IMDb and Rotten Tomatoes scores (OMDb's), asked each time the importer fetches the title. */
+export const titleScores = pgTable("title_scores", {
+  titleId: uuid("title_id")
+    .primaryKey()
+    .references(() => titles.id, { onDelete: "cascade" }),
+  imdb: real("imdb"),
+  rottenTomatoes: integer("rotten_tomatoes"),
+  fetchedAt: ms("fetched_at").notNull(),
+});
+
+/** A season's IMDb rating per episode number (OMDb's), asked each time the importer fetches the season. */
+export const seasonScores = pgTable("season_scores", {
+  seasonId: uuid("season_id")
+    .primaryKey()
+    .references(() => seasons.id, { onDelete: "cascade" }),
+  imdb: jsonb("imdb").$type<Record<string, number>>().notNull().default({}),
+  fetchedAt: ms("fetched_at").notNull(),
+});
 
 /** Searches asked of TMDB, the query trimmed, spaces single, lower case. */
 export const searches = pgTable(

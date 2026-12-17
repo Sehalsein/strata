@@ -1,9 +1,10 @@
 import { runtime } from "#runtime";
 import { logger } from "../../log";
-import type { ApiCache } from "../apiCache";
+import { NoApiCache } from "../apiCache";
 import { TmdbError, type PageInfo, type SearchInfo, type TmdbPage, type TmdbPerson, type TmdbPersonCredit, type TmdbSeason } from "../tmdb";
 import { FastReader, type FastItem, type FastList, type FastTitle, type FastTitlePage, type GenreList, type GenreType } from "./fastReader";
 import { assembleSeason, assembleTitle, CatalogueTmdb, type CatalogueReader, type CatalogueTitle, type TitleGlimpse } from "./reader";
+import type { TmdbFound } from "./importer";
 
 const log = logger("catalogue");
 const english = (language: string) => language === "en-US";
@@ -22,13 +23,24 @@ export class CatalogueTmdbV2 extends CatalogueTmdb {
     reader: CatalogueReader,
     fast: FastReader,
     private readonly organizationId: string,
-    cache: ApiCache,
     getKey: () => string | undefined,
     getLanguage: () => string,
     fetchImpl?: typeof fetch,
   ) {
-    super(reader, cache, getKey, getLanguage, fetchImpl);
+    // No api_cache: what v2 shows is the catalogue's, fetched into it when due, never cached beside it.
+    super(reader, new NoApiCache(), getKey, getLanguage, fetchImpl);
     this.fast = fast;
+  }
+
+  /** When the catalogue can't answer, that's the answer: v1 asks TMDB through api_cache instead, v2 doesn't. */
+  protected override instead<T>(err: unknown): Promise<T> {
+    return Promise.reject(err);
+  }
+
+  /** A look-up by an IMDb or TVDB id: the catalogue's, else TMDB's own answer now (kept by the catalogue, not api_cache). */
+  override async find(externalId: string, source: "imdb_id" | "tvdb_id"): Promise<TmdbFound> {
+    if (!/^(tt\d{1,10}|\d{1,10})$/.test(externalId)) throw new TmdbError("That title isn't in the catalog.", 404);
+    return this.reader.find(source === "imdb_id" ? "imdb" : "tvdb", externalId, this.language, () => this.fresh<TmdbFound>(`/find/${externalId}`, { external_source: source }));
   }
 
   /** A title that's old: refreshed in the background (its answer is sent as it is). */
@@ -176,6 +188,16 @@ export class CatalogueTmdbV2 extends CatalogueTmdb {
     return english(this.language) ? this.fast.calendarShows(userId, this.organizationId, this.language, since, from, to) : null;
   }
 
+  /** Kitsu's age ratings and genre slugs of titles (FastReader.contentFacts). */
+  contentFacts(ids: string[]) {
+    return this.fast.contentFacts(ids);
+  }
+
+  /** A season's IMDb rating per episode (FastReader.seasonScores). */
+  seasonScores(titleId: string, seasonNumber: number) {
+    return this.fast.seasonScores(titleId, seasonNumber);
+  }
+
   /** The genres a type's pages offer, by catalogue id (FastReader.genreList). */
   genreList(type: GenreType) {
     return this.fast.genreList(type, this.language);
@@ -193,7 +215,7 @@ export class CatalogueTmdbV2 extends CatalogueTmdb {
 
   /** A title page's own reads, in one statement (FastReader.titlePage). */
   titlePage(titleId: string, userId: string, others: string[]) {
-    return this.fast.titlePage(titleId, userId, this.organizationId, others);
+    return this.fast.titlePage(titleId, userId, this.organizationId, others, this.language);
   }
 
   /** My List's titles as items, newest first. */

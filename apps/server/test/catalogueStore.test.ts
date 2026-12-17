@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq, sql } from "drizzle-orm";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
-import { apiCache, episodes, episodeSources, imageFiles, images, seasons, skipLookups, titleLinks, titles, titleSources } from "../src/db/schema";
+import { animeEntries, animeRelations, apiCache, episodes, episodeSources, imageFiles, images, seasons, skipLookups, titleLinks, titles, titleSources } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
 import { Tmdb } from "../src/catalog/tmdb";
 import type { Anilist, AnilistTitle } from "../src/catalog/anime/anilist";
@@ -117,19 +117,37 @@ const sequelOnAnilist: AnilistTitle = {
   title: { english: "An Anime TMDB Lacks 2", romaji: "Tmdb ni Nai Anime 2", native: "TMDBにないアニメ2" },
   status: "RELEASING",
   startDate: { year: 2025, month: 1, day: 10 },
-  relations: { edges: [{ relationType: "PREQUEL", node: { id: 999001, type: "ANIME", format: "TV", title: { english: "An Anime TMDB Lacks" } } }] },
+  averageScore: 74,
+  studios: { nodes: [{ name: "Studio Small", isAnimationStudio: true }, { name: "A Publisher", isAnimationStudio: false }] },
+  nextAiringEpisode: { episode: 5, airingAt: Date.parse("2099-01-10T15:00:00Z") / 1000 },
+  airingSchedule: { nodes: [{ episode: 5, airingAt: Date.parse("2099-01-10T15:00:00Z") / 1000 }] },
+  relations: {
+    edges: [
+      { relationType: "PREQUEL", node: { id: 999001, type: "ANIME", format: "TV", title: { english: "An Anime TMDB Lacks" } } },
+      { relationType: "SIDE_STORY", node: { id: 999003, type: "ANIME", format: "MOVIE", title: { english: "An Anime TMDB Lacks: The Film" } } },
+      { relationType: "ADAPTATION", node: { id: 30001, type: "MANGA", format: "MANGA", title: { english: "The Manga" } } },
+    ],
+  },
 };
 const anilistEntries = [anilistTitle, frierenOnAnilist, sequelOnAnilist];
-const anilist = { title: async (id: number) => anilistEntries.find((a) => a.id === id) ?? null } as unknown as Anilist;
+const anilist = {
+  title: async (id: number) => anilistEntries.find((a) => a.id === id) ?? null,
+  uncached() {
+    return this;
+  },
+} as unknown as Anilist;
 
 // Kitsu's Frieren: English episode names, and a synopsis TMDB hasn't.
 const kitsuEpisodes: KitsuEpisode[] = [{ number: 3, title: "Killing Magic (Kitsu)", synopsis: "Kitsu's words for it.", airdate: "2023-10-06", length: 24, thumbnail: null }];
 const kitsu = {
   anime: async (id: number): Promise<KitsuDetails | null> =>
     id === 46474
-      ? { id, titles: { en: "Frieren: Beyond Journey's End", ja_jp: "葬送のフリーレン" }, canonicalTitle: "Sousou no Frieren", synopsis: "Kitsu's synopsis.", startDate: "2023-09-29", endDate: "2024-03-22", status: "finished", subtype: "TV", episodeCount: 28, episodeLength: 24, poster: null, cover: null, averageRating: 90, nsfw: false }
+      ? { id, titles: { en: "Frieren: Beyond Journey's End", ja_jp: "葬送のフリーレン" }, canonicalTitle: "Sousou no Frieren", synopsis: "Kitsu's synopsis.", startDate: "2023-09-29", endDate: "2024-03-22", status: "finished", subtype: "TV", episodeCount: 28, episodeLength: 24, poster: null, cover: null, averageRating: 90, nsfw: false, ageRating: "PG" }
       : null,
   episodes: async () => kitsuEpisodes,
+  uncached() {
+    return this;
+  },
 } as unknown as Kitsu;
 
 // The anime id list: Frieren's first season is TMDB's season 1, on AniList, Kitsu and MAL.
@@ -378,6 +396,20 @@ describe("titles TMDB doesn't have", () => {
     expect(detail.title).toMatchObject({ title: "An Anime TMDB Lacks", status: "Returning Series" });
     const [source] = await db.select().from(titleSources).where(and(eq(titleSources.titleId, first), eq(titleSources.provider, "anilist")));
     expect(source!.externalId).toBe("999001");
+    // What a title page shows of it besides, kept for the page to read (not asked of AniList then).
+    const [link] = await db.select().from(titleLinks).where(and(eq(titleLinks.source, "anilist"), eq(titleLinks.sourceId, "999002")));
+    const [entry] = await db.select().from(animeEntries).where(eq(animeEntries.linkId, link!.id));
+    expect(entry).toMatchObject({ romaji: "Tmdb ni Nai Anime 2", native: "TMDBにないアニメ2", studios: ["Studio Small"], score: 74, nextEpisode: 5, nextAirsAt: Date.parse("2099-01-10T15:00:00Z") });
+    // Its relations: the prequel is this show (its first season), the film isn't here yet (the crawl brings it in), a manga isn't one.
+    const related = await db.select().from(animeRelations).where(eq(animeRelations.linkId, link!.id));
+    expect(related.map((r) => [r.anilistId, r.relation, r.relatedTitleId]).sort()).toEqual([
+      [999001, "PREQUEL", first],
+      [999003, "SIDE_STORY", null],
+    ]);
+    // Its next episode, to the minute; and it's due again once that has aired.
+    const [timed] = await db.select({ airsAt: episodeSources.airsAt }).from(episodeSources).where(and(eq(episodeSources.provider, "anilist"), eq(episodeSources.externalId, "999002")));
+    expect(timed!.airsAt).toBe(Date.parse("2099-01-10T15:00:00Z"));
+    expect(link!.refreshAfter).toBeLessThanOrEqual(Date.parse("2099-01-10T16:00:00Z"));
   });
 
   test("one made by hand: its seasons and episodes, links, and no refreshing it", async () => {

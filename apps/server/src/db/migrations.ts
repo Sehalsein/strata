@@ -1048,5 +1048,41 @@ export const migrations: string[] = [
     PRIMARY KEY (rail_key, position)
   );
   CREATE INDEX rail_items_title ON rail_items(title_id);
+  -- What used to be asked of AniList and OMDb on every page (through api_cache), kept in
+  -- the catalogue by the importer and the crawl instead.
+  ALTER TABLE episode_sources ADD COLUMN airs_at BIGINT;
+  CREATE TABLE anime_entries (
+    link_id UUID PRIMARY KEY REFERENCES title_links(id) ON DELETE CASCADE,
+    romaji TEXT,
+    native TEXT,
+    studios TEXT[] NOT NULL DEFAULT '{}',
+    score INTEGER,
+    next_episode INTEGER,
+    next_airs_at BIGINT,
+    age_rating TEXT
+  );
+  CREATE TABLE anime_relations (
+    link_id UUID NOT NULL REFERENCES title_links(id) ON DELETE CASCADE,
+    anilist_id INTEGER NOT NULL,
+    relation TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    related_title_id UUID REFERENCES titles(id) ON DELETE SET NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    next_try_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (link_id, anilist_id)
+  );
+  CREATE INDEX anime_relations_open ON anime_relations(next_try_at) WHERE related_title_id IS NULL;
+  CREATE INDEX anime_relations_related ON anime_relations(related_title_id);
+  CREATE TABLE title_scores (
+    title_id UUID PRIMARY KEY REFERENCES titles(id) ON DELETE CASCADE,
+    imdb REAL,
+    rotten_tomatoes INTEGER,
+    fetched_at BIGINT NOT NULL
+  );
+  CREATE TABLE season_scores (
+    season_id UUID PRIMARY KEY REFERENCES seasons(id) ON DELETE CASCADE,
+    imdb JSONB NOT NULL DEFAULT '{}',
+    fetched_at BIGINT NOT NULL
+  );
   `,
 ];

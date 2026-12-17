@@ -15,7 +15,8 @@ const window = (now: number) => {
  * and what the library has of them in one statement (FastReader.calendarShows), instead
  * of a title, a season and the library read for each show. A show whose latest season
  * isn't here yet is read v1's way (which fetches it); one that's old is refreshed behind
- * the answer. Anime on AniList still come from AniList's schedule. What a person tracks
+ * the answer. Anime too: their air dates and times are AniList's schedule, as the importer
+ * keeps it (no AniList call here). What a person tracks
  * (My List, reminders) comes in the same statement; the films and reminded titles in one more.
  */
 export class CalendarServiceV2 extends CalendarService {
@@ -49,11 +50,9 @@ export class CalendarServiceV2 extends CalendarService {
       ({ strata_id: s.item.strata_id, name: s.item.name ?? "", poster_path: s.item.poster_path, backdrop_path: s.item.backdrop_path }) as ShowTitle;
     const owned = new Map(shows.map((s) => [s.item.strata_id, new Set(s.owned)]));
 
-    const anime = this.anilist ? shows.filter((s) => s.anilist.length > 0) : [];
-    const other = shows.filter((s) => !anime.includes(s));
-    const fromAnilist = this.animeEpisodes(anime.map(asShow), new Map(anime.map((s) => [s.item.strata_id, s.anilist])), from, to).catch(() => [] as CalendarEpisode[]);
-    const fromCatalogue = Promise.all(
-      other.map(async (s): Promise<CalendarEpisode[]> => {
+    // Anime too: their episodes' air dates and times are AniList's schedule, kept by the importer.
+    const all = await Promise.all(
+      shows.map(async (s): Promise<CalendarEpisode[]> => {
         // Its latest season isn't here yet: v1's way, which fetches it.
         if (s.latest && !s.latest.fetched) {
           const full = await this.tmdb.title(s.item.strata_id).catch(() => null);
@@ -61,10 +60,9 @@ export class CalendarServiceV2 extends CalendarService {
         }
         if (s.latest && !s.latest.fresh) runtime.background(this.tmdb.seasonOf(s.item.strata_id, s.latest.season).catch(() => null));
         const show = asShow(s);
-        return s.episodes.map((e) => this.entry(show, e.season, e.episode, e.name || null, null, e.airDate));
+        return s.episodes.map((e) => this.entry(show, e.season, e.episode, e.name || null, e.airsAt ? new Date(e.airsAt).toISOString() : null, e.airDate));
       }),
     ).then((l) => l.flat());
-    const all = [...(await fromAnilist), ...(await fromCatalogue)];
     for (const e of all) e.available = e.season !== null && !!owned.get(e.ref)?.has(`${e.season}:${e.episode}`);
     const key = (e: CalendarEpisode) => e.airsAt ?? `${e.airDate}T23:59:59Z`;
     return all.sort((a, b) => key(a).localeCompare(key(b)) || a.title.localeCompare(b.title));

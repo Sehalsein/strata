@@ -1,6 +1,6 @@
 import { and, asc, count, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { rowsOf, type Db } from "../../db";
-import { catalogueSimilarQueue as queue, credits, people, titleLinks, titles } from "../../db/schema";
+import { animeRelations, catalogueSimilarQueue as queue, credits, people, titleLinks, titles } from "../../db/schema";
 import type { LeaseStore } from "../../leases";
 import { logger } from "../../log";
 import { TmdbError, type Tmdb } from "../tmdb";
@@ -13,6 +13,8 @@ const HOUR = 60 * 60_000;
 export const MAX_LEVEL = 2;
 /** Titles one run fills, at most (each is a request a season and a person too). */
 const RUN_LIMIT = 15;
+/** Related anime one run brings in from AniList, at most. */
+const RELATED_LIMIT = 10;
 /** A run starts no fill after this long. */
 const RUN_BUDGET_MS = 90_000;
 /** The cast a title page shows, top-billed first: their own pages are filled with the title. */
@@ -39,6 +41,8 @@ export interface SimilarRun {
   dropped: number;
   /** Still queued. */
   left: number;
+  /** Related anime brought in from AniList (`relate`), when any were. */
+  related?: number;
 }
 
 /**
@@ -65,7 +69,7 @@ export interface SimilarRun {
 export class SimilarTitles {
   constructor(
     private readonly db: Db,
-    private readonly importer: Pick<CatalogueImporter, "fromTmdb" | "refresh" | "fromTmdbPerson">,
+    private readonly importer: Pick<CatalogueImporter, "fromTmdb" | "refresh" | "fromTmdbPerson" | "fromAnilist">,
     private readonly leases: LeaseStore,
   ) {}
 
@@ -228,9 +232,51 @@ export class SimilarTitles {
     // Taken but not reached (out of time, or stopped): free for the next run.
     const unreached = claimed.filter((id) => !handled.has(id));
     if (unreached.length) await this.db.update(queue).set({ nextTryAt: 0 }).where(and(inArray(queue.titleId, unreached), eq(queue.nextTryAt, claimedUntil)));
+    if (Date.now() - started < (opts.budgetMs ?? RUN_BUDGET_MS) && inARow < FAILURES_IN_A_ROW) {
+      const related = await this.relate(tmdb, started + (opts.budgetMs ?? RUN_BUDGET_MS));
+      if (related) run.related = related;
+    }
     run.left = await this.left();
-    if (run.filled || run.failed) log.info(`Similar titles: ${run.filled} filled, ${run.failed} failed, ${run.left} queued`);
+    if (run.filled || run.failed || run.related) log.info(`Similar titles: ${run.filled} filled, ${run.failed} failed, ${run.left} queued${run.related ? `; ${run.related} related anime brought in` : ""}`);
     return run;
+  }
+
+  /**
+   * Related anime (`anime_relations`, kept by the importer from AniList) the catalogue hasn't
+   * got: brought in from AniList, a batch a run, so a title page's Related row is the
+   * catalogue's. Ones brought in since by anything else are pointed at first. How many were
+   * brought in.
+   */
+  private async relate(tmdb: Tmdb, until: number): Promise<number> {
+    await this.db.execute(sql`
+      UPDATE anime_relations r SET related_title_id = l.title_id FROM title_links l
+      WHERE r.related_title_id IS NULL AND l.source = 'anilist' AND l.source_id = r.anilist_id::text AND l.title_id IS NOT NULL`);
+    const now = Date.now();
+    const ids = rowsOf<{ anilist_id: number }>(
+      await this.db.execute(sql`
+        UPDATE anime_relations SET next_try_at = ${now + CLAIM_MS}
+        WHERE related_title_id IS NULL AND anilist_id IN (
+          SELECT anilist_id FROM anime_relations WHERE related_title_id IS NULL AND tries < ${MAX_ATTEMPTS} AND next_try_at <= ${now}
+          GROUP BY anilist_id ORDER BY min(position) LIMIT ${RELATED_LIMIT})
+        RETURNING anilist_id`),
+    ).map((r) => r.anilist_id);
+    let brought = 0;
+    for (const anilistId of new Set(ids)) {
+      if (Date.now() > until) break;
+      const open = and(eq(animeRelations.anilistId, anilistId), isNull(animeRelations.relatedTitleId));
+      try {
+        const titleId = await this.importer.fromAnilist(anilistId, tmdb);
+        await this.db.update(animeRelations).set({ relatedTitleId: titleId }).where(open);
+        brought++;
+      } catch (err) {
+        log.debug(`Couldn't bring in related anime ${anilistId}`, err);
+        await this.db
+          .update(animeRelations)
+          .set({ tries: sql`${animeRelations.tries} + 1`, nextTryAt: sql`${Date.now()} + ${HOUR} * power(2, ${animeRelations.tries})::bigint` })
+          .where(open);
+      }
+    }
+    return brought;
   }
 
   /**
