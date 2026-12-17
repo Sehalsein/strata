@@ -159,6 +159,9 @@ the data unless it is deleted explicitly. Media folders can be network shares.
   - `skip_lookups`, `skip_segments`: each skip-time source's intro, recap, credits and
     preview times for a film or episode, per file length, or for any release (see "Skip
     segments").
+  - `catalogue_similar_queue`: stubs the `catalogueSimilar` job is to fill, with how many
+    steps of "similar to" each is from a title someone opened (1 or 2), and when a failed
+    fill is tried again.
 - `fetch_leases`: who's fetching what, so a title or rail many ask for at once is fetched
   once across every server on the database. `FetchOnce` (`src/fetchOnce.ts`) does the
   asking, over any `LeaseStore` (`src/leases.ts`: Postgres, or memory for one process).
@@ -552,6 +555,33 @@ the database, since any instance may run it.
 | `backupDatabase` | home, daily |
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds` | daily |
 | `copyImages` | every 15 min: retries copies that failed (nothing to do where no pictures are kept) |
+| `catalogueSimilar` | every 15 min: fills 15 queued similar titles (see below) |
+
+The catalogue grows from what people open. Each time a title is brought in or refreshed
+(`CatalogueImporter.whenFilled`, not for one season of it), `SimilarTitles.queueFrom`
+queues its similar titles (TMDB's recommendations, which the importer keeps as stubs):
+those not filled yet at level 1, and, for those filled already, theirs at level 2. The
+job (`src/catalog/store/similar.ts`) fills the queue with the first household's TMDB key,
+level 1 first, then oldest, 15 a run and none started after 90 s; each title filled at
+level 1 has its own stubs queued at level 2, and level 2 goes no further.
+
+A fill is all a title page shows: TMDB's details, credits, pictures, videos, ratings,
+translations and outside ids; a show's every season and episode; an anime's AniList and
+Kitsu entries (a quiet `refresh`, which fetches only links that are due); and the own
+pages of the top 20 billed and the makers (`CREW_JOBS`) not filled yet. Fills are quiet:
+no skip times (free crowd-sourced sites, not asked about titles nobody watches), nothing
+queued by the importer's listeners.
+
+Nothing is fetched twice. Only stubs are queued, once each (the title is the key). A run
+takes its rows with `FOR UPDATE SKIP LOCKED`, marking them for ten minutes, so a run on
+another server takes others; rows it didn't reach are freed when it ends. A title filled
+since it was queued isn't fetched, only its similar titles queued. Each fill holds the
+same `fetch_leases` keys as a request for that title (`title:<id>`, `title:<source>:<tmdb
+id>`) or person (`person:<tmdb id>`): one being fetched for someone right now is left to
+that fetch, and their request waits for the job's instead of fetching it too. A title TMDB
+hasn't any more, or one not linked to TMDB, is let go; any other failure is tried again
+in an hour, then two, then let go; three failures in a row end the run. Adult titles
+aren't queued, and nothing is queued while 20,000 wait.
 
 ## Builds and updates
 

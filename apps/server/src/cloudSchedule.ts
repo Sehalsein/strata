@@ -30,6 +30,7 @@ export const JOB_SCHEDULE: Record<string, JobSchedule> = {
   cleanTorbox: { everyMs: DAY, firstAfterMs: 10 * MINUTE, cron: "17 4 * * *" },
   pruneCatalogCache: { everyMs: DAY, firstAfterMs: 15 * MINUTE, cron: "17 4 * * *" },
   copyImages: { everyMs: 15 * MINUTE, firstAfterMs: 3 * MINUTE, cron: "*/15 * * * *" },
+  catalogueSimilar: { everyMs: 15 * MINUTE, firstAfterMs: 4 * MINUTE, cron: "*/15 * * * *" },
   refreshAnimeIds: { everyMs: DAY, firstAfterMs: 30_000, cron: "17 4 * * *" },
 };
 

@@ -40,6 +40,7 @@ import { CatalogueImporter } from "./catalog/store/importer";
 import { CatalogueReader } from "./catalog/store/reader";
 import { CatalogueIds } from "./catalog/store/ids";
 import { SkipTimes } from "./playback/skipTimes";
+import { SimilarTitles } from "./catalog/store/similar";
 import { AniSkip } from "./playback/skipSources/aniSkip";
 import { TheIntroDb } from "./playback/skipSources/theIntroDb";
 import { TrackingAdoption, type AdoptionLeft, type AdoptionRun } from "./adoptTracking";
@@ -106,7 +107,8 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   await settings.load();
   const fetchImpl = overrides.fetch ?? globalFetch;
   const cache = new ApiCache(db);
-  const once = new FetchOnce(new PostgresLeases(db));
+  const leases = new PostgresLeases(db);
+  const once = new FetchOnce(leases);
   const imageStore = overrides.imageStore !== undefined ? overrides.imageStore : profile.localState ? new FolderImages(join(paths.root, "images")) : null;
   const imageCopies = new ImageCopies(db, imageStore, once, fetchImpl);
   const throttle = new Throttle(db);
@@ -139,8 +141,13 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   // Skip times, best source first: AniSkip's are timed on a release of the file's length,
   // so they win for the kinds they have. Another source is one more SkipSource here.
   const skipTimes = new SkipTimes(db, catalogue.ids, [new AniSkip(fetchImpl), new TheIntroDb(fetchImpl)]);
-  // Fetched as a title is brought in or refreshed, so its first play reads them from the database.
-  importer.whenFilled(({ titleId, seasonIds }) => runtime.background(skipTimes.warm(titleId, seasonIds)));
+  // The catalogue grows from what people open: a title's similar titles, and theirs, are queued for the catalogueSimilar job.
+  const similar = new SimilarTitles(db, importer, leases);
+  importer.whenFilled(({ titleId, seasonIds }) => {
+    // Its skip times, fetched as it's brought in or refreshed, so its first play reads them from the database.
+    runtime.background(skipTimes.warm(titleId, seasonIds));
+    if (!seasonIds) runtime.background(similar.queueFrom(titleId).catch((err) => log.warn("Couldn't queue similar titles", err)));
+  });
   const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, ids: catalogue.ids, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl, skipTimes });
 
   /** Runs `fn` for every household, one after another; a failing one doesn't stop the rest. */
@@ -192,6 +199,14 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   register("pruneCatalogCache", async () => ({ removed: await cache.prune(), ...(await catalogue.reader.prune()) }));
   // Copies of the pictures titles show, and of any asked for before there was a copy.
   register("copyImages", () => imageCopies.copyWaiting());
+  // Similar titles queued as titles are opened (two steps out), a batch a run, with the first household's TMDB key.
+  register("catalogueSimilar", async (progress) => {
+    for (const id of await householdIds()) {
+      const h = await households.get(id);
+      if (h.tmdb.configured) return similar.run(h.tmdb, { progress });
+    }
+    return { filled: 0, left: await similar.left(), waiting: "No household has a TMDB key" };
+  });
   // Progress, My List, ratings, picked copies and library files from before titles were
   // named by catalogue id: moved from the back office (Status), a few titles a request,
   // each brought into the catalogue with the asking household's TMDB key, else the first

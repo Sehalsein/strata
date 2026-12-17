@@ -47,6 +47,7 @@ const JOB_LABELS: Record<string, string> = {
   matchPending: "Match pending files",
   detectFfmpeg: "Detect ffmpeg",
   installFfmpeg: "Set up ffmpeg",
+  catalogueSimilar: "Catalogue similar titles",
 };
 
 export function jobLabel(name: string): string {

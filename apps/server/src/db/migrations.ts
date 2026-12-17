@@ -1015,4 +1015,15 @@ export const migrations: string[] = [
   ALTER TABLE genres RENAME COLUMN tmdb_movie_list TO movie_list;
   ALTER TABLE genres RENAME COLUMN tmdb_show_list TO show_list;
   `,
+  // 22: the similar-titles job's queue: stubs to fill, one or two steps from a title someone opened.
+  `
+  CREATE TABLE catalogue_similar_queue (
+    title_id UUID PRIMARY KEY REFERENCES titles(id) ON DELETE CASCADE,
+    level SMALLINT NOT NULL,
+    queued_at BIGINT NOT NULL,
+    attempts SMALLINT NOT NULL DEFAULT 0,
+    next_try_at BIGINT NOT NULL DEFAULT 0
+  );
+  CREATE INDEX catalogue_similar_queue_next ON catalogue_similar_queue(next_try_at, level, queued_at);
+  `,
 ];

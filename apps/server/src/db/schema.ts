@@ -788,6 +788,25 @@ export const skipLookups = pgTable(
   (t) => [unique("skip_lookups_target").on(t.source, t.targetId, t.lengthMin), index("skip_lookups_title").on(t.titleId)],
 );
 
+/**
+ * The similar-titles job's queue (catalog/store/similar.ts): stubs to fill. `level` is how
+ * many steps of "similar to" a title someone opened it is: 1 for that title's similar
+ * titles, 2 for theirs, and no further. A failed fill waits `next_try_at`.
+ */
+export const catalogueSimilarQueue = pgTable(
+  "catalogue_similar_queue",
+  {
+    titleId: uuid("title_id")
+      .primaryKey()
+      .references(() => titles.id, { onDelete: "cascade" }),
+    level: smallint("level").notNull(),
+    queuedAt: ms("queued_at").notNull(),
+    attempts: smallint("attempts").notNull().default(0),
+    nextTryAt: ms("next_try_at").notNull().default(0),
+  },
+  (t) => [index("catalogue_similar_queue_next").on(t.nextTryAt, t.level, t.queuedAt)],
+);
+
 /** A lookup's segments, as the site gave them: no start is the file's start, no end its end. */
 export const skipSegments = pgTable(
   "skip_segments",

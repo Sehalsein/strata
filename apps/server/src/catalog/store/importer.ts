@@ -481,8 +481,9 @@ export class CatalogueImporter {
    * `force`), then merges what they have. A site that fails is noted and tried again in an
    * hour; the rest still count. `tmdb` is the household's client: without one, TMDB's
    * details wait for the next refresh that has one. The links fetched, and those that failed.
+   * A `quiet` refresh isn't told to `whenFilled`'s listeners.
    */
-  async refresh(titleId: string, tmdb: Tmdb | undefined, opts: { force?: boolean; seasons?: "all" | "none" } = {}): Promise<{ fetched: string[]; failed: { link: string; message: string }[] }> {
+  async refresh(titleId: string, tmdb: Tmdb | undefined, opts: { force?: boolean; seasons?: "all" | "none"; quiet?: boolean } = {}): Promise<{ fetched: string[]; failed: { link: string; message: string }[] }> {
     const now = Date.now();
     const [title] = await this.db.select({ kind: titles.kind }).from(titles).where(eq(titles.id, titleId));
     if (!title) throw new CatalogueError("There's no such title.", 404);
@@ -504,7 +505,7 @@ export class CatalogueImporter {
     if (fetched.length) {
       // Its films' and episodes' skip times are due again: asked for now (for any release), and at their next play (for its file).
       await this.db.update(skipLookups).set({ refreshAfter: 0 }).where(eq(skipLookups.titleId, titleId));
-      this.filled(titleId);
+      if (!opts.quiet) this.filled(titleId);
     }
     return { fetched, failed };
   }
