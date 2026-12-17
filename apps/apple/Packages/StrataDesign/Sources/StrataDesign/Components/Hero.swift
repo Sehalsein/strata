@@ -449,7 +449,9 @@ public struct OpenTopRectangle: Shape {
     }
 }
 
-/// TMDB image URLs carry their size in the path (`/t/p/w780/…`).
+/// Picture URLs that carry their size in the path: TMDB's (`/t/p/w780/…`), and the Strata
+/// server's copies of the catalogue's pictures (`/api/images/<id>/w780`, in w342, w780, w1280
+/// and original).
 public enum TMDBImage {
     /// The full-size image, for art that fills the screen. Other URLs are left as they are.
     public static func original(_ url: URL) -> URL {
@@ -463,9 +465,16 @@ public enum TMDBImage {
     }
 
     private static func resized(_ url: URL, to size: String) -> URL {
-        guard url.host() == "image.tmdb.org" else { return url }
-        let path = url.absoluteString.replacingOccurrences(of: #"/t/p/(w\d+|original)/"#, with: "/t/p/\(size)/", options: .regularExpression)
-        return URL(string: path) ?? url
+        let text = url.absoluteString
+        let sized: String
+        if url.host() == "image.tmdb.org" {
+            sized = text.replacingOccurrences(of: #"/t/p/(w\d+|original)/"#, with: "/t/p/\(size)/", options: .regularExpression)
+        } else if url.path().hasPrefix("/api/images/") {
+            sized = text.replacingOccurrences(of: #"(/api/images/[^/?#]+)/(w\d+|original)(?=$|[?#])"#, with: "$1/\(size)", options: .regularExpression)
+        } else {
+            return url
+        }
+        return URL(string: sized) ?? url
     }
 }
 
