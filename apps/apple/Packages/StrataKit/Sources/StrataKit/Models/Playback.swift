@@ -5,7 +5,8 @@ import Foundation
 /// What to play / report progress for: a movie, or an episode of a show.
 ///
 /// Kept on disk (downloads, progress waiting to be sent) as `{mediaType, ref, season?,
-/// episode?}`; what was kept before refs, `{mediaType, tmdbId, ...}`, reads as TMDB's.
+/// episode?}`, `ref` the server's id for the title (an old ref, "tmdb:show:1399", from
+/// before catalogue ids); what was kept before refs, `{mediaType, tmdbId, ...}`, reads as TMDB's.
 public struct PlaybackTarget: Codable, Sendable, Hashable {
     public var mediaType: MediaKind
     /// The movie, or the episode's show.
@@ -36,14 +37,14 @@ public struct PlaybackTarget: Codable, Sendable, Hashable {
         .episode(show: title, season: season, episode: episode)
     }
 
-    /// TMDB titles go the way every server understands (`mediaType` and `tmdbId`); others
-    /// by `ref` (only servers that know refs have them).
+    /// By `ref`, the server's id for the title; a title an old server named by TMDB's id goes
+    /// the way every server understands (`mediaType` and `tmdbId`).
     public var queryItems: [URLQueryItem] {
         var items: [URLQueryItem]
         if let tmdbId = title.tmdbId {
             items = [URLQueryItem(name: "mediaType", value: mediaType.rawValue), URLQueryItem(name: "tmdbId", value: String(tmdbId))]
         } else {
-            items = [URLQueryItem(name: "ref", value: title.description)]
+            items = [URLQueryItem(name: "ref", value: title.id)]
         }
         if let season { items.append(URLQueryItem(name: "season", value: String(season))) }
         if let episode { items.append(URLQueryItem(name: "episode", value: String(episode))) }
@@ -59,8 +60,8 @@ public struct PlaybackTarget: Codable, Sendable, Hashable {
         mediaType = try c.decode(MediaKind.self, forKey: .mediaType)
         season = try c.decodeIfPresent(Int.self, forKey: .season)
         episode = try c.decodeIfPresent(Int.self, forKey: .episode)
-        if let ref = try c.decodeIfPresent(TitleRef.self, forKey: .ref) {
-            title = ref
+        if let ref = try c.decodeIfPresent(String.self, forKey: .ref) {
+            title = TitleRef(id: ref, type: mediaType == .movie ? .movie : .show)
         } else {
             title = .tmdb(mediaType == .movie ? .movie : .show, try c.decode(Int.self, forKey: .tmdbId))
         }
@@ -69,7 +70,7 @@ public struct PlaybackTarget: Codable, Sendable, Hashable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(mediaType, forKey: .mediaType)
-        try c.encode(title, forKey: .ref)
+        try c.encode(title.id, forKey: .ref)
         try c.encodeIfPresent(title.tmdbId, forKey: .tmdbId)
         try c.encodeIfPresent(season, forKey: .season)
         try c.encodeIfPresent(episode, forKey: .episode)

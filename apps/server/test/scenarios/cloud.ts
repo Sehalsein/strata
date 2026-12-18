@@ -52,14 +52,14 @@ try {
   expect((await server.request("/api/admin/logs", { token: annToken })).status).toBe(403);
   // Jobs run on any instance: each run is recorded in the database. (When the next one is
   // depends on the runtime: see profile.test.ts.)
-  expect((await server.request("/api/admin/jobs/pruneAuth/run", { method: "POST", token: bossToken })).status).toBe(202);
-  let pruneAuth: any;
-  for (let i = 0; i < 50 && !pruneAuth?.lastRunAt; i++) {
+  expect((await server.request("/api/admin/jobs/pruneCatalogCache/run", { method: "POST", token: bossToken })).status).toBe(202);
+  let pruneCatalogCache: any;
+  for (let i = 0; i < 50 && !pruneCatalogCache?.lastRunAt; i++) {
     await Bun.sleep(20);
-    pruneAuth = (await json(await server.request("/api/admin/status", { token: bossToken }))).jobs.find((j: any) => j.name === "pruneAuth");
+    pruneCatalogCache = (await json(await server.request("/api/admin/status", { token: bossToken }))).jobs.find((j: any) => j.name === "pruneCatalogCache");
   }
-  expect(pruneAuth.lastRunAt).toBeGreaterThan(0);
-  const saved = await server.services.db.execute(sql`SELECT value FROM strata_meta WHERE key = 'job:pruneAuth'`);
+  expect(pruneCatalogCache.lastRunAt).toBeGreaterThan(0);
+  const saved = await server.services.db.execute(sql`SELECT value FROM strata_meta WHERE key = 'job:pruneCatalogCache'`);
   expect(JSON.stringify(saved)).toContain("lastRunAt");
   // Home-only jobs aren't there at all.
   expect((await json(await server.request("/api/admin/status", { token: bossToken }))).jobs.map((j: any) => j.name)).not.toContain("scanLocal");

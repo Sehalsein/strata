@@ -212,7 +212,6 @@ export interface Settings {
   language: string;
   region: string;
   scanIntervalMinutes: number;
-  torboxSyncMinutes: number;
   maxResolution: number;
   hardwareAcceleration: boolean;
   maxTranscodes: number;
@@ -309,7 +308,8 @@ export interface PlaybackSessionDto {
   userName: string | null;
   fileId: number;
   title: string | null;
-  target: { mediaType: "movie" | "episode"; tmdbId: number; season?: number; episode?: number };
+  /** The title by its catalogue id; TMDB's id where TMDB has it. */
+  target: { ref: string; mediaType: "movie" | "episode"; tmdbId: number | null; season?: number; episode?: number };
   mode: "direct" | "remux" | "transcode";
   reasons: string[];
   source: Provider;
@@ -436,11 +436,9 @@ export interface LibraryFile {
   ref?: string;
   matchStatus: MatchStatus;
   mediaType: "movie" | "episode" | null;
-  /** Where the matched title comes from: TMDB, or AniList for anime. */
-  titleSource: TitleSource;
-  /** The matched title ("anilist:show:154587"), or null. */
+  /** The matched title's catalogue id, or null. */
   titleRef: string | null;
-  /** TMDB's id, for TMDB titles. */
+  /** TMDB's id, for titles TMDB has. */
   tmdbId: number | null;
   season: number | null;
   episode: number | null;
@@ -503,4 +501,246 @@ export interface PageLayout {
   id: PageId;
   title: string;
   rows: PageRow[];
+}
+
+// MARK: Catalogue (backoffice)
+
+/** Where a title's details mainly come from: the first site it has any from, or the backoffice alone (`manual`). */
+export type CatalogueSource = "tmdb" | "anilist" | "kitsu" | "manual";
+/** One source of a title's details: a site, or what the backoffice set (`manual`), which wins. */
+export type SourceProvider = "manual" | "tmdb" | "anilist" | "kitsu";
+export type CatalogueKind = "movie" | "show";
+
+/** A title in the backoffice's catalogue search. */
+export interface CatalogueTitleRow {
+  id: string;
+  kind: CatalogueKind;
+  dataSource: CatalogueSource;
+  title: string;
+  originalTitle: string;
+  releaseDate: string | null;
+  isAnime: boolean;
+  /** "stub": only what a list or search gave; "full": all its details. */
+  detailLevel: "stub" | "full";
+  editedAt: number | null;
+  updatedAt: number;
+  posterUrl: string | null;
+}
+
+export interface CatalogueTitle {
+  id: string;
+  kind: CatalogueKind;
+  dataSource: CatalogueSource;
+  isAnime: boolean;
+  title: string;
+  originalTitle: string;
+  originalLanguage: string | null;
+  overview: string | null;
+  tagline: string | null;
+  releaseDate: string | null;
+  lastAirDate: string | null;
+  status: string | null;
+  runtimeMin: number | null;
+  posterPath: string | null;
+  backdropPath: string | null;
+  popularity: number | null;
+  voteAverage: number | null;
+  voteCount: number | null;
+  adult: boolean;
+  detailLevel: "stub" | "full";
+  detailsAt: number | null;
+  refreshAfter: number | null;
+  editedAt: number | null;
+  updatedAt: number;
+}
+
+/** A title as one source has it; the title is its sources merged, each field from the first that has it. */
+export interface CatalogueTitleSource {
+  provider: SourceProvider;
+  /** The id there; empty for the backoffice's. */
+  externalId: string;
+  title: string | null;
+  originalTitle: string | null;
+  originalLanguage: string | null;
+  overview: string | null;
+  tagline: string | null;
+  releaseDate: string | null;
+  lastAirDate: string | null;
+  status: string | null;
+  runtimeMin: number | null;
+  posterPath: string | null;
+  backdropPath: string | null;
+  popularity: number | null;
+  voteAverage: number | null;
+  voteCount: number | null;
+  adult: boolean | null;
+  isAnime: boolean | null;
+  fetchedAt: number;
+}
+
+/** The fields the backoffice may change; what it sets wins over every site's until it's cleared. */
+export const EDITABLE_FIELDS = ["title", "originalTitle", "originalLanguage", "overview", "tagline", "releaseDate", "lastAirDate", "status", "runtimeMin", "isAnime", "adult"] as const;
+export type EditableField = (typeof EDITABLE_FIELDS)[number];
+export type TitlePatch = Partial<Pick<CatalogueTitle, EditableField | "kind">>;
+
+export type ImageKind = "poster" | "backdrop" | "logo" | "still" | "banner" | "profile";
+export type ArtworkSlot = "poster" | "cover_portrait" | "cover_landscape" | "card_landscape" | "logo";
+
+export interface CatalogueImage {
+  id: string;
+  titleId: string | null;
+  seasonId: string | null;
+  episodeId: string | null;
+  kind: ImageKind;
+  source: "tmdb" | "anilist" | "url" | "upload";
+  sourceRef: string;
+  width: number | null;
+  height: number | null;
+  language: string | null;
+  voteAverage: number | null;
+  voteCount: number | null;
+  focusX: number | null;
+  focusY: number | null;
+  hidden: boolean;
+  addedAt: number;
+  /** A season's poster: its number; null for the title's own. */
+  seasonNumber: number | null;
+  url: string;
+  largeUrl: string;
+  /** The server's copies of it, by size. */
+  copies: { size: string; stored: boolean; bytes: number | null; error: string | null }[];
+}
+
+/** One of the places the apps show a title's artwork, and the picture there. */
+export interface ArtworkSlotInfo {
+  slot: ArtworkSlot;
+  label: string;
+  description: string;
+  kinds: ImageKind[];
+  /** Width over height where it's shown; null: any. */
+  aspect: number | null;
+  text: "prefer" | "avoid" | "language";
+  minWidth: number;
+  sizes: string[];
+  /** Chosen in the backoffice. */
+  picked: string | null;
+  /** The best fit, used when none is picked. */
+  auto: string | null;
+}
+
+export interface CatalogueLink {
+  /** The site and its id there: tmdb_show, "1399". */
+  source: string;
+  sourceId: string;
+  seasonNumber: number | null;
+  episodeOffset: number;
+  /** For a site details come from (TMDB, AniList, Kitsu): when they last were, and are due again. */
+  fetchedAt: number | null;
+  refreshAfter: number | null;
+}
+
+/** A stretch of a TMDB season and the season it is here: TMDB's episodes from `from` on are season `season`'s from its episode `offset + 1`. */
+export interface SeasonPart {
+  tmdbSeason: number;
+  from: number;
+  season: number;
+  offset: number;
+}
+
+/** auto: as the anime id list says they were released (else TMDB's); tmdb: TMDB's; manual: set here. */
+export type SeasonGroupingMode = "auto" | "tmdb" | "manual";
+
+/** How a TMDB show's seasons are grouped here. */
+export interface SeasonGrouping {
+  mode: SeasonGroupingMode;
+  tmdbShowId: number;
+  /** TMDB's seasons (not its specials) and how many episodes each has, as far as the catalogue knows. */
+  tmdbSeasons: { season: number; episodes: number }[];
+  parts: SeasonPart[];
+  /** Where the anime id list says they were released; null when it has nothing to say. */
+  released: SeasonPart[] | null;
+}
+
+export interface CatalogueSeason {
+  id: string;
+  seasonNumber: number;
+  name: string | null;
+  airDate: string | null;
+  episodeCount: number | null;
+  episodes: number;
+  /** Who lists it: sites, and the backoffice (`manual`). */
+  sources: SourceProvider[];
+}
+
+export interface CatalogueEpisode {
+  id: string;
+  seasonId: string;
+  episodeNumber: number;
+  absoluteNumber: number | null;
+  tmdbId: number | null;
+  name: string | null;
+  overview: string | null;
+  airDate: string | null;
+  runtimeMin: number | null;
+  /** Who lists it: sites, and the backoffice (`manual`). */
+  sources: SourceProvider[];
+}
+
+export interface CatalogueGenre {
+  id: string;
+  slug: string;
+  name: string;
+  provider: SourceProvider;
+}
+
+export interface CatalogueDetail {
+  title: CatalogueTitle;
+  /** Fields the backoffice set over what the sites have. */
+  locks: EditableField[];
+  /** Each site's details of the title as they came, and the backoffice's, in the order they win. */
+  sources: CatalogueTitleSource[];
+  links: CatalogueLink[];
+  /** The genres shown: the first source's that has any. */
+  genres: CatalogueGenre[];
+  /** Every source's. */
+  genreSources: CatalogueGenre[];
+  seasons: CatalogueSeason[];
+  images: CatalogueImage[];
+  /** How many episode stills it has (not listed). */
+  stills: number;
+  artwork: ArtworkSlotInfo[];
+  certifications: { country: string; rating: string; seasonId: string | null }[];
+  credits: { role: string; ord: number; name: string; character: string | null; job: string | null }[];
+  videos: { site: string; key: string; type: string | null; name: string | null; official: boolean; provider: SourceProvider }[];
+  translations: string[];
+  /** Where the server keeps its copies of pictures: null, it doesn't (they load from the source). */
+  storage: "folder" | "r2" | "memory" | null;
+}
+
+export interface NewCatalogueTitle {
+  kind: CatalogueKind;
+  title: string;
+  originalTitle?: string;
+  overview?: string | null;
+  releaseDate?: string | null;
+  isAnime?: boolean;
+  originalLanguage?: string | null;
+  links?: { source: string; sourceId: string }[];
+}
+
+/** Tracking from before catalogue ids, still to be moved (the back office's Status page). */
+export interface AdoptionLeft {
+  titles: number;
+  /** TMDB's titles among them: they need a household's TMDB key to bring in. */
+  tmdbTitles: number;
+  rows: { progress: number; myList: number; ratings: number; reminders: number; hidden: number; picks: number; files: number };
+}
+
+/** One run of the move: titles placed, rows moved, rows naming titles no longer listed, and why it stopped early. */
+export interface AdoptionRun {
+  titles: number;
+  rows: number;
+  gone: number;
+  stopped?: string;
+  left: AdoptionLeft;
 }

@@ -50,6 +50,22 @@ describe("TorBox housekeeping", () => {
     expect(await hk.count()).toBe(3); // 2 (played lately), 3 (added lately), 4 (streaming)
   });
 
+  test("adding to TorBox clears what's gone unplayed, once a day at most (there's no clock for it)", async () => {
+    let cleans = 0;
+    const original = household.cleanTorbox;
+    household.cleanTorbox = async () => void cleans++;
+    try {
+      const added = (household as unknown as { recordAdded: (id: number, hash: string, name?: string) => Promise<void> }).recordAdded.bind(household);
+      await added(901, "1".repeat(40), "First today");
+      await added(902, "2".repeat(40), "Second today");
+      await Bun.sleep(5); // the cleanup runs in the background
+      expect(cleans).toBe(1);
+      expect(await household.housekeeping.count()).toBeGreaterThanOrEqual(2);
+    } finally {
+      household.cleanTorbox = original;
+    }
+  });
+
   test("0 days keeps everything", async () => {
     const hk = new TorboxHousekeeping(server.services.db, household.organizationId, household.library, () => 1_000 * DAY);
     const client = { deleteTorrent: async () => { throw new Error("should not be called"); } } as unknown as TorboxClient;

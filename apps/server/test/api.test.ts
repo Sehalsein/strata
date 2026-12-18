@@ -2,7 +2,6 @@ import { newSetupCode } from "../src/setupCode";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { makeFixtures, noFfmpeg, startTestServer, type TestServer } from "./helpers";
-import { tmdbRef } from "../src/catalog/ref";
 
 let server: TestServer;
 let token: string;
@@ -108,6 +107,20 @@ describe("setup and auth", () => {
     // Members watch; they don't run the household.
     expect((await server.request("/api/home", { token: bob })).status).toBe(200);
     expect((await server.request("/api/admin/settings", { token: bob })).status).toBe(403);
+    // Nothing in the back office answers them, or anyone signed out, not even a path no route has.
+    for (const path of ["/api/admin/catalogue/titles", "/api/admin/logs", "/api/admin/update", "/api/admin/adoption", "/api/admin/no-such-page", "/api/admin"]) {
+      expect((await server.request(path, { token: bob })).status).toBe(403);
+      expect((await server.request(path)).status).toBe(401);
+    }
+    expect((await server.request("/api/admin/adoption/run", { method: "POST", token: bob })).status).toBe(403);
+  });
+
+  test("the back office moves tracking from before catalogue ids when asked, not on a timer", async () => {
+    const none = { titles: 0, tmdbTitles: 0, rows: { progress: 0, myList: 0, ratings: 0, reminders: 0, hidden: 0, picks: 0, files: 0 } };
+    expect(await json(await server.request("/api/admin/adoption", { token }))).toEqual(none);
+    expect(await json(await server.request("/api/admin/adoption/run", { method: "POST", token }))).toEqual({ titles: 0, rows: 0, gone: 0, left: none });
+    const jobs = (await json(await server.request("/api/admin/status", { token }))).jobs.map((j: { name: string }) => j.name);
+    expect(jobs).not.toContain("adoptTracking");
   });
 
   test("a member's QR sign-in code signs a device in as them, once, to watch", async () => {
@@ -288,8 +301,10 @@ describe("setup and auth", () => {
     expect(exported.headers.get("content-disposition")).toContain("strata-dora-data.json");
     const file = (await exported.json()) as any;
     expect(file.account).toMatchObject({ username: "dora", email: "dora@example.com" });
-    expect(file.myList).toEqual([expect.objectContaining({ source: "tmdb", titleId: 10378 })]);
-    expect(file.reminders).toEqual([expect.objectContaining({ source: "tmdb", type: "movie", titleId: 990001 })]);
+    // Titles by their catalogue id.
+    const ids = (await server.household()).ids;
+    expect(file.myList).toEqual([expect.objectContaining({ titleId: (await ids.linked("tmdb_movie", "10378"))!.titleId })]);
+    expect(file.reminders).toEqual([expect.objectContaining({ titleId: (await ids.linked("tmdb_movie", "990001"))!.titleId })]);
     expect((await json(await server.request("/api/watchlist", { token: dora }))).items).toEqual([expect.objectContaining({ type: "movie", tmdbId: 10378 })]);
     expect(file.devices.length).toBeGreaterThan(0);
     expect(JSON.stringify(file)).not.toContain(dora);
@@ -385,20 +400,23 @@ describe("setup and auth", () => {
     expect((await server.request("/api/titles/movie/666", { token: bob })).status).toBe(403);
     expect((await server.request("/api/play", { method: "POST", token: bob, json: { mediaType: "movie", tmdbId: 666 } })).status).toBe(403);
     expect((await server.request("/api/titles/movie/10378", { token: bob })).status).toBe(200);
-    // Nor named by a "Because you watched" row asked for by id.
-    const because = (id: number, t: string) => server.request(`/api/rows/home/${encodeURIComponent(`because:movie:${id}`)}`, { token: t });
-    expect((await because(666, bob)).status).toBe(403);
-    expect((await because(10378, bob)).status).toBe(200);
-    expect((await because(666, token)).status).toBe(200);
+    // Nor named by a "Because you watched" row asked for by id (the title's catalogue id).
+    const h0 = await server.household();
+    const night = await h0.ids.tmdb(h0.tmdb, "movie", 666);
+    const bunny = await h0.ids.tmdb(h0.tmdb, "movie", 10378);
+    const because = (id: string, t: string) => server.request(`/api/rows/home/${encodeURIComponent(`because:movie:${id}`)}`, { token: t });
+    expect((await because(night, bob)).status).toBe(403);
+    expect((await because(bunny, bob)).status).toBe(200);
+    expect((await because(night, token)).status).toBe(200);
     // Other spellings of the same title don't get past the check: they aren't rows at all.
-    for (const id of ["because:movie:666:x", "because:movie:0x29a", "because:movie:0666", "because:movie:666.0", "because:movie: 666"])
+    for (const id of [`because:movie:${night}:x`, `because:movie:${night.toUpperCase()}`, `because:movie: ${night}`, "because:movie:666", `because:movie:{${night}}`])
       expect((await server.request(`/api/rows/home/${encodeURIComponent(id)}`, { token: bob })).status).toBe(404);
     // Other accounts are unaffected.
     expect(await titles(token)).toEqual([666, 10378]);
     // Nor the files of those titles, by id.
     const h = await server.household();
     const file = await h.library.upsert({ provider: "local", ref: "/m/Night.mkv", name: "Night.mkv", size: 1, parsed: { title: "Night", kind: "movie" } as never });
-    await h.library.setManualMatch(file.id, tmdbRef("movie", 666));
+    await h.library.setManualMatch(file.id, { id: await h.ids.tmdb(h.tmdb, "movie", 666), type: "movie" });
     expect((await server.request(`/api/files/${file.id}/link`, { method: "POST", token: bob })).status).toBe(403);
     expect((await server.request(`/api/files/${file.id}/content`, { token: bob })).status).toBe(404);
     expect((await server.request(`/api/files/${file.id}/probe`, { method: "POST", token: bob, json: { durationMs: 1, video: [], audio: [], subtitles: [] } })).status).not.toBe(200);
@@ -561,6 +579,7 @@ describe("library", () => {
   });
 
   test("genres: the list, and rails for one genre (trending, then new)", async () => {
+    // Fetched into the catalogue as the page asks: there's no job for it.
     const genres = (await json(await server.request("/api/genres/movie", { token }))).items;
     expect(genres.some((g: any) => g.id === -1)).toBe(false); // anime has its own tab now
     expect(genres).toContainEqual({ id: 35, name: "Comedy" });
@@ -735,6 +754,10 @@ describe("playback", () => {
       expect(row.items.map((i: any) => [i.ref, i.title, i.posterUrl])).toEqual([["tmdb:movie:10378", "Big Buck Bunny", "https://img.test/bbb.jpg"]]);
       expect(row.items[0]).not.toHaveProperty("addonPosterUrl");
       expect(shelves.find((s: any) => s.id === showRow).items[0].ref).toBe("tmdb:show:9001");
+      // Apps that read catalogue ids get the title's own.
+      const current = (await json(await server.request("/api/home/catalog", { token, headers: { "X-Strata-Refs": "2" } }))).shelves;
+      const bunnyId = (await (await server.household()).ids.linked("tmdb_movie", "10378"))!.titleId;
+      expect(current.find((s: any) => s.id === movieRow).items.map((i: any) => [i.ref, i.tmdbId])).toEqual([[bunnyId, undefined]]);
       // Every rail links to its full list, which isn't cut to the rail's count.
       expect(row.seeAll).toBe(`/api/rows/home/${encodeURIComponent(movieRow)}`);
       const full = await json(await server.request(row.seeAll, { token }));
@@ -743,12 +766,15 @@ describe("playback", () => {
       expect((await server.request(`/api/rows/home/${encodeURIComponent("nope")}`, { token })).status).toBe(404);
       // A "Because you watched" row opens from the title it follows, even once For you no
       // longer has it (here, it never did: nothing's been watched).
-      const because = await server.request(`/api/rows/home/${encodeURIComponent("because:movie:10378")}`, { token });
+      // Rows are named by the title's catalogue id.
+      const bunny = (await (await server.household()).ids.linked("tmdb_movie", "10378"))!.titleId;
+      const because = await server.request(`/api/rows/home/${encodeURIComponent(`because:movie:${bunny}`)}`, { token });
       expect(because.status).toBe(200);
       expect(await json(because)).toMatchObject({ title: "Because you watched Big Buck Bunny", items: [] });
       expect((await server.request(`/api/rows/home/${encodeURIComponent("because:movie:x")}`, { token })).status).toBe(404);
+      expect((await server.request(`/api/rows/home/${encodeURIComponent("because:movie:10378")}`, { token })).status).toBe(404);
       // Apps that encoded the seeAll path a second time still get the row.
-      const twice = await server.request(`/api/rows/home/${encodeURIComponent(encodeURIComponent("because:movie:10378"))}`, { token });
+      const twice = await server.request(`/api/rows/home/${encodeURIComponent(encodeURIComponent(`because:movie:${bunny}`))}`, { token });
       expect(twice.status).toBe(200);
       expect((await json(twice)).title).toBe("Because you watched Big Buck Bunny");
       // The pages API says what was saved.
@@ -841,9 +867,11 @@ describe("playback", () => {
   test("finishing a later episode retires an older part-watched one: Next Up, not a stale Continue Watching card", async () => {
     const post = (episode: number, positionMs: number) =>
       server.request("/api/progress", { method: "POST", token, json: { mediaType: "episode", tmdbId: 9001, season: 1, episode, positionMs, durationMs: 30_000 } });
-    await post(1, 29_000);
-    await post(2, 20_000);
-    await post(3, 29_000);
+    await post(1, 20_000);
+    await Bun.sleep(5);
+    await post(2, 29_000);
+    // An episode the show doesn't have keeps no progress.
+    expect((await post(3, 29_000)).status).toBe(404);
     const { shelves } = await json(await server.request("/api/home", { token }));
     expect(shelves.find((s: any) => s.id === "continue")?.items.some((c: any) => c.tmdbId === 9001) ?? false).toBe(false);
   });

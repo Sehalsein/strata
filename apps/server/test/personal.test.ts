@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
-import { progress as progressTable, user } from "../src/db/schema";
+import { user, watchProgress as progressTable } from "../src/db/schema";
 import { setUp, startTestServer, type TestServer } from "./helpers";
 
 // Ratings, watch history and stats, and profile PINs: each person's own.
@@ -38,17 +38,21 @@ describe("history and stats", () => {
     const { progress } = server.services;
     const userId = "history-ties";
     await server.services.db.insert(user).values({ id: userId, name: "ties", email: "ties@example.com", emailVerified: true, createdAt: new Date(), updatedAt: new Date() });
-    for (const titleId of [11, 12, 13]) await progress.record(userId, { source: "tmdb", mediaType: "movie", titleId }, 5_400_000, 5_500_000);
+    // Four films of the catalogue's own (made here, in this order: their ids sort the same way).
+    const films: string[] = [];
+    for (const n of [1, 2, 3, 4]) films.push(await server.services.catalogue.editor.create({ kind: "movie", title: `Tie ${n}` }));
+    const [a, b, c, d] = films as [string, string, string, string];
+    for (const titleId of [a, b, c]) await progress.record(userId, { titleId, episodeId: null }, 5_400_000, 5_500_000);
     await server.services.db.update(progressTable).set({ updatedAt: 2000 }).where(eq(progressTable.userId, userId));
-    await progress.record(userId, { source: "tmdb", mediaType: "movie", titleId: 14 }, 5_400_000, 5_500_000);
-    await server.services.db.update(progressTable).set({ updatedAt: 1000 }).where(and(eq(progressTable.userId, userId), eq(progressTable.titleId, 14)));
+    await progress.record(userId, { titleId: d, episodeId: null }, 5_400_000, 5_500_000);
+    await server.services.db.update(progressTable).set({ updatedAt: 1000 }).where(and(eq(progressTable.userId, userId), eq(progressTable.titleId, d)));
 
     // A limit of 1 lands in the middle of the three at 2000: the page takes all three.
     const first = await progress.historyPage(userId, { limit: 1 });
-    expect(first.rows.map((r) => r.titleId)).toEqual([11, 12, 13]);
+    expect(first.rows.map((r) => r.titleId)).toEqual([a, b, c]);
     expect(first.full).toBe(true);
     const second = await progress.historyPage(userId, { before: first.rows.at(-1)!.updatedAt, limit: 1 });
-    expect(second.rows.map((r) => r.titleId)).toEqual([14]);
+    expect(second.rows.map((r) => r.titleId)).toEqual([d]);
     expect((await progress.historyPage(userId, { before: 1000, limit: 1 })).rows).toEqual([]);
   });
 
@@ -57,6 +61,10 @@ describe("history and stats", () => {
     await server.request("/api/progress", { method: "POST", token, json: { ref: "tmdb:movie:10378", positionMs: 5_400_000, durationMs: 5_500_000 } });
     const history = await json(await server.request("/api/history?limit=10", { token }));
     expect(history.items).toEqual([expect.objectContaining({ ref: "tmdb:movie:10378", completed: true, watchedAt: expect.any(String) })]);
+    // By catalogue id, for apps that read them.
+    const bunny = (await server.services.catalogue.ids.linked("tmdb_movie", "10378"))!.titleId;
+    const current = await json(await server.request("/api/history?limit=10", { token, headers: { "X-Strata-Refs": "2" } }));
+    expect(current.items).toEqual([expect.objectContaining({ ref: bunny, completed: true })]);
     expect(history.next).toBeNull();
     // A page that ends exactly at the limit says where the next starts.
     const one = await json(await server.request("/api/history?limit=1", { token }));

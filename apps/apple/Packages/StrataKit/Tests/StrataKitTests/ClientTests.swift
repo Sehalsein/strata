@@ -167,7 +167,7 @@ final class ClientTests: XCTestCase {
             PlayReport.Attempt(fileId: 447, copy: "2160p · REMUX", stage: "connecting", error: "refused",
                                servers: [PlayReport.Server(host: "nexus-406.ecan.tb-cdn.io", error: "Could not connect")]),
         ], appVersion: "0.4.2")
-        try await client().reportPlay(.movie(TitleRef(source: .tmdb, type: .movie, id: 1368337)), report)
+        try await client().reportPlay(.movie(.tmdb(.movie, 1368337)), report)
         let req = try XCTUnwrap(StubProtocol.recorded.first)
         XCTAssertEqual(req.httpMethod, "POST")
         XCTAssertEqual(req.url?.path, "/api/play/report")

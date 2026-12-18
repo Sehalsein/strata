@@ -3,7 +3,27 @@ import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { account, continueHidden, invitation, member, organization, passkey, progress, ratings, reminders, session, sourcePicks, user, watchlist } from "../../db/schema";
+import {
+  account,
+  continueHiddenTitles,
+  invitation,
+  legacyContinueHidden,
+  legacyProgress,
+  legacyRatings,
+  legacyReminders,
+  legacySourcePicks,
+  legacyWatchlist,
+  member,
+  organization,
+  passkey,
+  session,
+  sourceChoices,
+  titleRatings as ratingsTable,
+  titleReminders,
+  user,
+  watchlistTitles,
+  watchProgress as progressTable,
+} from "../../db/schema";
 import { emailConfigured } from "../../email";
 import { API_VERSION, VERSION } from "../../version";
 import { body, permissions, requireAuth, requireHousehold, requireHouseholdAdmin, type Env } from "../context";
@@ -128,12 +148,15 @@ async function exportFor(c: Context<Env>, id: string): Promise<Response> {
     .where(eq(session.userId, id));
   const signInMethods = await db.select({ provider: account.providerId, connectedAt: account.createdAt }).from(account).where(eq(account.userId, id));
   const savedPasskeys = await db.select({ name: passkey.name, createdAt: passkey.createdAt }).from(passkey).where(eq(passkey.userId, id));
-  const watchProgress = await db.select().from(progress).where(eq(progress.userId, id));
-  const myList = await db.select().from(watchlist).where(eq(watchlist.userId, id));
-  const releaseReminders = await db.select().from(reminders).where(eq(reminders.userId, id));
-  const hiddenFromContinueWatching = await db.select().from(continueHidden).where(eq(continueHidden.userId, id));
-  const copiesPlayed = await db.select().from(sourcePicks).where(eq(sourcePicks.userId, id));
-  const titleRatings = await db.select().from(ratings).where(eq(ratings.userId, id));
+  // Titles by their catalogue id; rows from before catalogue ids that are still waiting to
+  // be moved (see TrackingAdoption) name theirs by TMDB or AniList id, and are in too.
+  const both = async <A extends { userId: unknown }, B extends { userId: unknown }>(now: Promise<A[]>, before: Promise<B[]>) => [...(await now), ...(await before)];
+  const watchProgress = await both(db.select().from(progressTable).where(eq(progressTable.userId, id)), db.select().from(legacyProgress).where(eq(legacyProgress.userId, id)));
+  const myList = await both(db.select().from(watchlistTitles).where(eq(watchlistTitles.userId, id)), db.select().from(legacyWatchlist).where(eq(legacyWatchlist.userId, id)));
+  const releaseReminders = await both(db.select().from(titleReminders).where(eq(titleReminders.userId, id)), db.select().from(legacyReminders).where(eq(legacyReminders.userId, id)));
+  const hiddenFromContinueWatching = await both(db.select().from(continueHiddenTitles).where(eq(continueHiddenTitles.userId, id)), db.select().from(legacyContinueHidden).where(eq(legacyContinueHidden.userId, id)));
+  const copiesPlayed = await both(db.select().from(sourceChoices).where(eq(sourceChoices.userId, id)), db.select().from(legacySourcePicks).where(eq(legacySourcePicks.userId, id)));
+  const titleRatings = await both(db.select().from(ratingsTable).where(eq(ratingsTable.userId, id)), db.select().from(legacyRatings).where(eq(legacyRatings.userId, id)));
   const [pin] = await db.select({ profilePin: user.profilePin }).from(user).where(eq(user.id, id));
   const strip = <T extends { userId?: unknown }>(rows: T[]) => rows.map(({ userId: _, ...r }) => r);
   const file = {

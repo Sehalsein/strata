@@ -18,7 +18,7 @@ test("the apps report a play that failed; the household's admins see it, without
     token,
     headers: { "X-Strata-Device-Name": "Living Room", "X-Strata-Device-Model": "AppleTV14,1" },
     json: {
-      ref: "tmdb:movie:1368337",
+      ref: "tmdb:movie:10378",
       outcome: "failed",
       message: "Tried 2 copies and none would play here. Choose another source.",
       appVersion: "0.4.2",
@@ -42,7 +42,9 @@ test("the apps report a play that failed; the household's admins see it, without
   expect(items).toHaveLength(1);
   expect(items[0]).toMatchObject({
     outcome: "failed",
-    ref: "tmdb:movie:1368337",
+    // The dashboard names titles by their catalogue id.
+    ref: (await server.services.catalogue.ids.linked("tmdb_movie", "10378"))!.titleId,
+    title: "Big Buck Bunny",
     mediaType: "movie",
     deviceName: "Living Room",
     deviceModel: "AppleTV14,1",
@@ -58,6 +60,8 @@ test("the apps report a play that failed; the household's admins see it, without
 
 test("a report needs a title and an outcome", async () => {
   expect((await server.request("/api/play/report", { method: "POST", token, json: { outcome: "failed", message: "x" } })).status).toBe(400);
+  // A title the catalogue can't place isn't one.
+  expect((await server.request("/api/play/report", { method: "POST", token, json: { ref: "tmdb:movie:1", outcome: "failed", message: "x" } })).status).toBe(404);
   expect((await server.request("/api/play/report", { method: "POST", token, json: { ref: "tmdb:movie:1", outcome: "nope", message: "x" } })).status).toBe(400);
 });
 
@@ -83,7 +87,7 @@ test("a report names file servers by host only, never a link", async () => {
 test("reports name only this household's files, and one person can't flood the list", async () => {
   await server.request("/api/admin/play-reports", { method: "DELETE", token });
   const report = (n: number) =>
-    server.request("/api/play/report", { method: "POST", token, json: { ref: "tmdb:movie:1", outcome: "failed", message: `try ${n}`, attempts: [{ fileId: 987654, error: "x" }] } });
+    server.request("/api/play/report", { method: "POST", token, json: { ref: "tmdb:movie:10378", outcome: "failed", message: `try ${n}`, attempts: [{ fileId: 987654, error: "x" }] } });
   expect((await report(0)).status).toBe(200);
   const { items } = await json(await server.request("/api/admin/play-reports", { token }));
   expect(items[0].attempts[0].fileId).toBeUndefined();

@@ -12,6 +12,7 @@ Every merge to `main` deploys through Cloudflare's Workers Builds. To deploy by 
 cd deploy/cloudflare
 npx wrangler secret put DATABASE_URL         # Neon connection string (sslmode=require)
 npx wrangler secret put STRATA_SECRET_KEY    # openssl rand -base64 32 — keep it safe
+npx wrangler r2 bucket create strata         # the catalogue's pictures (once)
 DATABASE_URL='postgres://…' bash deploy.sh   # migrate, then deploy
 ```
 
@@ -28,7 +29,7 @@ Then create the server admin:
 | Video | Never through here: the apps play TorBox links directly |
 | Database | Neon, connected directly per request (Neon's serverless driver) |
 | Dashboard | Static assets served by Cloudflare (`apps/server/web/dist`) |
-| Jobs | Cron Triggers: TorBox sync every 15 min, cleanup daily |
+| Jobs | Cron Triggers: Home rails every 6 hours, and cache pruning daily at 00:41; the similar-titles crawl and the anime id list's refresh in a Durable Object (`WokenJobs`), woken when something needs them |
 | Accounts | Better Auth: invite-only households, TV sign-in by code |
 | Cost | Workers Paid ($5/month) + Neon's free tier for a household |
 

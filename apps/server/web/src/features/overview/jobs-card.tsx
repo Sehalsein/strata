@@ -16,7 +16,7 @@ function JobBadge({ job }: { job: JobStatus }) {
 }
 
 /** The household's own jobs (Overview); the rest run server-wide (the backoffice). */
-const HOUSEHOLD_JOBS = ["syncTorbox", "matchPending"];
+const HOUSEHOLD_JOBS = ["matchPending"];
 
 export function JobsCard({ jobs: all, scope }: { jobs: JobStatus[]; scope: "household" | "server" }) {
   const jobs = all.filter((j) => HOUSEHOLD_JOBS.includes(j.name) === (scope === "household"));

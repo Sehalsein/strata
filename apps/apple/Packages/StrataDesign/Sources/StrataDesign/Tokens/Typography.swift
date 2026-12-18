@@ -49,7 +49,17 @@ public extension View {
         // The TV app's size: a quiet label over the cards, not a page title.
         font(.system(size: 34, weight: .semibold)).foregroundStyle(Theme.ink.opacity(0.85))
         #else
-        font(Metrics.isPad ? .stTitle2 : .stHeadline).foregroundStyle(Theme.ink)
+        // Bold, as the TV app sets its rail titles: Title 3 on iPhone (20pt), Title 2 on iPad.
+        font(Metrics.isPad ? Font.title2.weight(.bold) : Font.title3.weight(.bold)).foregroundStyle(Theme.ink)
+        #endif
+    }
+
+    /// The "›" after a rail's title: bold, a step smaller than the title, as the TV app's.
+    @ViewBuilder func railChevronStyle() -> some View {
+        #if os(tvOS)
+        font(.stCallout.weight(.bold)).foregroundStyle(Theme.ink3)
+        #else
+        font(Metrics.isPad ? Font.title3.weight(.bold) : Font.body.weight(.bold)).foregroundStyle(Theme.ink3)
         #endif
     }
 }

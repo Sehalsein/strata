@@ -1,5 +1,5 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
-import { Activity, LayoutDashboard, Library, MonitorSmartphone, ScrollText, Server, Settings, Tv, Users, type LucideIcon } from "lucide-react";
+import { Activity, Clapperboard, LayoutDashboard, Library, MonitorSmartphone, ScrollText, Server, Settings, Tv, Users, type LucideIcon } from "lucide-react";
 import type { Access } from "./session";
 
 /**
@@ -35,6 +35,7 @@ export const routes: AppRoute[] = [
   { path: "/link", title: "Link a TV", icon: Tv, group: "People", access: "any", hidden: true, component: lazy(() => import("@/features/link/link-page")) },
   { path: "/settings", title: "Settings", icon: Settings, group: "System", access: "householdAdmin", component: lazy(() => import("@/features/settings/settings-page")) },
   { path: "/backoffice", title: "Status", icon: Activity, group: "Server", access: "systemAdmin", backoffice: true, component: lazy(() => import("@/features/backoffice/status-page")) },
+  { path: "/backoffice/catalogue", title: "Catalogue", icon: Clapperboard, group: "Server", access: "systemAdmin", backoffice: true, component: lazy(() => import("@/features/catalogue/catalogue-page")) },
   { path: "/backoffice/settings", title: "Server settings", icon: Server, group: "Server", access: "systemAdmin", backoffice: true, component: lazy(() => import("@/features/backoffice/server-settings-page")) },
   { path: "/backoffice/logs", aliases: ["/logs"], title: "Logs", icon: ScrollText, group: "Server", access: "systemAdmin", backoffice: true, component: lazy(() => import("@/features/logs/logs-page")) },
 ];

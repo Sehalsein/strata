@@ -51,7 +51,6 @@ export async function scanLocal(
   }
   const missing = await library.markMissing("local", seen);
   const { matched, unmatched } = await library.matchPending((done, total) => report(done, total, "Matching titles"));
-  await library.pruneOrphans();
   log.info(`Scanned ${folders.length} folder(s): ${seen.length} files, ${missing} missing`);
   return { folders: folders.length, files: seen.length, missing, matched, unmatched };
 }

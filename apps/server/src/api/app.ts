@@ -1,20 +1,24 @@
 import { etagJson } from "./etag";
+import { absoluteImages } from "./imageOrigin";
 import { requestTiming } from "./timing";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
 import { TmdbError } from "../catalog/tmdb";
+import { CatalogueError } from "../catalog/store/errors";
 import { PlaybackError } from "../playback/service";
 import { TorboxError } from "../sources/torbox/client";
 import { NotReadyError } from "../sources/discovery";
 import type { Services } from "../services";
 import { logger } from "../log";
-import type { Env } from "./context";
+import { requireAdmin, requireAuth, type Env } from "./context";
 import { adminRoutes, serverAdminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { avatarRoutes } from "./routes/avatars";
 import { catalogRoutes } from "./routes/catalog";
+import { v2Routes } from "./routes/v2";
+import { catalogueRoutes, imageRoutes, MAX_UPLOAD_BYTES } from "./routes/catalogue";
 import { streamRoutes } from "./routes/stream";
 import { systemRoutes } from "./routes/system";
 import { webHandler } from "../web/static";
@@ -39,8 +43,14 @@ export function createApp(services: Services) {
   app.use("/api/*", gzipJson());
   // After gzip (so it sees the plain JSON): unchanged answers go back as 304s.
   app.use("/api/*", etagJson());
-  // Nothing the apps or dashboard send is near this; a bigger body is refused before it's read.
-  app.use("/api/*", bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: "Request too large" }, 413) }));
+  // Inside the two above, so they see the JSON as it goes out.
+  app.use("/api/*", absoluteImages());
+  // Nothing the apps or dashboard send is near this, but for a picture uploaded in the
+  // backoffice; a bigger body is refused before it's read.
+  const onError = (c: Context) => c.json({ error: "Request too large" }, 413);
+  const usual = bodyLimit({ maxSize: 1024 * 1024, onError });
+  const upload = bodyLimit({ maxSize: MAX_UPLOAD_BYTES, onError });
+  app.use("/api/*", (c, next) => (c.req.method === "POST" && /^\/api\/admin\/catalogue\/titles\/[^/]+\/images$/.test(c.req.path) ? upload : usual)(c, next));
 
   // Accounts, sign-in, households, members, invitations, TV codes (Better Auth).
   // Its rate limits count per client: it reads the address from a header only this
@@ -55,10 +65,18 @@ export function createApp(services: Services) {
   // so the public and stream routes must be registered first.
   app.route("/api", authRoutes);
   app.route("/api", avatarRoutes);
+  app.route("/api", imageRoutes);
   app.route("/api", streamRoutes);
+  // The back office: signed in, and an admin (the server's, or a household's), before any
+  // of its routes runs; each then asks for what it needs on top.
+  app.use("/api/admin/*", requireAuth, requireAdmin);
+  app.use("/api/admin", requireAuth, requireAdmin);
+  app.route("/api/admin/catalogue", catalogueRoutes);
   app.route("/api/admin", systemRoutes);
   app.route("/api/admin", serverAdminRoutes);
   app.route("/api/admin", adminRoutes);
+  // v2: the same routes and answers, read in a statement or two each (catalog/serviceV2.ts).
+  app.route("/api/v2", v2Routes);
   app.route("/api", catalogRoutes);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
@@ -82,7 +100,7 @@ export function createApp(services: Services) {
     if (err instanceof NotReadyError) return c.json({ ...err.info, title: "Getting it ready", message: err.message, error: err.message }, 202);
     if (err instanceof ZodError) return c.json({ error: "Invalid request", issues: err.issues }, 400);
     if (err instanceof RateLimitError) return c.json({ error: err.message }, 429, { "Retry-After": String(Math.ceil(err.retryAfterMs / 1000)) });
-    if (err instanceof TmdbError || err instanceof PlaybackError || err instanceof TorboxError) {
+    if (err instanceof TmdbError || err instanceof PlaybackError || err instanceof TorboxError || err instanceof CatalogueError) {
       return c.json({ error: err.message }, err.status as 400);
     }
     log.error(`${c.req.method} ${c.req.path}`, err);

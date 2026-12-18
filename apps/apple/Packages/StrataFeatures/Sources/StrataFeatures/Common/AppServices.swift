@@ -257,6 +257,8 @@ public enum Route: Hashable {
     /// A movie's or a show's page, as its ref says.
     case title(TitleRef)
     case browse(TitleType, BrowseList)
+    /// The Movies or Shows page with a genre chosen (from Search's genre tiles).
+    case genre(TitleType, Genre)
     /// An Anime tab list in full: its id and title.
     case animeList(String, String)
     /// A row in full, from the server: the path its shelf names and its title.

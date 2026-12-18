@@ -16,7 +16,7 @@ const release = (title: string, over: Partial<Release> = {}): Release => ({
 });
 
 describe("release filtering", () => {
-  const ep = { source: "tmdb" as const, mediaType: "episode" as const, titleId: 1, season: 2, episode: 3 };
+  const ep = { mediaType: "episode" as const, titleId: "show", season: 2, episode: 3 };
 
   test("episodes, packs and ranges", () => {
     expect(relevant(release("Show.S02E03.1080p.WEB"), ep)).toBe(true);
@@ -29,7 +29,7 @@ describe("release filtering", () => {
   });
 
   test("movies drop cams and episodes", () => {
-    const movie = { source: "tmdb" as const, mediaType: "movie" as const, titleId: 1 };
+    const movie = { mediaType: "movie" as const, titleId: "film" };
     expect(relevant(release("Film.2024.1080p.WEB-DL"), movie)).toBe(true);
     expect(relevant(release("Film.2024.HDCAM.x264"), movie)).toBe(false);
     expect(relevant(release("Film.S01E01.1080p"), movie)).toBe(false);
@@ -203,18 +203,35 @@ describe("discovery end to end", () => {
   }, 60_000);
 });
 
-describe("releases for AniList titles", () => {
-  test("Torrentio by the entry's Kitsu id and AniList episode, and by IMDb id in TMDB's numbering", async () => {
+/**
+ * A title's ids elsewhere, as Discovery reads them from the catalogue: its own links, and
+ * the Kitsu entries its seasons are (by where each starts in its season).
+ */
+type Linked = { type: "movie" | "show"; tmdb?: number; imdb?: string; kitsu?: number; kitsuEntries?: { season: number; offset: number; id: number }[] };
+const catalogueIds = (titles: Record<string, Linked>) => ({
+  links: async (titleId: string) => {
+    const t = titles[titleId];
+    return t && { type: t.type, tmdb: t.tmdb, imdb: t.imdb, kitsu: t.kitsu };
+  },
+  episodeOn: async (titleId: string, provider: string, season: number, episode: number) => {
+    if (provider !== "kitsu") return null;
+    const own = (titles[titleId]?.kitsuEntries ?? []).filter((e) => e.season === season && e.offset < episode).sort((a, b) => b.offset - a.offset)[0];
+    return own ? { id: own.id, episode: episode - own.offset } : null;
+  },
+});
+
+describe("releases for anime", () => {
+  test("Torrentio by the season's Kitsu entry and its own episode number, and by IMDb id in TMDB's numbering", async () => {
     const { Discovery } = await import("../src/sources/discovery");
-    const { AnimeIds, fileAnimeIdStore } = await import("../src/catalog/anime/ids");
     const { settingsSchema } = await import("../src/settings");
-    const ids = new AnimeIds(fileAnimeIdStore("/nonexistent"));
-    ids.index([
-      { type: "TV", anilist_id: 154587, kitsu_id: 46474, themoviedb_id: { tv: 209867 }, season: { tvdb: 1, tmdb: 1 } },
-      { type: "TV", anilist_id: 182255, kitsu_id: 49240, themoviedb_id: { tv: 209867 }, season: { tvdb: 2, tmdb: 1 }, episode_offset: { tmdb: 28 } },
-      { type: "TV", anilist_id: 777 },
-    ]);
-    ids.ready = async () => {};
+    const ids = catalogueIds({
+      // Frieren: TMDB has one long season 1; Kitsu (like AniList) lists the second cour on its own, from episode 29.
+      frieren: { type: "show", tmdb: 209867, imdb: "tt22248376", kitsuEntries: [{ season: 1, offset: 0, id: 46474 }, { season: 1, offset: 28, id: 49240 }] },
+      // An anime only the anime sites list: no IMDb id to ask by.
+      animeOnly: { type: "show", kitsuEntries: [{ season: 1, offset: 0, id: 777 }] },
+      // Nothing to ask anyone by.
+      unknown: { type: "show" },
+    });
     const asked: string[] = [];
     const fetchImpl = (async (input: string) => {
       const path = new URL(input).pathname;
@@ -227,16 +244,22 @@ describe("releases for AniList titles", () => {
           ];
       return Response.json({ streams });
     }) as unknown as typeof fetch;
-    const tmdb = { show: async () => ({ id: 209867, external_ids: { imdb_id: "tt22248376" }, seasons: [{ season_number: 1, episode_count: 38 }] }) } as never;
     const settings = settingsSchema.parse({ torrentioUrl: "https://torrentio.example" });
-    const discovery = new Discovery(tmdb, {} as never, () => settings as never, () => null, fetchImpl, () => {}, ids);
+    const discovery = new Discovery(ids, {} as never, () => settings as never, () => null, fetchImpl);
 
-    const releases = await discovery.releases({ source: "anilist", mediaType: "episode", titleId: 182255, season: 1, episode: 2 });
+    const releases = await discovery.releases({ mediaType: "episode", titleId: "frieren", season: 1, episode: 30 });
     expect(asked.sort()).toEqual(["/stream/series/kitsu:49240:2.json", "/stream/series/tt22248376:1:30.json"]);
-    // Kitsu's pick is the episode; IMDb's are checked against TMDB S1E30.
+    // Kitsu's pick is the episode; IMDb's are checked against S1E30.
     expect(releases.map((r) => r.hash[0]).sort()).toEqual(["a", "b"]);
-    // Not on the id list: nothing to ask for.
-    expect(await discovery.releases({ source: "anilist", mediaType: "episode", titleId: 999, season: 1, episode: 1 })).toEqual([]);
+    expect(await discovery.stremioIds({ mediaType: "episode", titleId: "frieren", season: 1, episode: 30 })).toEqual({ imdb: "tt22248376:1:30", kitsu: "kitsu:49240:2" });
+
+    asked.length = 0;
+    await discovery.releases({ mediaType: "episode", titleId: "animeOnly", season: 1, episode: 3 });
+    expect(asked).toEqual(["/stream/series/kitsu:777:3.json"]);
+    // Nothing linked: nothing to ask for.
+    asked.length = 0;
+    expect(await discovery.releases({ mediaType: "episode", titleId: "unknown", season: 1, episode: 1 })).toEqual([]);
+    expect(asked).toEqual([]);
   });
 });
 
@@ -256,14 +279,14 @@ describe("slow add-ons", () => {
       await slowGate;
       return Response.json({ streams: [{ name: "Slow", title: "Film.2008.2160p.WEB", infoHash: "b".repeat(40) }] });
     }) as unknown as typeof fetch;
-    const tmdb = { movie: async () => ({ id: 1, imdb_id: "tt1" }) } as never;
+    const ids = catalogueIds({ film: { type: "movie", tmdb: 1, imdb: "tt1" } });
     const settings = settingsSchema.parse({ useTorboxSearch: false });
     const addons = [
       { id: "fast", url: "https://fast.example/manifest.json", name: "Fast", enabled: true, resources: ["stream" as const], idPrefixes: ["tt"], subtitleIdPrefixes: null, catalogs: [], kind: "stremio" as const, configurable: false, allowPrivate: false },
       { id: "slow", url: "https://slow.example/manifest.json", name: "Slow", enabled: true, resources: ["stream" as const], idPrefixes: ["tt"], subtitleIdPrefixes: null, catalogs: [], kind: "stremio" as const, configurable: false, allowPrivate: false },
     ];
-    const discovery = new Discovery(tmdb, {} as never, () => settings as never, () => null, fetchImpl, () => {}, undefined, async () => {}, () => addons);
-    const target = { source: "tmdb" as const, mediaType: "movie" as const, titleId: 1 };
+    const discovery = new Discovery(ids, {} as never, () => settings as never, () => null, fetchImpl, () => {}, async () => {}, () => addons);
+    const target = { mediaType: "movie" as const, titleId: "film" };
 
     const started = Date.now();
     const first = await discovery.releases(target);
@@ -285,18 +308,18 @@ describe("an add-on's word on what's cached", () => {
     const { setResolverForTests } = await import("../src/sources/addons");
     setResolverForTests(async () => ["93.184.215.14"]);
     const fetchImpl = (async () => Response.json({ streams: [{ name: "[TB+] Torrentio", title: "Film.2008.1080p.WEB", infoHash: "a".repeat(40) }] })) as unknown as typeof fetch;
-    const tmdb = { movie: async () => ({ id: 1, imdb_id: "tt1" }) } as never;
+    const ids = catalogueIds({ film: { type: "movie", tmdb: 1, imdb: "tt1" } });
     const settings = settingsSchema.parse({ useTorboxSearch: false });
     const addons = [{ id: "t", url: "https://t.example/manifest.json", name: "T", enabled: true, resources: ["stream" as const], idPrefixes: ["tt"], subtitleIdPrefixes: null, catalogs: [], kind: "stremio" as const, configurable: false, allowPrivate: false }];
-    const target = { source: "tmdb" as const, mediaType: "movie" as const, titleId: 1 };
+    const target = { mediaType: "movie" as const, titleId: "film" };
     const library = { knownHashes: async () => new Set<string>() } as never;
 
     const saysNo = { checkCached: async () => new Set<string>() } as never;
-    const disagree = new Discovery(tmdb, library, () => settings as never, () => saysNo, fetchImpl, () => {}, undefined, async () => {}, () => addons);
+    const disagree = new Discovery(ids, library, () => settings as never, () => saysNo, fetchImpl, () => {}, async () => {}, () => addons);
     expect((await disagree.releases(target))[0]!.cached).toBe(false);
 
     const down = { checkCached: async () => Promise.reject(new Error("TorBox is down")) } as never;
-    const fallback = new Discovery(tmdb, library, () => settings as never, () => down, fetchImpl, () => {}, undefined, async () => {}, () => addons);
+    const fallback = new Discovery(ids, library, () => settings as never, () => down, fetchImpl, () => {}, async () => {}, () => addons);
     expect((await fallback.releases(target))[0]!.cached).toBe(true);
   });
 });

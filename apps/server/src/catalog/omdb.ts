@@ -43,6 +43,13 @@ const decimal = (value?: string) => {
 };
 const percent = (value?: string) => (value && /^\d{1,3}%$/.test(value) ? Number(value.slice(0, -1)) : undefined);
 
+/** OMDb says the key's daily limit is reached. */
+export class OmdbLimitError extends Error {
+  constructor() {
+    super("OMDb daily limit reached");
+  }
+}
+
 /**
  * OMDb: IMDb and Rotten Tomatoes ratings by IMDb id, and IMDb ratings per episode.
  * Optional: with no key every lookup answers null. Answers are cached ("omdb:" keys), and
@@ -93,6 +100,46 @@ export class Omdb {
       if (Number.isInteger(n) && rating !== undefined) out.set(n, rating);
     }
     return out;
+  }
+
+  /**
+   * For the importer, which keeps what it finds in the catalogue: a title's ratings
+   * straight from OMDb with this household's key, nothing cached or counted here (the
+   * importer leaves a key OMDb says is spent until the next day). null: OMDb has no ratings for it. Throws when OMDb can't answer,
+   * or on the key's daily limit (`OmdbLimitError`).
+   */
+  async fetchRatings(imdbId: string): Promise<Ratings | null> {
+    if (!IMDB_ID.test(imdbId)) return null;
+    const body = await this.fetchDirect<OmdbTitle>({ i: imdbId });
+    const imdb = decimal(body.imdbRating);
+    const rottenTomatoes = percent(body.Ratings?.find((r) => r.Source === "Rotten Tomatoes")?.Value);
+    if (imdb === undefined && rottenTomatoes === undefined) return null;
+    return { ...(imdb !== undefined ? { imdb } : {}), ...(rottenTomatoes !== undefined ? { rottenTomatoes } : {}) };
+  }
+
+  /** As `fetchRatings`, a season's IMDb rating per episode number. */
+  async fetchEpisodeRatings(seriesImdbId: string, season: number): Promise<Map<number, number>> {
+    const out = new Map<number, number>();
+    if (!IMDB_ID.test(seriesImdbId) || !Number.isInteger(season) || season < 1) return out;
+    const body = await this.fetchDirect<OmdbSeason>({ i: seriesImdbId, Season: String(season) });
+    for (const e of body.Episodes ?? []) {
+      const n = Number(e.Episode);
+      const rating = decimal(e.imdbRating);
+      if (Number.isInteger(n) && rating !== undefined) out.set(n, rating);
+    }
+    return out;
+  }
+
+  private async fetchDirect<T extends { Response: string; Error?: string }>(params: Record<string, string>): Promise<T> {
+    const key = this.getKey();
+    if (!key) throw new Error("No OMDb key");
+    const res = await this.fetchImpl(`${BASE}?${new URLSearchParams({ ...params, apikey: key })}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const text = await res.text();
+    const body = (res.headers.get("Content-Type")?.includes("json") || text.startsWith("{") ? JSON.parse(text) : { Response: "False" }) as T;
+    if (/limit reached/i.test(body.Error ?? "")) throw new OmdbLimitError();
+    // "Incorrect IMDb ID" / "Series or season not found" are answers: nothing to keep.
+    if (!res.ok || (body.Response === "False" && !/not found|incorrect imdb id/i.test(body.Error ?? ""))) throw new Error(`OMDb ${res.status} ${body.Error ?? ""}`.trim());
+    return body;
   }
 
   private async get<T extends { Response: string; Error?: string }>(params: Record<string, string>, ttl: number): Promise<T | null> {

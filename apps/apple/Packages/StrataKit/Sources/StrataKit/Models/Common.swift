@@ -51,6 +51,16 @@ public struct WatchProgress: Codable, Sendable, Hashable {
 
 /// Small presentation-neutral formatting helpers shared by the models.
 public enum Formatting {
+    /// "English" for "en", in the reader's language; the code itself when it has no name.
+    public static func language(_ code: String) -> String {
+        Locale.current.localizedString(forLanguageCode: code) ?? code
+    }
+
+    /// "United States" for "US", in the reader's language; the code itself when it has no name.
+    public static func region(_ code: String) -> String {
+        Locale.current.localizedString(forRegionCode: code) ?? code
+    }
+
     public static func fraction(_ positionMs: Int, _ durationMs: Int) -> Double {
         guard durationMs > 0 else { return 0 }
         return min(1, max(0, Double(positionMs) / Double(durationMs)))

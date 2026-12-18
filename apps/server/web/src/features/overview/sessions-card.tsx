@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 function sessionTitle(s: PlaybackSessionDto) {
-  return s.title ?? `${s.target.mediaType === "movie" ? "Movie" : "Episode"} ${s.target.tmdbId}`;
+  return s.title ?? `${s.target.mediaType === "movie" ? "Movie" : "Episode"} ${s.target.tmdbId ?? s.target.ref}`;
 }
 
 export function SessionsCard({ sessions }: { sessions: PlaybackSessionDto[] }) {

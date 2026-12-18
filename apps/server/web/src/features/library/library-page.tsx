@@ -218,8 +218,8 @@ export default function LibraryPage() {
                         <span className="text-muted-foreground text-xs">
                           {f.title ?? f.titleRef}
                           {f.year !== null && ` (${f.year})`}
-                          {f.season !== null && <span className="font-mono">{f.titleSource === "anilist" ? ` E${pad(f.episode ?? 0)}` : ` S${pad(f.season)}E${pad(f.episode ?? 0)}`}</span>}
-                          <span className="ml-1 font-mono text-[0.7rem] uppercase opacity-70">{f.titleSource === "anilist" ? "AniList" : "TMDB"}</span>
+                          {f.season !== null && <span className="font-mono">{` S${pad(f.season)}E${pad(f.episode ?? 0)}`}</span>}
+                          {f.tmdbId !== null && <span className="ml-1 font-mono text-[0.7rem] uppercase opacity-70">TMDB {f.tmdbId}</span>}
                         </span>
                       )}
                     </div>

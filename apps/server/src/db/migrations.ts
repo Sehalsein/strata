@@ -324,4 +324,782 @@ export const migrations: string[] = [
   );
   ALTER TABLE "user" ADD COLUMN profile_pin TEXT;
   `,
+  /* 11: the catalogue — titles, their seasons and episodes, other sites' ids for them,
+     their pictures, and the lists and searches that name them — filled from TMDB or
+     AniList as people ask for them, or by hand in the backoffice. Ids are UUID v7, made by
+     the app (uuid7.ts). Dates of release and airing are DATE. Times are milliseconds,
+     except fetch_leases.until: that's the database's clock, the one every server sharing
+     it agrees on. */ `
+  CREATE TABLE collections (
+    id UUID PRIMARY KEY,
+    tmdb_id INTEGER UNIQUE,
+    name TEXT NOT NULL,
+    poster_path TEXT,
+    backdrop_path TEXT
+  );
+  CREATE TABLE titles (
+    id UUID PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('movie', 'show')),
+    data_source TEXT NOT NULL CHECK (data_source IN ('tmdb', 'anilist', 'manual')),
+    is_anime BOOLEAN NOT NULL DEFAULT FALSE,
+    title TEXT NOT NULL,
+    original_title TEXT NOT NULL,
+    original_language TEXT,
+    overview TEXT,
+    tagline TEXT,
+    release_date DATE,
+    last_air_date DATE,
+    status TEXT,
+    runtime_min INTEGER,
+    poster_path TEXT,
+    backdrop_path TEXT,
+    popularity REAL,
+    vote_average REAL,
+    vote_count INTEGER,
+    adult BOOLEAN NOT NULL DEFAULT FALSE,
+    collection_id UUID REFERENCES collections(id) ON DELETE SET NULL,
+    last_episode_id UUID,
+    next_episode_id UUID,
+    detail_level TEXT NOT NULL DEFAULT 'stub' CHECK (detail_level IN ('stub', 'full')),
+    details_at BIGINT,
+    refresh_after BIGINT,
+    edited_at BIGINT,
+    updated_at BIGINT NOT NULL
+  );
+  CREATE INDEX titles_due ON titles(refresh_after);
+  CREATE TABLE title_locks (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    field TEXT NOT NULL,
+    locked_at BIGINT NOT NULL,
+    PRIMARY KEY (title_id, field)
+  );
+  CREATE TABLE seasons (
+    id UUID PRIMARY KEY,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    season_number INTEGER NOT NULL,
+    name TEXT,
+    overview TEXT,
+    air_date DATE,
+    episode_count INTEGER,
+    poster_path TEXT,
+    details_at BIGINT,
+    refresh_after BIGINT,
+    UNIQUE (title_id, season_number)
+  );
+  CREATE TABLE episodes (
+    id UUID PRIMARY KEY,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+    episode_number INTEGER NOT NULL,
+    absolute_number INTEGER,
+    tmdb_id INTEGER UNIQUE,
+    name TEXT,
+    overview TEXT,
+    air_date DATE,
+    runtime_min INTEGER,
+    still_path TEXT,
+    vote_average REAL,
+    UNIQUE (season_id, episode_number)
+  );
+  CREATE INDEX episodes_title ON episodes(title_id);
+  CREATE INDEX episodes_air_date ON episodes(air_date);
+  ALTER TABLE titles
+    ADD CONSTRAINT titles_last_episode FOREIGN KEY (last_episode_id) REFERENCES episodes(id) ON DELETE SET NULL,
+    ADD CONSTRAINT titles_next_episode FOREIGN KEY (next_episode_id) REFERENCES episodes(id) ON DELETE SET NULL;
+  CREATE TABLE title_links (
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    season_id UUID REFERENCES seasons(id) ON DELETE CASCADE,
+    episode_offset INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, external_id)
+  );
+  CREATE INDEX title_links_title ON title_links(title_id);
+  CREATE TABLE season_numbering (
+    season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    ext_season INTEGER,
+    episode_offset INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (season_id, provider)
+  );
+  CREATE TABLE title_translations (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    title TEXT,
+    overview TEXT,
+    tagline TEXT,
+    PRIMARY KEY (title_id, language)
+  );
+  CREATE TABLE genres (
+    id UUID PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    tmdb_id INTEGER UNIQUE,
+    name TEXT NOT NULL,
+    movie BOOLEAN NOT NULL DEFAULT FALSE,
+    show BOOLEAN NOT NULL DEFAULT FALSE
+  );
+  CREATE TABLE genre_translations (
+    genre_id UUID NOT NULL REFERENCES genres(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (genre_id, language)
+  );
+  CREATE TABLE title_genres (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    genre_id UUID NOT NULL REFERENCES genres(id) ON DELETE CASCADE,
+    PRIMARY KEY (title_id, genre_id)
+  );
+  CREATE INDEX title_genres_genre ON title_genres(genre_id);
+  CREATE TABLE certifications (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    season_id UUID REFERENCES seasons(id) ON DELETE CASCADE,
+    country TEXT NOT NULL,
+    rating TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX certifications_title ON certifications(title_id, country) WHERE season_id IS NULL;
+  CREATE UNIQUE INDEX certifications_season ON certifications(season_id, country) WHERE season_id IS NOT NULL;
+  CREATE TABLE people (
+    id UUID PRIMARY KEY,
+    tmdb_id INTEGER UNIQUE,
+    name TEXT NOT NULL,
+    biography TEXT,
+    birthday DATE,
+    deathday DATE,
+    place_of_birth TEXT,
+    profile_path TEXT,
+    known_for_department TEXT,
+    popularity REAL,
+    details_at BIGINT,
+    refresh_after BIGINT
+  );
+  CREATE TABLE credits (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('cast', 'crew')),
+    ord INTEGER NOT NULL,
+    person_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    character TEXT,
+    job TEXT,
+    department TEXT,
+    PRIMARY KEY (title_id, role, ord)
+  );
+  CREATE INDEX credits_person ON credits(person_id);
+  CREATE TABLE videos (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    site TEXT NOT NULL,
+    key TEXT NOT NULL,
+    type TEXT NOT NULL,
+    name TEXT,
+    official BOOLEAN,
+    published_at BIGINT,
+    PRIMARY KEY (title_id, site, key)
+  );
+  CREATE TABLE images (
+    id UUID PRIMARY KEY,
+    title_id UUID REFERENCES titles(id) ON DELETE CASCADE,
+    season_id UUID REFERENCES seasons(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE,
+    person_id UUID REFERENCES people(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('poster', 'backdrop', 'logo', 'still', 'banner', 'profile')),
+    source TEXT NOT NULL CHECK (source IN ('tmdb', 'anilist', 'url', 'upload')),
+    source_ref TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    language TEXT,
+    vote_average REAL,
+    vote_count INTEGER,
+    focus_x REAL CHECK (focus_x BETWEEN 0 AND 1),
+    focus_y REAL CHECK (focus_y BETWEEN 0 AND 1),
+    hidden BOOLEAN NOT NULL DEFAULT FALSE,
+    added_at BIGINT NOT NULL,
+    CHECK ((title_id IS NULL) <> (person_id IS NULL))
+  );
+  CREATE UNIQUE INDEX images_title_source ON images(title_id, source, source_ref) WHERE title_id IS NOT NULL;
+  CREATE UNIQUE INDEX images_person_source ON images(person_id, source, source_ref) WHERE person_id IS NOT NULL;
+  CREATE INDEX images_season ON images(season_id);
+  CREATE INDEX images_episode ON images(episode_id);
+  CREATE TABLE image_files (
+    image_id UUID NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    size TEXT NOT NULL,
+    storage_key TEXT,
+    content_type TEXT,
+    width INTEGER,
+    height INTEGER,
+    bytes INTEGER,
+    stored_at BIGINT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    next_try_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (image_id, size)
+  );
+  CREATE INDEX image_files_waiting ON image_files(next_try_at) WHERE storage_key IS NULL;
+  CREATE TABLE artwork_picks (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    slot TEXT NOT NULL,
+    image_id UUID NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    picked_by TEXT REFERENCES "user"(id) ON DELETE SET NULL,
+    picked_at BIGINT NOT NULL,
+    PRIMARY KEY (title_id, slot)
+  );
+  CREATE TABLE recommendations (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    recommended_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    PRIMARY KEY (title_id, position)
+  );
+  CREATE INDEX recommendations_recommended ON recommendations(recommended_id);
+  CREATE TABLE lists (
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    fetched_at BIGINT,
+    expires_at BIGINT,
+    last_error TEXT,
+    last_error_at BIGINT
+  );
+  CREATE TABLE list_items (
+    list_key TEXT NOT NULL REFERENCES lists(key) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE SET NULL,
+    PRIMARY KEY (list_key, position)
+  );
+  CREATE INDEX list_items_title ON list_items(title_id);
+  CREATE TABLE searches (
+    id UUID PRIMARY KEY,
+    kind TEXT NOT NULL,
+    query TEXT NOT NULL,
+    year INTEGER NOT NULL DEFAULT 0,
+    language TEXT NOT NULL DEFAULT 'en-US',
+    fetched_at BIGINT NOT NULL,
+    UNIQUE (kind, query, year, language)
+  );
+  CREATE TABLE search_results (
+    search_id UUID NOT NULL REFERENCES searches(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    title_id UUID REFERENCES titles(id) ON DELETE CASCADE,
+    person_id UUID REFERENCES people(id) ON DELETE CASCADE,
+    PRIMARY KEY (search_id, position),
+    CHECK ((title_id IS NULL) <> (person_id IS NULL))
+  );
+  CREATE TABLE fetch_leases (
+    key TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    until TIMESTAMPTZ NOT NULL
+  );
+  CREATE TABLE sync_state (
+    name TEXT PRIMARY KEY,
+    covered_until BIGINT,
+    last_run BIGINT
+  );
+  `,
+  // 12: what the apps read comes from the catalogue: a film's releases by type (what's out
+  // where, and when), trailers in TMDB's order, and the tracking tables pointing at the
+  // catalogue's rows (an AniList season's progress at the TMDB show's episode). The old
+  // (source, title id) keys stay: they're what the apps send.
+  `
+  CREATE TABLE title_releases (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    country TEXT NOT NULL,
+    type SMALLINT NOT NULL,
+    release_date DATE,
+    certification TEXT,
+    note TEXT
+  );
+  CREATE INDEX title_releases_title ON title_releases(title_id);
+  ALTER TABLE videos ADD COLUMN ord INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE progress ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  ALTER TABLE progress ADD COLUMN catalogue_episode_id UUID REFERENCES episodes(id) ON DELETE SET NULL;
+  CREATE INDEX progress_catalogue_title ON progress(catalogue_title_id);
+  CREATE INDEX progress_catalogue_episode ON progress(catalogue_episode_id);
+  ALTER TABLE source_picks ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  ALTER TABLE source_picks ADD COLUMN catalogue_episode_id UUID REFERENCES episodes(id) ON DELETE SET NULL;
+  CREATE INDEX source_picks_catalogue_title ON source_picks(catalogue_title_id);
+  CREATE INDEX source_picks_catalogue_episode ON source_picks(catalogue_episode_id);
+  ALTER TABLE watchlist ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  CREATE INDEX watchlist_catalogue_title ON watchlist(catalogue_title_id);
+  ALTER TABLE continue_hidden ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  CREATE INDEX continue_hidden_catalogue_title ON continue_hidden(catalogue_title_id);
+  ALTER TABLE ratings ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  CREATE INDEX ratings_catalogue_title ON ratings(catalogue_title_id);
+  ALTER TABLE reminders ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  CREATE INDEX reminders_catalogue_title ON reminders(catalogue_title_id);
+  `,
+  // 13: the rest of what the apps read: seasons, episodes and people in other languages,
+  // a person's credits (their page), which genres TMDB lists for films and for shows (the
+  // genre pages), and a number for each title, so a title with no
+  // TMDB or AniList id has a ref the apps can carry ("strata:movie:12").
+  `
+  CREATE TABLE season_translations (
+    season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    name TEXT,
+    overview TEXT,
+    fetched_at BIGINT NOT NULL,
+    episodes_at BIGINT,
+    PRIMARY KEY (season_id, language)
+  );
+  CREATE TABLE episode_translations (
+    episode_id UUID NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    name TEXT,
+    overview TEXT,
+    PRIMARY KEY (episode_id, language)
+  );
+  CREATE TABLE person_translations (
+    person_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    biography TEXT,
+    fetched_at BIGINT,
+    PRIMARY KEY (person_id, language)
+  );
+  CREATE TABLE person_credits (
+    person_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    character TEXT,
+    job TEXT,
+    PRIMARY KEY (person_id, role, ord)
+  );
+  CREATE INDEX person_credits_title ON person_credits(title_id);
+  ALTER TABLE genres ADD COLUMN tmdb_movie_list BOOLEAN NOT NULL DEFAULT false;
+  ALTER TABLE genres ADD COLUMN tmdb_show_list BOOLEAN NOT NULL DEFAULT false;
+  ALTER TABLE titles ADD COLUMN ref_number INTEGER GENERATED BY DEFAULT AS IDENTITY;
+  CREATE UNIQUE INDEX titles_ref_number ON titles(ref_number);
+  `,
+  // 14: a title takes its details from every site it's linked to (TMDB, AniList, Kitsu),
+  // each kept as it came (`*_sources`), merged into `titles`, `seasons` and `episodes`. What
+  // the backoffice sets is one more source, `manual`, that wins over the rest: it takes
+  // the place of the field locks. Each link notes when it was last fetched, and is due
+  // again. The title numbers (13) go: titles are known by their ids.
+  `
+  CREATE TABLE title_sources (
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL DEFAULT '',
+    title TEXT,
+    original_title TEXT,
+    original_language TEXT,
+    overview TEXT,
+    tagline TEXT,
+    release_date DATE,
+    last_air_date DATE,
+    status TEXT,
+    runtime_min INTEGER,
+    poster_path TEXT,
+    backdrop_path TEXT,
+    popularity REAL,
+    vote_average REAL,
+    vote_count INTEGER,
+    adult BOOLEAN,
+    is_anime BOOLEAN,
+    fetched_at BIGINT NOT NULL,
+    PRIMARY KEY (title_id, provider)
+  );
+  CREATE TABLE season_sources (
+    season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL DEFAULT '',
+    name TEXT,
+    overview TEXT,
+    air_date DATE,
+    episode_count INTEGER,
+    poster_path TEXT,
+    fetched_at BIGINT NOT NULL,
+    PRIMARY KEY (season_id, provider, external_id)
+  );
+  CREATE TABLE episode_sources (
+    episode_id UUID NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL DEFAULT '',
+    name TEXT,
+    overview TEXT,
+    air_date DATE,
+    runtime_min INTEGER,
+    still_path TEXT,
+    vote_average REAL,
+    fetched_at BIGINT NOT NULL,
+    PRIMARY KEY (episode_id, provider)
+  );
+  INSERT INTO title_sources (title_id, provider, external_id, title, original_title, original_language, overview, tagline, release_date, last_air_date, status, runtime_min, poster_path, backdrop_path, popularity, vote_average, vote_count, adult, is_anime, fetched_at)
+    SELECT t.id, t.data_source,
+      coalesce((SELECT l.external_id FROM title_links l WHERE l.title_id = t.id AND (CASE WHEN t.data_source = 'tmdb' THEN l.provider IN ('tmdb_movie', 'tmdb_show') ELSE l.provider = t.data_source END) LIMIT 1), ''),
+      t.title, t.original_title, t.original_language, t.overview, t.tagline, t.release_date, t.last_air_date, t.status, t.runtime_min, t.poster_path, t.backdrop_path, t.popularity, t.vote_average, t.vote_count, t.adult, t.is_anime,
+      coalesce(t.details_at, t.updated_at)
+    FROM titles t;
+  UPDATE title_sources SET provider = 'manual', external_id = '', poster_path = NULL, backdrop_path = NULL, popularity = NULL, vote_average = NULL, vote_count = NULL WHERE provider = 'manual';
+  INSERT INTO title_sources (title_id, provider, title, original_title, original_language, overview, tagline, release_date, last_air_date, status, runtime_min, adult, is_anime, fetched_at)
+    SELECT t.id, 'manual',
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'title') THEN t.title END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'originalTitle') THEN t.original_title END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'originalLanguage') THEN t.original_language END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'overview') THEN t.overview END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'tagline') THEN t.tagline END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'releaseDate') THEN t.release_date END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'lastAirDate') THEN t.last_air_date END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'status') THEN t.status END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'runtimeMin') THEN t.runtime_min END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'adult') THEN t.adult END,
+      CASE WHEN EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id AND l.field = 'isAnime') THEN t.is_anime END,
+      (SELECT max(l.locked_at) FROM title_locks l WHERE l.title_id = t.id)
+    FROM titles t WHERE t.data_source <> 'manual' AND EXISTS (SELECT 1 FROM title_locks l WHERE l.title_id = t.id);
+  INSERT INTO season_sources (season_id, provider, external_id, name, overview, air_date, episode_count, poster_path, fetched_at)
+    SELECT s.id, t.data_source,
+      CASE WHEN t.data_source = 'anilist' THEN coalesce((SELECT l.external_id FROM title_links l WHERE l.title_id = t.id AND l.provider = 'anilist' LIMIT 1), '') ELSE '' END,
+      s.name, s.overview, s.air_date, s.episode_count, s.poster_path, coalesce(s.details_at, t.updated_at)
+    FROM seasons s JOIN titles t ON t.id = s.title_id;
+  INSERT INTO episode_sources (episode_id, provider, external_id, name, overview, air_date, runtime_min, still_path, vote_average, fetched_at)
+    SELECT e.id,
+      CASE WHEN t.data_source = 'tmdb' AND e.tmdb_id IS NULL THEN 'manual' ELSE t.data_source END,
+      CASE WHEN t.data_source = 'tmdb' AND e.tmdb_id IS NOT NULL THEN e.tmdb_id::text WHEN t.data_source = 'anilist' THEN coalesce((SELECT l.external_id FROM title_links l WHERE l.title_id = t.id AND l.provider = 'anilist' LIMIT 1), '') ELSE '' END,
+      e.name, e.overview, e.air_date, e.runtime_min, e.still_path, e.vote_average, t.updated_at
+    FROM episodes e JOIN titles t ON t.id = e.title_id;
+  ALTER TABLE title_links ADD COLUMN fetched_at BIGINT;
+  ALTER TABLE title_links ADD COLUMN refresh_after BIGINT;
+  UPDATE title_links SET fetched_at = t.details_at, refresh_after = t.refresh_after FROM titles t
+    WHERE t.id = title_links.title_id AND t.detail_level = 'full'
+      AND ((t.data_source = 'tmdb' AND title_links.provider IN ('tmdb_movie', 'tmdb_show')) OR (t.data_source = 'anilist' AND title_links.provider = 'anilist'));
+  CREATE INDEX title_links_due ON title_links(refresh_after);
+  ALTER TABLE title_genres ADD COLUMN provider TEXT NOT NULL DEFAULT 'tmdb';
+  UPDATE title_genres SET provider = t.data_source FROM titles t WHERE t.id = title_genres.title_id AND t.data_source <> 'tmdb';
+  ALTER TABLE title_genres ALTER COLUMN provider DROP DEFAULT;
+  ALTER TABLE title_genres DROP CONSTRAINT title_genres_pkey;
+  ALTER TABLE title_genres ADD PRIMARY KEY (title_id, genre_id, provider);
+  ALTER TABLE videos ADD COLUMN provider TEXT NOT NULL DEFAULT 'tmdb';
+  UPDATE videos SET provider = 'anilist' FROM titles t WHERE t.id = videos.title_id AND t.data_source = 'anilist';
+  DROP TABLE title_locks;
+  DROP INDEX titles_ref_number;
+  ALTER TABLE titles DROP COLUMN ref_number;
+  `,
+  // 15: titles are named by their catalogue id alone. Watch progress, My List, ratings,
+  // reminders, what's hidden from Continue Watching and the copy last picked move to
+  // tables keyed by the catalogue's titles and episodes. Rows already pointing at the
+  // catalogue move now; the rest wait in the old tables for the adoptTracking job.
+  // Library files are matched to catalogue titles, numbered as the catalogue numbers them.
+  `
+  CREATE TABLE watch_progress (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    item_id UUID NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE,
+    position_ms INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    completed BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, item_id),
+    CONSTRAINT watch_progress_item CHECK (item_id = COALESCE(episode_id, title_id))
+  );
+  CREATE INDEX watch_progress_recent ON watch_progress(user_id, updated_at);
+  CREATE INDEX watch_progress_title ON watch_progress(title_id);
+  CREATE INDEX watch_progress_episode ON watch_progress(episode_id);
+  INSERT INTO watch_progress (user_id, item_id, title_id, episode_id, position_ms, duration_ms, completed, updated_at)
+    SELECT DISTINCT ON (user_id, COALESCE(catalogue_episode_id, catalogue_title_id))
+      user_id, COALESCE(catalogue_episode_id, catalogue_title_id), catalogue_title_id, catalogue_episode_id, position_ms, duration_ms, completed, updated_at
+    FROM progress
+    WHERE catalogue_title_id IS NOT NULL AND (media_type = 'movie' OR catalogue_episode_id IS NOT NULL)
+    ORDER BY user_id, COALESCE(catalogue_episode_id, catalogue_title_id), updated_at DESC;
+  DELETE FROM progress WHERE catalogue_title_id IS NOT NULL AND (media_type = 'movie' OR catalogue_episode_id IS NOT NULL);
+
+  CREATE TABLE watchlist_titles (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    added_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, title_id)
+  );
+  CREATE INDEX watchlist_titles_title ON watchlist_titles(title_id);
+  INSERT INTO watchlist_titles (user_id, title_id, added_at)
+    SELECT user_id, catalogue_title_id, MIN(added_at) FROM watchlist WHERE catalogue_title_id IS NOT NULL GROUP BY user_id, catalogue_title_id;
+  DELETE FROM watchlist WHERE catalogue_title_id IS NOT NULL;
+
+  CREATE TABLE title_reminders (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, title_id)
+  );
+  CREATE INDEX title_reminders_title ON title_reminders(title_id);
+  INSERT INTO title_reminders (user_id, title_id, created_at)
+    SELECT user_id, catalogue_title_id, MIN(created_at) FROM reminders WHERE catalogue_title_id IS NOT NULL GROUP BY user_id, catalogue_title_id;
+  DELETE FROM reminders WHERE catalogue_title_id IS NOT NULL;
+
+  CREATE TABLE continue_hidden_titles (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    hidden_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, title_id)
+  );
+  INSERT INTO continue_hidden_titles (user_id, title_id, hidden_at)
+    SELECT user_id, catalogue_title_id, MAX(hidden_at) FROM continue_hidden WHERE catalogue_title_id IS NOT NULL GROUP BY user_id, catalogue_title_id;
+  DELETE FROM continue_hidden WHERE catalogue_title_id IS NOT NULL;
+
+  CREATE TABLE title_ratings (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    rating TEXT NOT NULL,
+    rated_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, title_id)
+  );
+  CREATE INDEX title_ratings_title ON title_ratings(title_id);
+  INSERT INTO title_ratings (user_id, title_id, rating, rated_at)
+    SELECT DISTINCT ON (user_id, catalogue_title_id) user_id, catalogue_title_id, rating, rated_at
+    FROM ratings WHERE catalogue_title_id IS NOT NULL
+    ORDER BY user_id, catalogue_title_id, rated_at DESC;
+  DELETE FROM ratings WHERE catalogue_title_id IS NOT NULL;
+
+  CREATE TABLE source_choices (
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    organization_id TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+    item_id UUID NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE,
+    candidate_id TEXT NOT NULL,
+    resolution INTEGER,
+    release_source TEXT,
+    hdr TEXT,
+    video_codec TEXT,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, organization_id, item_id),
+    CONSTRAINT source_choices_item CHECK (item_id = COALESCE(episode_id, title_id))
+  );
+  CREATE INDEX source_choices_title ON source_choices(title_id);
+  INSERT INTO source_choices (user_id, organization_id, item_id, title_id, episode_id, candidate_id, resolution, release_source, hdr, video_codec, updated_at)
+    SELECT DISTINCT ON (user_id, organization_id, COALESCE(catalogue_episode_id, catalogue_title_id))
+      user_id, organization_id, COALESCE(catalogue_episode_id, catalogue_title_id), catalogue_title_id, catalogue_episode_id, candidate_id, resolution, release_source, hdr, video_codec, updated_at
+    FROM source_picks
+    WHERE catalogue_title_id IS NOT NULL AND (media_type = 'movie' OR catalogue_episode_id IS NOT NULL)
+    ORDER BY user_id, organization_id, COALESCE(catalogue_episode_id, catalogue_title_id), updated_at DESC;
+  DELETE FROM source_picks WHERE catalogue_title_id IS NOT NULL AND (media_type = 'movie' OR catalogue_episode_id IS NOT NULL);
+
+  ALTER TABLE files RENAME COLUMN source TO legacy_source;
+  ALTER TABLE files RENAME COLUMN title_id TO legacy_title_id;
+  ALTER TABLE files RENAME COLUMN season TO legacy_season;
+  ALTER TABLE files RENAME COLUMN episode TO legacy_episode;
+  ALTER TABLE files ALTER COLUMN legacy_source DROP NOT NULL;
+  ALTER TABLE files ALTER COLUMN legacy_source DROP DEFAULT;
+  ALTER TABLE files ADD COLUMN title_id UUID REFERENCES titles(id) ON DELETE SET NULL;
+  ALTER TABLE files ADD COLUMN season INTEGER;
+  ALTER TABLE files ADD COLUMN episode INTEGER;
+  UPDATE files SET title_id = l.title_id, season = files.legacy_season, episode = files.legacy_episode
+    FROM title_links l
+    WHERE files.legacy_source = 'tmdb' AND files.legacy_title_id IS NOT NULL
+      AND l.provider = CASE WHEN files.media_type = 'movie' THEN 'tmdb_movie' ELSE 'tmdb_show' END
+      AND l.external_id = files.legacy_title_id::text;
+  UPDATE files SET title_id = l.title_id,
+      season = CASE WHEN files.media_type = 'movie' THEN NULL ELSE s.season_number END,
+      episode = CASE WHEN files.media_type = 'movie' THEN NULL ELSE files.legacy_episode + l.episode_offset END
+    FROM title_links l LEFT JOIN seasons s ON s.id = l.season_id
+    WHERE files.legacy_source = 'anilist' AND files.legacy_title_id IS NOT NULL
+      AND l.provider = 'anilist' AND l.external_id = files.legacy_title_id::text
+      AND (files.media_type = 'movie' OR l.season_id IS NOT NULL);
+  UPDATE files SET legacy_source = NULL, legacy_title_id = NULL, legacy_season = NULL, legacy_episode = NULL WHERE title_id IS NOT NULL;
+  DROP INDEX files_title;
+  CREATE INDEX files_title ON files(organization_id, media_type, title_id, season, episode);
+  CREATE INDEX files_waiting ON files(legacy_title_id) WHERE legacy_title_id IS NOT NULL;
+  DROP TABLE media_items;
+
+  ALTER TABLE play_reports ADD COLUMN catalogue_title_id UUID REFERENCES titles(id) ON DELETE CASCADE;
+  UPDATE play_reports SET catalogue_title_id = l.title_id
+    FROM title_links l
+    WHERE l.external_id = play_reports.title_id::text
+      AND l.provider = CASE WHEN play_reports.source = 'anilist' THEN 'anilist' WHEN play_reports.media_type = 'movie' THEN 'tmdb_movie' ELSE 'tmdb_show' END;
+  DELETE FROM play_reports WHERE catalogue_title_id IS NULL;
+  ALTER TABLE play_reports DROP COLUMN source;
+  ALTER TABLE play_reports DROP COLUMN title_id;
+  ALTER TABLE play_reports RENAME COLUMN catalogue_title_id TO title_id;
+  ALTER TABLE play_reports ALTER COLUMN title_id SET NOT NULL;
+  DELETE FROM play_sessions;
+  `,
+  // 16: anime shows follow their release seasons where TMDB's differ (season_numbering): the
+  // ones here are due, so their next open lays them out anew.
+  `
+  UPDATE title_links SET refresh_after = 0
+    WHERE provider = 'tmdb_show' AND title_id IN (SELECT id FROM titles WHERE is_anime AND kind = 'show');
+  UPDATE titles SET refresh_after = 0 WHERE is_anime AND kind = 'show';
+  `,
+  // 17: where a show's seasons sit on TMDB is kept with its other outside ids, as
+  // tmdb_season links (show:season, and :first-episode for a stretch that starts later),
+  // each to the season it is here; season_numbering's rows become those. A show's grouping
+  // can be set in the back office (titles.season_layout: null by the anime id list, else
+  // tmdb or manual).
+  `
+  ALTER TABLE titles ADD COLUMN season_layout TEXT;
+  INSERT INTO title_links (provider, external_id, title_id, season_id, episode_offset)
+    SELECT 'tmdb_season',
+        l.external_id || ':' || n.ext_season || CASE WHEN n.episode_offset > 0 THEN ':' || (n.episode_offset + 1) ELSE '' END,
+        s.title_id, n.season_id, 0
+      FROM season_numbering n
+      JOIN seasons s ON s.id = n.season_id
+      JOIN title_links l ON l.title_id = s.title_id AND l.provider = 'tmdb_show'
+      WHERE n.provider = 'tmdb' AND n.ext_season IS NOT NULL
+    ON CONFLICT DO NOTHING;
+  DROP TABLE season_numbering;
+  `,
+  // 18: TheIntroDB's skip times kept with the catalogue: what it said of a film or an
+  // episode (for files of one length, to the minute), and the segments. Asked when one is
+  // first played, asked again once its title is refreshed. Its answers in api_cache go.
+  `
+  CREATE TABLE skip_lookups (
+    id UUID PRIMARY KEY,
+    source TEXT NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE,
+    target_id UUID NOT NULL GENERATED ALWAYS AS (COALESCE(episode_id, title_id)) STORED,
+    length_min INTEGER NOT NULL,
+    cut_ms INTEGER,
+    fetched_at BIGINT,
+    refresh_after BIGINT NOT NULL,
+    CONSTRAINT skip_lookups_target UNIQUE (source, target_id, length_min)
+  );
+  CREATE INDEX skip_lookups_title ON skip_lookups (title_id);
+  CREATE TABLE skip_segments (
+    lookup_id UUID NOT NULL REFERENCES skip_lookups(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    position SMALLINT NOT NULL,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    confidence REAL,
+    submissions INTEGER,
+    PRIMARY KEY (lookup_id, kind, position)
+  );
+  DELETE FROM api_cache WHERE key LIKE 'skip:introdb:%';
+  `,
+  // 19: every skip-time source's answers are kept there (SkipTimes), AniSkip's too: each of
+  // its segments says the length of the release it was timed on. The api_cache entries go.
+  `
+  ALTER TABLE skip_segments ADD COLUMN cut_ms INTEGER;
+  DELETE FROM api_cache WHERE key LIKE 'skip:%';
+  `,
+  // 20: the languages spoken in a title and the countries it's from, for its page. Titles
+  // fetched before get them at their next fetch, due now.
+  `
+  ALTER TABLE titles ADD COLUMN spoken_languages TEXT[];
+  ALTER TABLE titles ADD COLUMN countries TEXT[];
+  ALTER TABLE title_sources ADD COLUMN spoken_languages TEXT[];
+  ALTER TABLE title_sources ADD COLUMN countries TEXT[];
+  UPDATE titles SET refresh_after = 0 WHERE details_at IS NOT NULL;
+  `,
+  // 21: other sites' ids are links only. title_links gets an id of its own, its columns
+  // say source and source_id, and it links episodes, people, genres and collections too:
+  // their tmdb_id columns become tmdb_episode, tmdb_person, tmdb_genre and tmdb_collection
+  // links, and go.
+  `
+  ALTER TABLE title_links RENAME COLUMN provider TO source;
+  ALTER TABLE title_links RENAME COLUMN external_id TO source_id;
+  ALTER TABLE title_links DROP CONSTRAINT title_links_pkey;
+  ALTER TABLE title_links ADD COLUMN id UUID;
+  UPDATE title_links SET id = encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid;
+  ALTER TABLE title_links ALTER COLUMN id SET NOT NULL;
+  ALTER TABLE title_links ADD PRIMARY KEY (id);
+  ALTER TABLE title_links ADD CONSTRAINT title_links_source UNIQUE (source, source_id);
+  ALTER TABLE title_links ALTER COLUMN title_id DROP NOT NULL;
+  ALTER TABLE title_links ADD COLUMN episode_id UUID REFERENCES episodes(id) ON DELETE CASCADE;
+  ALTER TABLE title_links ADD COLUMN person_id UUID REFERENCES people(id) ON DELETE CASCADE;
+  ALTER TABLE title_links ADD COLUMN genre_id UUID REFERENCES genres(id) ON DELETE CASCADE;
+  ALTER TABLE title_links ADD COLUMN collection_id UUID REFERENCES collections(id) ON DELETE CASCADE;
+  ALTER TABLE title_links ADD CONSTRAINT title_links_one_owner CHECK (num_nonnulls(title_id, person_id, genre_id, collection_id) = 1);
+  CREATE INDEX title_links_episode ON title_links(episode_id);
+  CREATE INDEX title_links_person ON title_links(person_id);
+  CREATE INDEX title_links_genre ON title_links(genre_id);
+  CREATE INDEX title_links_collection ON title_links(collection_id);
+  INSERT INTO title_links (id, source, source_id, title_id, episode_id)
+    SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid, 'tmdb_episode', tmdb_id::text, title_id, id FROM episodes WHERE tmdb_id IS NOT NULL ON CONFLICT DO NOTHING;
+  INSERT INTO title_links (id, source, source_id, person_id)
+    SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid, 'tmdb_person', tmdb_id::text, id FROM people WHERE tmdb_id IS NOT NULL ON CONFLICT DO NOTHING;
+  INSERT INTO title_links (id, source, source_id, genre_id)
+    SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid, 'tmdb_genre', tmdb_id::text, id FROM genres WHERE tmdb_id IS NOT NULL ON CONFLICT DO NOTHING;
+  INSERT INTO title_links (id, source, source_id, collection_id)
+    SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid, 'tmdb_collection', tmdb_id::text, id FROM collections WHERE tmdb_id IS NOT NULL ON CONFLICT DO NOTHING;
+  ALTER TABLE episodes DROP COLUMN tmdb_id;
+  ALTER TABLE people DROP COLUMN tmdb_id;
+  ALTER TABLE genres DROP COLUMN tmdb_id;
+  ALTER TABLE collections DROP COLUMN tmdb_id;
+  ALTER TABLE genres RENAME COLUMN tmdb_movie_list TO movie_list;
+  ALTER TABLE genres RENAME COLUMN tmdb_show_list TO show_list;
+  `,
+  // 22: the similar-titles job's queue: stubs to fill, one or two steps from a title someone opened.
+  `
+  CREATE TABLE catalogue_similar_queue (
+    title_id UUID PRIMARY KEY REFERENCES titles(id) ON DELETE CASCADE,
+    level SMALLINT NOT NULL,
+    queued_at BIGINT NOT NULL,
+    attempts SMALLINT NOT NULL DEFAULT 0,
+    next_try_at BIGINT NOT NULL DEFAULT 0
+  );
+  CREATE INDEX catalogue_similar_queue_next ON catalogue_similar_queue(next_try_at, level, queued_at);
+  `,
+  // 23: rails the buildRails job puts together (rails.ts): everyone's by type ("movie:trending",
+  // per region where it differs), and each person's recommendations ("user:<id>:forYou").
+  // sync_state goes: the syncGenres job keeps the genre lists, and requests don't ask.
+  `
+  DROP TABLE IF EXISTS sync_state;
+  CREATE TABLE rails (
+    key TEXT PRIMARY KEY,
+    owner TEXT REFERENCES "user"(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    more TEXT,
+    seed_id UUID REFERENCES titles(id) ON DELETE CASCADE,
+    built_at BIGINT NOT NULL
+  );
+  CREATE INDEX rails_owner ON rails(owner);
+  CREATE TABLE rail_items (
+    rail_key TEXT NOT NULL REFERENCES rails(key) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    title_id UUID NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    badge TEXT,
+    PRIMARY KEY (rail_key, position)
+  );
+  CREATE INDEX rail_items_title ON rail_items(title_id);
+  -- What used to be asked of AniList and OMDb on every page (through api_cache), kept in
+  -- the catalogue by the importer and the crawl instead.
+  ALTER TABLE episode_sources ADD COLUMN airs_at BIGINT;
+  CREATE TABLE anime_entries (
+    link_id UUID PRIMARY KEY REFERENCES title_links(id) ON DELETE CASCADE,
+    romaji TEXT,
+    native TEXT,
+    studios TEXT[] NOT NULL DEFAULT '{}',
+    score INTEGER,
+    next_episode INTEGER,
+    next_airs_at BIGINT,
+    age_rating TEXT
+  );
+  CREATE TABLE anime_relations (
+    link_id UUID NOT NULL REFERENCES title_links(id) ON DELETE CASCADE,
+    anilist_id INTEGER NOT NULL,
+    relation TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    related_title_id UUID REFERENCES titles(id) ON DELETE SET NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    next_try_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (link_id, anilist_id)
+  );
+  CREATE INDEX anime_relations_open ON anime_relations(next_try_at) WHERE related_title_id IS NULL;
+  CREATE INDEX anime_relations_related ON anime_relations(related_title_id);
+  CREATE TABLE title_scores (
+    title_id UUID PRIMARY KEY REFERENCES titles(id) ON DELETE CASCADE,
+    imdb REAL,
+    rotten_tomatoes INTEGER,
+    fetched_at BIGINT NOT NULL
+  );
+  CREATE TABLE season_scores (
+    season_id UUID PRIMARY KEY REFERENCES seasons(id) ON DELETE CASCADE,
+    imdb JSONB NOT NULL DEFAULT '{}',
+    fetched_at BIGINT NOT NULL
+  );
+  `,
+  // 24: the anime job's queue (catalog/store/animeSeasons.ts): TMDB titles whose anime
+  // entries are to be grouped in release seasons and fetched, many titles a run.
+  `
+  CREATE TABLE catalogue_anime_queue (
+    title_id UUID PRIMARY KEY REFERENCES titles(id) ON DELETE CASCADE,
+    queued_at BIGINT NOT NULL,
+    attempts SMALLINT NOT NULL DEFAULT 0,
+    next_try_at BIGINT NOT NULL DEFAULT 0
+  );
+  CREATE INDEX catalogue_anime_queue_next ON catalogue_anime_queue(next_try_at, queued_at);
+  `,
+  // 25: the anime queue's two steps: `regroup`, its seasons to be grouped (animeSeasons, no
+  // AniList), before its entries are fetched (animeEntries). Queued titles are grouped first.
+  `
+  ALTER TABLE catalogue_anime_queue ADD COLUMN regroup BOOLEAN NOT NULL DEFAULT false;
+  UPDATE catalogue_anime_queue SET regroup = true;
+  `,
 ];

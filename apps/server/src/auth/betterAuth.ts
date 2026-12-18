@@ -3,7 +3,7 @@ import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { createAccessControl } from "better-auth/plugins/access";
 import { adminAc, defaultStatements } from "better-auth/plugins/admin/access";
-import { and, eq, gt, like, ne, or, sql } from "drizzle-orm";
+import { and, eq, gt, like, lt, ne, or, sql } from "drizzle-orm";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin, bearer, deviceAuthorization, magicLink, multiSession, organization, username } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
@@ -16,6 +16,9 @@ import type { DeploymentProfile } from "../profile";
 import { roleRank } from "./permissions";
 import { LOGIN_PER_USER, LOGIN_PER_USER_ADDRESS, Throttle } from "../throttle";
 import { runtime } from "#runtime";
+import { logger } from "../log";
+
+const log = logger("auth");
 
 const DAY_S = 24 * 60 * 60;
 
@@ -259,6 +262,16 @@ export function createAuth(options: AuthOptions) {
   // only itself out of it first. Counted per account whichever way it's named (username
   // or email); a success clears them.
   const throttle = new Throttle(db);
+
+  // Sign-ins past their expiry (90 days unused), with the device details they hold, as the
+  // privacy page says, and failed-attempt counts long over. Better Auth deletes an expired
+  // sign-in itself only when its device comes back, and expired one-time links whenever one
+  // is checked. In the background: nothing waits on it.
+  const clearExpired = () => {
+    runtime.background(
+      Promise.all([db.delete(schema.session).where(lt(schema.session.expiresAt, new Date())), throttle.prune()]).catch((err) => log.warn("Couldn't clear expired sign-ins", err)),
+    );
+  };
   const loginKeys = async (ctx: HookContext): Promise<string[] | null> => {
     const b = (ctx.body ?? {}) as { username?: unknown; email?: unknown };
     const named = String(b.username ?? b.email ?? "").trim().toLowerCase();
@@ -534,6 +547,8 @@ export function createAuth(options: AuthOptions) {
       },
       session: {
         create: {
+          // Housekeeping a sign-in pays for (there's no job for it): see clearExpired.
+          after: async () => clearExpired(),
           // A new sign-in opens in the account's household when it has just one.
           before: async (session) => {
             // …and on each sign-in the role follows the list (Better Auth's admin plugin reads
@@ -548,6 +563,9 @@ export function createAuth(options: AuthOptions) {
             if (rows.length === 1) return { data: { ...session, activeOrganizationId: rows[0]!.id } };
           },
         },
+        // A sign-in in use is brought up to date once a day (updateAge): the same housekeeping,
+        // so a server whose people stay signed in still clears what's expired.
+        update: { after: async () => clearExpired() },
       },
     },
     basePath: "/api/auth",

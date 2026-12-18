@@ -1,6 +1,6 @@
 import { newSetupCode } from "../src/setupCode";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { files, mediaItems, member, progress, user } from "../src/db/schema";
+import { episodes, files, member, seasons, titles, user, watchProgress } from "../src/db/schema";
 import { startTestServer, type TestServer } from "./helpers";
 
 let server: TestServer;
@@ -17,21 +17,26 @@ beforeAll(async () => {
   const now = new Date();
   await db.insert(user).values({ id: "second", name: "Second", email: "second@users.strata", createdAt: now, updatedAt: now });
   await db.insert(member).values({ id: "m2", organizationId: org, userId: "second", role: "member", createdAt: now });
-  await db.insert(mediaItems).values([
-    { organizationId: org, type: "movie", titleId: 1, title: "A Different Title", year: 2020 },
-    { organizationId: org, type: "show", titleId: 2, title: "Sample Show", year: 2024 },
-  ]);
+  const [film, show] = await db
+    .insert(titles)
+    .values([
+      { kind: "movie", dataSource: "tmdb", title: "A Different Title", originalTitle: "A Different Title", releaseDate: "2020-05-01" },
+      { kind: "show", dataSource: "tmdb", title: "Sample Show", originalTitle: "Sample Show", releaseDate: "2024-02-01" },
+    ])
+    .returning({ id: titles.id });
+  const [season] = await db.insert(seasons).values({ titleId: show!.id, seasonNumber: 1 }).returning({ id: seasons.id });
+  const [e1] = await db.insert(episodes).values([{ titleId: show!.id, seasonId: season!.id, episodeNumber: 1 }, { titleId: show!.id, seasonId: season!.id, episodeNumber: 2 }]).returning({ id: episodes.id });
   await db.insert(files).values([
-    { id: 1, organizationId: org, provider: "local", ref: "/movies/Zebra_100%.mkv", name: "Zebra_100%.mkv", size: 10, mediaType: "movie", titleId: 1, matchStatus: "matched", addedAt: 100 },
-    { id: 2, organizationId: org, provider: "torbox", ref: "torrents:1:1", name: "alpha.S01E01.mkv", size: 30, mediaType: "episode", titleId: 2, season: 1, episode: 1, matchStatus: "matched", addedAt: 300, mtime: 50 },
-    { id: 3, organizationId: org, provider: "local", ref: "/shows/beta.mkv", name: "beta.S01E02.mkv", size: 20, mediaType: "episode", titleId: 2, season: 1, episode: 2, matchStatus: "manual", addedAt: 200 },
+    { id: 1, organizationId: org, provider: "local", ref: "/movies/Zebra_100%.mkv", name: "Zebra_100%.mkv", size: 10, mediaType: "movie", titleId: film!.id, matchStatus: "matched", addedAt: 100 },
+    { id: 2, organizationId: org, provider: "torbox", ref: "torrents:1:1", name: "alpha.S01E01.mkv", size: 30, mediaType: "episode", titleId: show!.id, season: 1, episode: 1, matchStatus: "matched", addedAt: 300, mtime: 50 },
+    { id: 3, organizationId: org, provider: "local", ref: "/shows/beta.mkv", name: "beta.S01E02.mkv", size: 20, mediaType: "episode", titleId: show!.id, season: 1, episode: 2, matchStatus: "manual", addedAt: 200 },
     { id: 4, organizationId: org, provider: "local", ref: "/new/unknown.mkv", name: "unknown.mkv", size: 20, parsedJson: JSON.stringify({ kind: "movie", title: "Unmatched Film" }), addedAt: 400 },
     { id: 5, organizationId: org, provider: "local", ref: "/missing.mkv", name: "missing.mkv", size: 99, missing: true },
   ]);
-  await db.insert(progress).values([
-    { userId: admin!.id, mediaType: "movie", titleId: 1, positionMs: 10, durationMs: 100, updatedAt: 1000 },
-    { userId: "second", mediaType: "movie", titleId: 1, positionMs: 20, durationMs: 100, updatedAt: 3000 },
-    { userId: admin!.id, mediaType: "episode", titleId: 2, season: 1, episode: 1, positionMs: 10, durationMs: 100, updatedAt: 2000 },
+  await db.insert(watchProgress).values([
+    { userId: admin!.id, itemId: film!.id, titleId: film!.id, positionMs: 10, durationMs: 100, updatedAt: 1000 },
+    { userId: "second", itemId: film!.id, titleId: film!.id, positionMs: 20, durationMs: 100, updatedAt: 3000 },
+    { userId: admin!.id, itemId: e1!.id, titleId: show!.id, episodeId: e1!.id, positionMs: 10, durationMs: 100, updatedAt: 2000 },
   ]);
 });
 afterAll(() => server.services.shutdown());

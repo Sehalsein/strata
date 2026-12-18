@@ -8,8 +8,8 @@ const shelves: Shelf[] = [
     title: "Trending Films",
     kind: "titles",
     items: [
-      { type: "movie", ref: "tmdb:movie:1", tmdbId: 1, title: "TMDB's title", year: 2000, posterUrl: "https://image.tmdb.org/1.jpg", backdropUrl: null, available: [], addonPosterUrl: "https://addon.example/1.jpg" },
-      { type: "movie", ref: "tmdb:movie:2", tmdbId: 2, title: "Plain", year: 2001, posterUrl: "https://image.tmdb.org/2.jpg", backdropUrl: null, available: [] },
+      { type: "movie", ref: "film-1", title: "TMDB's title", year: 2000, posterUrl: "https://image.tmdb.org/1.jpg", backdropUrl: null, available: [], addonPosterUrl: "https://addon.example/1.jpg" },
+      { type: "movie", ref: "film-2", title: "Plain", year: 2001, posterUrl: "https://image.tmdb.org/2.jpg", backdropUrl: null, available: [] },
     ],
   },
 ];

@@ -4,11 +4,12 @@ import type { Db } from "../db";
 import { member } from "../db/schema";
 import { logger } from "../log";
 import type { Settings } from "../settings";
-import { parseRef, type TitleRef } from "./ref";
-import type { Tmdb, TmdbMovie, TmdbShow } from "./tmdb";
+import type { TitleRef } from "./ref";
+import type { TmdbMovie, TmdbShow } from "./tmdb";
 import { SharedWork } from "../inFlight";
-import type { AnimeIds } from "./anime/ids";
 import type { Kitsu } from "./anime/kitsu";
+import type { CatalogueTmdb } from "./store/reader";
+import type { CatalogueIds } from "./store/ids";
 
 const log = logger("ratings");
 
@@ -19,6 +20,12 @@ const log = logger("ratings");
 export const CONTENT_LIMITS = ["none", "teen", "kids", "little"] as const;
 export type ContentLimit = (typeof CONTENT_LIMITS)[number];
 const MAX_AGE: Record<ContentLimit, number | null> = { none: null, teen: 14, kids: 10, little: 7 };
+
+/** A content limit's max age, or null for none. A value we don't know (shouldn't happen: writes are validated) means the strictest. */
+export function maxAgeOf(limit: string | null | undefined): number | null {
+  const l = limit ?? "none";
+  return l in MAX_AGE ? MAX_AGE[l as ContentLimit] : MAX_AGE.little;
+}
 
 /** Genres that make an unrated title safe enough to show under a limit. */
 const FAMILY_GENRES = new Set([10751, 10762, 16]); // Family, Kids (TV), Animation
@@ -65,7 +72,7 @@ export function certificationAge(raw: string, region: string): number | null {
   return UNRECOGNISED;
 }
 
-function movieCertification(m: TmdbMovie, region: string): string | null {
+export function movieCertification(m: TmdbMovie, region: string): string | null {
   const pick = (r: string) => {
     const dates = m.release_dates?.results.find((x) => x.iso_3166_1 === r)?.release_dates ?? [];
     // Prefer the theatrical rating (type 3), then any rating given.
@@ -74,69 +81,39 @@ function movieCertification(m: TmdbMovie, region: string): string | null {
   return pick(region) ?? (region !== "US" ? pick("US") : null);
 }
 
-function showCertification(s: TmdbShow, region: string): string | null {
+export function showCertification(s: TmdbShow, region: string): string | null {
   const pick = (r: string) => s.content_ratings?.results.find((x) => x.iso_3166_1 === r)?.rating || null;
   return pick(region) ?? (region !== "US" ? pick("US") : null);
-}
-
-/** TMDB's certification for a title in `region` (else the US one), and its genres. */
-async function tmdbRating(tmdb: Tmdb, type: TitleRef["type"], tmdbId: number, region: string): Promise<{ certification: string | null; genres: number[] }> {
-  if (type === "movie") {
-    const m = await tmdb.movie(tmdbId);
-    return { certification: movieCertification(m, region), genres: m.genres.map((g) => g.id) };
-  }
-  const s = await tmdb.show(tmdbId);
-  return { certification: showCertification(s, region), genres: s.genres.map((g) => g.id) };
 }
 
 /**
  * Kitsu's age ratings, as the youngest age each allows. Kitsu has no PG-13: its PG covers
  * what MAL rates PG-13 too, so it counts as 13. R18 is adult content: it never fits a limit.
  */
-const KITSU_AGES: Record<string, number> = { G: 0, PG: 13, R: 17, R18: UNRECOGNISED };
+export const KITSU_AGES: Record<string, number> = { G: 0, PG: 13, R: 17, R18: UNRECOGNISED };
 
-export interface AnimeRatingSources {
-  ids: AnimeIds;
-  kitsu?: Kitsu;
-  tmdb: Tmdb;
-  region: string;
-}
-
-/**
- * An AniList title's rating: Kitsu's age rating, through Fribb's ids, else TMDB's
- * certification for the title Fribb maps it to. `age` is null when neither knows.
- */
-export async function animeRating(type: TitleRef["type"], anilistId: number, src: AnimeRatingSources): Promise<{ certification: string | null; age: number | null }> {
-  const none = { certification: null, age: null };
-  await src.ids.ready().catch(() => {});
-  const entry = src.ids.anilist(anilistId);
-  if (!entry) return none;
-  if (entry.kitsuId && src.kitsu) {
-    // Kitsu unreachable: thrown, not answered from TMDB (often missing or milder for
-    // anime), so the title stays hidden under a limit and isn't remembered as rated.
-    const rating = await src.kitsu.ageRating(entry.kitsuId);
-    if (rating) return { certification: rating, age: KITSU_AGES[rating.toUpperCase()] ?? UNRECOGNISED };
-  }
-  // Fribb sometimes maps a film to a TMDB show (or a special to a film): either will do.
-  const tmdb: [TitleRef["type"], number | undefined] =
-    type === "movie" ? (entry.tmdbMovie ? ["movie", entry.tmdbMovie] : ["show", entry.tmdbTv]) : entry.tmdbTv ? ["show", entry.tmdbTv] : ["movie", entry.tmdbMovie];
-  const { certification } = tmdb[1] ? await tmdbRating(src.tmdb, tmdb[0], tmdb[1], src.region) : { certification: null };
-  return { certification, age: certification ? certificationAge(certification, src.region) : null };
+/** What a title's rating says: the youngest age it allows (null: unrated), its genres, and whether unrated means hidden. */
+export interface TitleRating {
+  age: number | null;
+  genres: number[];
+  /** An anime site's title: unrated isn't safe by its genres (they're its own, not TMDB's). */
+  strict: boolean;
 }
 
 /** Applies a profile's content limit to catalog lists, detail pages and playback. */
 export class ContentFilter {
   /** Ratings looked up, by title and region (failures aren't kept). */
-  private ages = new SharedWork<string, { age: number | null; genres: number[] }>({ remember: true, max: 5_000 });
+  private ages = new SharedWork<string, TitleRating>({ remember: true, max: 5_000 });
 
   constructor(
     private readonly db: Db,
     /** The household whose members' limits apply. */
     private readonly organizationId: string,
-    private readonly tmdb: Tmdb,
+    private readonly tmdb: CatalogueTmdb,
+    private readonly ids: CatalogueIds,
     private readonly settings: () => Settings,
-    /** For AniList titles' ratings (see `animeRating`); without it they're hidden under a limit. */
-    private readonly anime?: { ids: AnimeIds; kitsu?: Kitsu },
+    /** Anime's age ratings; without it, an anime site's title is hidden under a limit unless the catalogue has a rating for it. */
+    private readonly kitsu?: Kitsu,
   ) {}
 
   /** Max age for a profile, or null when it has no limit. */
@@ -145,9 +122,7 @@ export class ContentFilter {
       .select({ limit: member.contentLimit })
       .from(member)
       .where(and(eq(member.userId, userId), eq(member.organizationId, this.organizationId)));
-    const limit = row?.limit ?? "none";
-    // A value we don't know (shouldn't happen: writes are validated) means the strictest limit.
-    return limit in MAX_AGE ? MAX_AGE[limit as ContentLimit] : MAX_AGE.little;
+    return maxAgeOf(row?.limit);
   }
 
   async allowed(userId: string, ref: TitleRef): Promise<boolean> {
@@ -161,8 +136,8 @@ export class ContentFilter {
     if (!(await this.allowed(userId, ref))) throw new HTTPException(403, { message: "This title isn't available to this account." });
   }
 
-  /** Keeps only cards the profile may see (by their `ref`). Lookups are cached, a few at a time. */
-  async filter<T extends { ref: string }>(userId: string, cards: T[]): Promise<T[]> {
+  /** Keeps only cards the profile may see (by their `ref`, a catalogue id). Lookups are cached, a few at a time. */
+  async filter<T extends { ref: string; type: TitleRef["type"] }>(userId: string, cards: T[]): Promise<T[]> {
     const maxAge = await this.maxAge(userId);
     if (maxAge === null || cards.length === 0) return cards;
     const keep = new Array<boolean>(cards.length).fill(false);
@@ -170,44 +145,51 @@ export class ContentFilter {
     const worker = async () => {
       while (next < cards.length) {
         const i = next++;
-        const ref = parseRef(cards[i]!.ref);
-        keep[i] = ref ? await this.fits(maxAge, ref) : false;
+        keep[i] = await this.fits(maxAge, { id: cards[i]!.ref, type: cards[i]!.type });
       }
     };
     await Promise.all(Array.from({ length: Math.min(8, cards.length) }, worker));
     return cards.filter((_, i) => keep[i]);
   }
 
-  private async fits(maxAge: number, ref: TitleRef): Promise<boolean> {
-    const { type, id } = ref;
+  protected async fits(maxAge: number, ref: TitleRef): Promise<boolean> {
     try {
-      // AniList titles: Kitsu's or TMDB's rating (see `animeRating`); unknown is hidden.
-      if (ref.source === "anilist") {
-        const { age } = await this.rating(ref);
-        return age !== null && age <= maxAge;
-      }
-      const { age, genres } = await this.rating(ref);
+      const { age, genres, strict } = await this.rating(ref);
       if (age !== null) return age <= maxAge;
-      // Unrated: only family/kids/animation, and never horror.
-      return genres.some((g) => FAMILY_GENRES.has(g)) && !genres.includes(HORROR);
+      // Unrated: only family/kids/animation, and never horror; an anime site's title, never.
+      return !strict && genres.some((g) => FAMILY_GENRES.has(g)) && !genres.includes(HORROR);
     } catch (err) {
       // When in doubt under a limit, hide it.
-      log.warn(`Couldn't rate ${ref.source} ${type} ${id}`, err);
+      log.warn(`Couldn't rate ${ref.type} ${ref.id}`, err);
       return false;
     }
   }
 
-  private rating(ref: TitleRef) {
+  /**
+   * A title's rating, from the catalogue: its certification in the household's region
+   * (else the US one). A title TMDB lists but hasn't rated may have Kitsu's age rating, if
+   * it's anime; a title only the anime sites list goes by Kitsu's first (TMDB's ratings,
+   * where it has them, are often missing or milder for anime).
+   */
+  private rating(ref: TitleRef): Promise<TitleRating> {
     const region = this.settings().region;
-    const key = `${ref.source}:${ref.type}:${ref.id}:${region}`;
-    return this.ages.get(key, async () => {
-      if (ref.source === "anilist") {
-        if (!this.anime) return { age: null, genres: [] };
-        const { age } = await animeRating(ref.type, ref.id, { ...this.anime, tmdb: this.tmdb, region });
-        return { age, genres: [] };
-      }
-      const { certification, genres } = await tmdbRating(this.tmdb, ref.type, ref.id, region);
-      return { age: certification ? certificationAge(certification, region) : null, genres };
+    return this.ages.get(`${ref.id}:${region}`, async () => {
+      const t = await this.tmdb.title(ref.id);
+      const certification = t.media_type === "movie" ? movieCertification(t, region) : showCertification(t, region);
+      const genres = t.genres.map((g) => g.id);
+      const certified = certification ? certificationAge(certification, region) : null;
+      if (t.id > 0) return { age: certified ?? (await this.kitsuAge(ref.id).catch(() => null)), genres, strict: false };
+      // Kitsu unreachable: thrown, so the title stays hidden under a limit and isn't remembered as rated.
+      return { age: (await this.kitsuAge(ref.id)) ?? certified, genres, strict: true };
     });
+  }
+
+  /** Kitsu's age rating for a title, by the first Kitsu entry linked to it; null when there's none. */
+  private async kitsuAge(titleId: string): Promise<number | null> {
+    if (!this.kitsu) return null;
+    const [entry] = await this.ids.entries(titleId, "kitsu");
+    if (!entry) return null;
+    const rating = await this.kitsu.ageRating(entry.id);
+    return rating ? (KITSU_AGES[rating.toUpperCase()] ?? UNRECOGNISED) : null;
   }
 }

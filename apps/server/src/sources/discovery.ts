@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { type AnimeIds, kitsuEpisode, tmdbEpisodeOf } from "../catalog/anime/ids";
 import { runtime } from "#runtime";
-import type { Tmdb } from "../catalog/tmdb";
+import type { CatalogueIds, TitleLinks } from "../catalog/store/ids";
 import type { FileRow, Library } from "../library";
 import { logger } from "../log";
 import { parseFileName, type ParsedName } from "../media/parse";
@@ -20,7 +19,7 @@ export { isInfoHash, parseSize } from "./addons";
 const log = logger("discovery");
 
 /** A title's search, as discovery remembers it. */
-const releasesKey = (t: DiscoveryTarget) => `${t.source}:${t.mediaType}:${t.titleId}:${t.season ?? ""}:${t.episode ?? ""}`;
+const releasesKey = (t: DiscoveryTarget) => `${t.mediaType}:${t.titleId}:${t.season ?? ""}:${t.episode ?? ""}`;
 const RELEASE_TTL_MS = 20 * 60_000;
 /** Lookups kept at once (each is a few KB of releases). */
 const RELEASE_CACHE_MAX = 300;
@@ -32,6 +31,14 @@ const STRAGGLER_GRACE_MS = 3_000;
 
 /** The movie or episode releases are looked for. */
 export type DiscoveryTarget = TitleTarget;
+
+/** A title's ids on other sites, which add-ons are asked by. */
+export interface DiscoveryIds {
+  /** The title's own ids (IMDb's, TMDB's, Kitsu's for a film), its details brought in first. */
+  links(titleId: string): Promise<TitleLinks | undefined>;
+  /** An episode's entry and number on an anime site that lists the season on its own. */
+  episodeOn: CatalogueIds["episodeOn"];
+}
 
 /**
  * A release found by a scraper, not (yet) in the library: a torrent (keyed by its info-hash),
@@ -89,15 +96,13 @@ export class Discovery {
   private scraperDown = new Map<string, number>();
 
   constructor(
-    private readonly tmdb: Tmdb,
+    private readonly ids: DiscoveryIds,
     private readonly library: Library,
     private readonly settings: () => Settings,
     private readonly torbox: () => TorboxClient | null,
     private readonly fetchImpl: typeof fetch = globalFetch,
     /** Told about every torrent discovery adds, so housekeeping can remove it later. */
     private readonly onAdded: (torrentId: number, hash: string, name?: string) => void = () => {},
-    /** Anime id list, for asking add-ons by Kitsu id (much better anime coverage). */
-    private readonly animeIds?: AnimeIds,
     /** Asked before anything is added to TorBox; throws to refuse (the household's daily limit). */
     private readonly allowAdd: () => Promise<void> = async () => {},
     /** The household's Stremio add-ons (the server's Torrentio until it sets up its own). */
@@ -199,7 +204,7 @@ export class Discovery {
       const release = (await this.releases(target)).find((r) => r.hash === hash);
       const magnet = new URLSearchParams({ xt: `urn:btih:${hash}` });
       if (release) magnet.set("dn", release.title);
-      // Already in the account (added in TorBox itself, not synced yet)? Use it, and don't
+      // Already in the account (added in TorBox itself)? Use it, and don't
       // record it as ours: housekeeping must never remove the user's own torrents.
       const owned = (await client.list("torrents")).find((t) => t.hash?.toLowerCase() === hash);
       if (owned) {
@@ -261,7 +266,7 @@ export class Discovery {
     });
     const t = targetRef(target);
     if (target.mediaType === "movie") await this.library.setManualMatch(row.id, t, undefined, undefined, "matched");
-    else await this.library.setManualMatch(row.id, t, target.source === "anilist" ? 1 : target.season, target.episode, "matched");
+    else await this.library.setManualMatch(row.id, t, target.season, target.episode, "matched");
     return { status: "ready", fileId: row.id };
   }
 
@@ -272,7 +277,7 @@ export class Discovery {
    */
   private async assignMatches(rows: FileRow[], target: DiscoveryTarget, fileName?: string) {
     // Never relabel a file that's already matched (or hand-matched) to another title.
-    rows = rows.filter((r) => !((r.matchStatus === "matched" || r.matchStatus === "manual") && r.titleId !== null && (r.source !== target.source || r.titleId !== target.titleId)));
+    rows = rows.filter((r) => !((r.matchStatus === "matched" || r.matchStatus === "manual") && r.titleId !== null && r.titleId !== target.titleId));
     if (target.mediaType === "movie") {
       const movies = rows.filter((r) => (JSON.parse(r.parsedJson ?? "{}") as ParsedName).kind !== "episode");
       const pick = (fileName && movies.find((r) => r.name === fileName)) || movies.sort((a, b) => b.size - a.size)[0];
@@ -282,14 +287,7 @@ export class Discovery {
     // The file the scraper pointed at is this episode, whatever its own numbering says
     // ("[Group] Frieren - 30.mkv" is TMDB S1E30); the rest match as usual.
     const show = targetRef(target);
-    let pointed = fileName ? rows.find((r) => r.name === fileName) : undefined;
-    // An AniList episode's release: the scraper's file, or the torrent's only video. The
-    // rest are left to the anime matcher (their numbering may not be AniList's).
-    if (target.source === "anilist") {
-      pointed ??= rows.length === 1 ? rows[0] : undefined;
-      if (pointed) await this.library.setManualMatch(pointed.id, show, 1, target.episode, "matched");
-      return;
-    }
+    const pointed = fileName ? rows.find((r) => r.name === fileName) : undefined;
     if (pointed) await this.library.setManualMatch(pointed.id, show, target.season, target.episode, "matched");
     for (const row of rows) {
       if (row === pointed) continue;
@@ -304,7 +302,6 @@ export class Discovery {
   private pickFile(rows: FileRow[], target: DiscoveryTarget): FileRow | undefined {
     const matching = rows.filter(
       (r) =>
-        r.source === target.source &&
         r.titleId === target.titleId &&
         (target.mediaType === "movie" ? r.mediaType === "movie" : r.mediaType === "episode" && r.season === target.season && r.episode === target.episode),
     );
@@ -346,10 +343,9 @@ export class Discovery {
   }
 
   private async search(target: DiscoveryTarget, cacheKey: string): Promise<{ releases: Release[]; partial: boolean }> {
-    // Scrapers are asked by IMDb id (looked up on TMDB) and, for anime, by Kitsu id. An
-    // AniList title's TMDB title and numbering come from the anime id list.
-    const tmdbTarget = target.source === "anilist" ? await this.tmdbTargetOf(target).catch(() => null) : target;
-    const [imdbId, kitsu] = await Promise.all([tmdbTarget ? this.imdbId(tmdbTarget) : null, this.kitsuId(target).catch(() => null)]);
+    // Scrapers are asked by IMDb id and, for anime, by Kitsu id.
+    const [imdbId, kitsu] = await Promise.all([this.imdbId(target), this.kitsuId(target).catch(() => null)]);
+    const tmdbTarget = imdbId ? target : null;
     if (!imdbId && !kitsu) return { releases: [], partial: false };
     const settings = this.settings();
     const client = this.torbox();
@@ -406,7 +402,7 @@ export class Discovery {
 
     // Releases found by IMDb id are checked against TMDB's numbering; Kitsu's are the episode.
     // Torrents need TorBox to play; links play from their add-on.
-    let releases = [...byHash.values()].filter((r) => relevant(r, tmdbTarget ?? target));
+    let releases = [...byHash.values()].filter((r) => relevant(r, target));
     // A link is as ready as its add-on says.
     releases = releases.map((r) => (r.link ? { ...r, cached: r.addonCached === true } : r));
     // Fill in cache state for releases TorBox's search didn't report on.
@@ -429,9 +425,8 @@ export class Discovery {
    * TMDB's numbering) and, for anime, Kitsu ("kitsu:<id>[:<episode>]"). Either may be null.
    */
   async stremioIds(target: DiscoveryTarget): Promise<{ imdb: string | null; kitsu: string | null }> {
-    const tmdbTarget = target.source === "anilist" ? await this.tmdbTargetOf(target).catch(() => null) : target;
-    const [imdbId, kitsu] = await Promise.all([tmdbTarget ? this.imdbId(tmdbTarget).catch(() => null) : null, this.kitsuId(target).catch(() => null)]);
-    const imdb = imdbId && tmdbTarget ? (tmdbTarget.mediaType === "movie" ? imdbId : `${imdbId}:${tmdbTarget.season}:${tmdbTarget.episode}`) : null;
+    const [imdbId, kitsu] = await Promise.all([this.imdbId(target).catch(() => null), this.kitsuId(target).catch(() => null)]);
+    const imdb = imdbId ? (target.mediaType === "movie" ? imdbId : `${imdbId}:${target.season}:${target.episode}`) : null;
     return { imdb, kitsu };
   }
 
@@ -445,50 +440,26 @@ export class Discovery {
     }
   }
 
-  private async imdbId(target: DiscoveryTarget): Promise<string | null> {
-    if (target.source !== "tmdb") return null;
-    if (target.mediaType === "movie") {
-      const m = await this.tmdb.movie(target.titleId);
-      return m.imdb_id ?? m.external_ids?.imdb_id ?? null;
-    }
-    return (await this.tmdb.show(target.titleId)).external_ids?.imdb_id ?? null;
-  }
-
   /**
-   * An AniList target as TMDB's title and numbering, where the anime id list maps it
-   * (Frieren S2's episode 2 is TMDB S1E30), else null.
+   * The title's IMDb id, for a title TMDB has. Add-ons asked by IMDb id number seasons as
+   * IMDb does: TMDB's for most shows, and for an anime usually its release seasons, as the
+   * catalogue numbers them. An anime only the anime sites list has none.
    */
-  private async tmdbTargetOf(target: DiscoveryTarget): Promise<DiscoveryTarget | null> {
-    if (!this.animeIds) return null;
-    await this.animeIds.ready();
-    const entry = this.animeIds.anilist(target.titleId);
-    if (target.mediaType === "movie") return entry?.tmdbMovie ? { source: "tmdb", mediaType: "movie", titleId: entry.tmdbMovie } : null;
-    if (!entry?.tmdbTv || target.episode === undefined) return null;
-    const seasons = entry.tmdbSeason === undefined ? (await this.tmdb.show(entry.tmdbTv)).seasons.map((s) => ({ season: s.season_number, episodes: s.episode_count })) : [];
-    const at = tmdbEpisodeOf(entry, target.episode, seasons);
-    return at ? { source: "tmdb", mediaType: "episode", titleId: entry.tmdbTv, season: at.season, episode: at.episode } : null;
+  private async imdbId(target: DiscoveryTarget): Promise<string | null> {
+    const links = await this.ids.links(target.titleId);
+    return links?.tmdb && links.imdb ? links.imdb : null;
   }
 
   /** "kitsu:<id>" / "kitsu:<id>:<episode>" for anime titles, else null. */
   private async kitsuId(target: DiscoveryTarget): Promise<string | null> {
-    if (!this.animeIds) return null;
-    await this.animeIds.ready();
-    // Kitsu, like AniList, has an entry per season or cour: the episode number carries over.
-    if (target.source === "anilist") {
-      const id = this.animeIds.anilist(target.titleId)?.kitsuId;
-      if (!id) return null;
-      return target.mediaType === "movie" ? `kitsu:${id}` : `kitsu:${id}:${target.episode}`;
-    }
     if (target.mediaType === "movie") {
-      const id = this.animeIds.movie(target.titleId)?.kitsuId;
+      const id = (await this.ids.links(target.titleId))?.kitsu;
       return id ? `kitsu:${id}` : null;
     }
-    const entries = this.animeIds.show(target.titleId);
-    if (!entries.length) return null;
-    const show = await this.tmdb.show(target.titleId);
-    const seasons = show.seasons.map((s) => ({ season: s.season_number, episodes: s.episode_count }));
-    const at = kitsuEpisode(entries, target.season!, target.episode!, seasons);
-    return at ? `kitsu:${at.kitsuId}:${at.episode}` : null;
+    if (target.season === undefined || target.episode === undefined) return null;
+    // Kitsu has an entry per season or cour: the episode is numbered within it.
+    const at = await this.ids.episodeOn(target.titleId, "kitsu", target.season, target.episode);
+    return at ? `kitsu:${at.id}:${at.episode}` : null;
   }
 
   /** `id` is an IMDb id (episodes get ":S:E" added) or a ready "kitsu:…" id. */

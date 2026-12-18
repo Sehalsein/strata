@@ -5,11 +5,10 @@ import type { Rating } from "../db/schema";
 import type { PlayRequest } from "../playback/service";
 import type { PlayReportDevice, PlayReportInput } from "../playback/reports";
 import type { DiscoveryTarget } from "../sources/discovery";
-import { targetRef, tmdbRef, type TitleRef, type TitleTarget } from "./ref";
-import { parseBecauseRowId, type BrowseList, type Shelf, type TitleCard, type TitleType } from "./service";
+import { targetRef, type TitleRef, type TitleTarget } from "./ref";
+import { parseBecauseRowId, type BrowseList, type CatalogService, type Shelf, type TitleCard, type TitleType } from "./service";
 import type { PageId } from "./pageLayouts";
-
-const notFound = () => new HTTPException(404, { message: "Title not found" });
+import { maxAgeOf } from "./contentRating";
 
 /**
  * One person's view of their household's catalog: pages, titles, sources, playback and
@@ -20,32 +19,73 @@ export class Viewer {
   constructor(
     private readonly household: Household,
     readonly userId: string,
-  ) {}
+    /** Through the v2 API: its catalog and calendar (the same answers, read faster). */
+    private readonly v2 = false,
+    /** The profile's content limit, when the request already read it. */
+    contentLimit?: string | null,
+  ) {
+    if (contentLimit !== undefined) this.maxAge = Promise.resolve(maxAgeOf(contentLimit));
+  }
+
+  private get catalog(): CatalogService {
+    return this.v2 ? this.household.catalogV2 : this.household.catalog;
+  }
 
   home(): Promise<Shelf[]> {
-    return this.household.catalog.home(this.userId).then((s) => this.shelves(s));
+    return this.catalog.home(this.userId).then((s) => this.shelves(s));
   }
 
   /** Home's rails that are the same for everyone: the hero, new and trending. */
   homeCatalog(): Promise<Shelf[]> {
-    return this.household.catalog.homeCatalog().then((s) => this.shelves(s));
+    return this.catalog.homeCatalog().then((s) => this.shelves(s));
   }
 
   /** Continue Watching, Up Next and My List. */
   homeProfile(): Promise<Shelf[]> {
-    return this.household.catalog.homeProfile(this.userId).then((s) => this.shelves(s));
+    return this.catalog.homeProfile(this.userId).then((s) => this.shelves(s));
+  }
+
+  // MARK: - The v2 API
+
+  /** `GET /api/v2/rails`: Home's rails (no type), or a tab's, with this person's content limit. */
+  rails(type?: "movie" | "show" | "anime"): Promise<Shelf[]> {
+    return this.household.catalogV2.rails(this.userId, type).then((s) => this.shelves(s));
+  }
+
+  /** `GET /api/v2/rails/{key}`: one rail in full, or null. */
+  async rail(key: string): Promise<Shelf | null> {
+    // A "Because you watched" rail is named for its title: one above the limit isn't shown, not even by name.
+    if (key.startsWith("me:because:")) {
+      const ref = await this.household.ids.ref(key.slice("me:because:".length));
+      if (!ref) return null;
+      await this.assertAllowed(ref);
+    }
+    const shelf = await this.household.catalogV2.rail(this.userId, key);
+    if (!shelf) return null;
+    return (await this.shelves([shelf]))[0] ?? { ...shelf, items: [] };
+  }
+
+  /** `GET /api/v2/genres?type=`: the genres a type's pages offer. */
+  genreList(type: "movie" | "show" | "anime") {
+    return this.household.catalogV2.genreList(type);
+  }
+
+  /** `GET /api/v2/genres/{id}?type=`: a genre's rails; null for a genre the catalogue hasn't got. */
+  async genreRails(type: "movie" | "show" | "anime", id: string): Promise<Shelf[] | null> {
+    const shelves = await this.household.catalogV2.genreRails(type, id);
+    return shelves && this.shelves(shelves);
   }
 
   genres(type: TitleType) {
-    return this.household.catalog.genres(type);
+    return this.catalog.genres(type);
   }
 
   genreShelves(type: TitleType, genreId: number): Promise<Shelf[]> {
-    return this.household.catalog.genreShelves(type, genreId).then((s) => this.shelves(s));
+    return this.catalog.genreShelves(type, genreId).then((s) => this.shelves(s));
   }
 
   showsPage(): Promise<Shelf[]> {
-    return this.household.catalog.showsPage(this.userId).then((s) => this.shelves(s));
+    return this.catalog.showsPage(this.userId).then((s) => this.shelves(s));
   }
 
   /** One row of a page in full ("See all"), with this person's content limit; null for a row it doesn't have. */
@@ -54,113 +94,88 @@ export class Viewer {
     if (rowId.startsWith("because:")) {
       const seed = parseBecauseRowId(rowId);
       if (!seed) return null;
-      await this.assertAllowed(tmdbRef(seed.type, seed.id));
+      await this.assertAllowed(seed);
     }
-    const shelf = await this.household.catalog.rowList(page, rowId, this.userId);
+    const shelf = await this.catalog.rowList(page, rowId, this.userId);
     if (!shelf) return null;
     return (await this.shelves([shelf]))[0] ?? { ...shelf, items: [] };
   }
 
   moviesPage(): Promise<Shelf[]> {
-    return this.household.catalog.moviesPage(this.userId).then((s) => this.shelves(s));
+    return this.catalog.moviesPage(this.userId).then((s) => this.shelves(s));
   }
 
   animeCategories() {
-    return this.household.catalog.animeCategories();
+    return this.catalog.animeCategories();
   }
 
   animePage(category?: string): Promise<Shelf[]> {
-    return this.household.catalog.animePage(category).then((s) => this.shelves(s));
+    return this.catalog.animePage(category).then((s) => this.shelves(s));
   }
 
   /** One of the Anime tab's lists in full, or null for one it doesn't have. */
   async animeList(id: string) {
-    const list = await this.household.catalog.animeList(id);
+    const list = await this.catalog.animeList(id);
     return list && { title: list.title, items: await this.cards(list.items) };
   }
 
   /** My List: the titles on this person's list, newest first. */
   async watchlist() {
-    return this.cards(await this.household.catalog.watchlist(this.userId));
+    return this.cards(await this.catalog.watchlist(this.userId));
   }
 
   /** Episodes of the shows on this person's list: the last week and the next month. */
   calendar() {
-    return this.household.calendar.entries(this.userId);
+    return (this.v2 ? this.household.calendarV2 : this.household.calendar).entries(this.userId);
+  }
+
+  /** v2: a person by their catalogue id; null for one the catalogue hasn't got. */
+  async personPage(personId: string) {
+    const person = await this.household.catalogV2.personPage(personId);
+    return person && { ...person, movies: await this.cards(person.movies), shows: await this.cards(person.shows) };
   }
 
   async person(id: number) {
-    const person = await this.household.catalog.person(id);
+    const person = await this.catalog.person(id);
     return { ...person, movies: await this.cards(person.movies), shows: await this.cards(person.shows) };
   }
 
   async browse(type: TitleType, list: BrowseList) {
-    return this.cards(await this.household.catalog.browse(type, list));
+    return this.cards(await this.catalog.browse(type, list));
   }
 
   async search(query: string) {
-    return this.cards(await this.household.catalog.search(query));
+    return this.cards(await this.catalog.search(query));
   }
 
-  async movie(id: number) {
-    await this.assertAllowed(tmdbRef("movie", id));
-    const movie = await this.household.catalog.movie(this.userId, id);
-    return { ...movie, recommendations: await this.cards(movie.recommendations) };
+  async movie(ref: TitleRef) {
+    await this.assertAllowed(ref);
+    const movie = await this.catalog.movie(this.userId, ref);
+    return { ...movie, recommendations: await this.cards(movie.recommendations), related: await this.cards(movie.related) };
   }
 
-  async show(id: number) {
-    await this.assertAllowed(tmdbRef("show", id));
-    const show = await this.household.catalog.show(this.userId, id);
-    return { ...show, recommendations: await this.cards(show.recommendations) };
+  async show(ref: TitleRef) {
+    await this.assertAllowed(ref);
+    const show = await this.catalog.show(this.userId, ref);
+    return { ...show, recommendations: await this.cards(show.recommendations), related: await this.cards(show.related) };
   }
 
-  async season(showId: number, season: number) {
-    await this.assertAllowed(tmdbRef("show", showId));
-    return this.household.catalog.season(this.userId, showId, season);
+  /** A title's page, a film's or a show's. */
+  title(ref: TitleRef) {
+    return ref.type === "movie" ? this.movie(ref) : this.show(ref);
   }
 
-  /** A title's page by its ref: TMDB's or AniList's, in the same shape. */
-  async title(ref: TitleRef) {
-    if (ref.source === "anilist") {
-      // Limits are per AniList entry: the ref asked for, and the show it opens (its first season).
-      const show = await this.anilistShow(ref);
-      await this.assertAllowed(ref);
-      if (show.id !== ref.id) await this.assertAllowed(show);
-      const page = await this.household.catalog.anilistTitle(this.userId, ref);
-      if (!page) throw notFound();
-      const extras = { recommendations: await this.cards(page.recommendations), related: await this.cards(page.related) };
-      if (page.type !== "show" || !(await this.limited())) return { ...page, ...extras };
-      // Its later seasons are entries of their own: the ones above the limit are left out.
-      const ids = await this.household.animeIds();
-      const seasons = (await Promise.all(page.seasons.map(async (s) => {
-        const entry = ids.seasonEntry(show.id, s.season);
-        return entry && (await this.household.content.allowed(this.userId, { ...show, id: entry })) ? [s] : [];
-      }))).flat();
-      const upNext = page.upNext && seasons.some((s) => s.season === page.upNext!.season) ? page.upNext : null;
-      return { ...page, ...extras, seasons, upNext };
-    }
-    return ref.type === "movie" ? this.movie(ref.id) : this.show(ref.id);
-  }
-
-  /** A season of a show by its ref, like `title`. An AniList show's season N is its season-N entry. */
+  /** A season of a show. */
   async titleSeason(ref: TitleRef, season: number) {
     if (ref.type !== "show") throw new HTTPException(404, { message: "Movies have no seasons" });
-    if (ref.source === "anilist") {
-      // The show, and the season's own entry: each is rated on its own.
-      const show = await this.anilistShow(ref);
-      const entry = (await this.household.animeIds()).seasonEntry(show.id, season);
-      for (const id of new Set([ref.id, show.id, ...(entry ? [entry] : [])])) await this.assertAllowed({ ...show, id });
-      const page = await this.household.catalog.anilistSeason(this.userId, ref, season);
-      if (!page) throw new HTTPException(404, { message: "Season not found" });
-      return page;
-    }
-    return this.season(ref.id, season);
+    await this.assertAllowed(ref);
+    return this.catalog.season(this.userId, ref, season);
   }
 
   /** The library's copies of a title (instant). */
   async sources(target: TitleTarget) {
     await this.assertAllowed(targetRef(target));
-    const [items, picked] = await Promise.all([this.household.catalog.sources(target), this.household.pickedSource(this.userId, target)]);
+    const [items, picked] = await Promise.all([this.catalog.sources(target), this.household.pickedSource(this.userId, target)]);
     return picked ? items.map((c) => (c.id === picked ? { ...c, picked: true } : c)) : items;
   }
 
@@ -196,7 +211,7 @@ export class Viewer {
   async setPick(target: TitleTarget, candidateId: string | null) {
     await this.assertAllowed(targetRef(target));
     if (candidateId === null) return this.household.setPick(this.userId, target, null);
-    const candidate = (await this.household.catalog.sources(target)).find((c) => c.id === candidateId);
+    const candidate = (await this.catalog.sources(target)).find((c) => c.id === candidateId);
     if (candidate) await this.household.setPick(this.userId, target, candidate);
   }
 
@@ -238,18 +253,18 @@ export class Viewer {
   /** Thumbs down, up or love (null: no rating). Only for titles this person may see. */
   async rate(ref: TitleRef, rating: Rating | null) {
     if (rating) await this.assertAllowed(ref);
-    await this.household.catalog.rate(this.userId, ref, rating);
+    await this.catalog.rate(this.userId, ref, rating);
   }
 
   /** What this person watched, newest first, a page at a time. */
   async history(opts: { before?: number; limit?: number } = {}) {
-    const page = await this.household.catalog.history(this.userId, opts);
+    const page = await this.catalog.history(this.userId, opts);
     return { ...page, items: await this.cards(page.items) };
   }
 
   /** This person's watching in numbers. */
   async stats() {
-    const stats = await this.household.catalog.stats(this.userId);
+    const stats = await this.catalog.stats(this.userId);
     return { ...stats, topShows: await this.cards(stats.topShows) };
   }
 
@@ -273,29 +288,28 @@ export class Viewer {
 
   private maxAge?: Promise<number | null>;
 
+  /** Content limits: v2's are judged from the catalogue alone. */
+  private get content() {
+    return this.v2 ? this.household.contentV2 : this.household.content;
+  }
+
   private limited(): Promise<boolean> {
-    this.maxAge ??= this.household.content.maxAge(this.userId);
+    this.maxAge ??= this.content.maxAge(this.userId);
     return this.maxAge.then((age) => age !== null);
   }
 
-  /** An AniList show by its first season, whichever season's ref was given (see `AnimeIds.seasons`). */
-  private async anilistShow(ref: TitleRef): Promise<TitleRef> {
-    if (ref.type !== "show") return ref;
-    return { ...ref, id: (await this.household.animeIds()).showOf(ref.id).id };
-  }
-
   private async assertAllowed(ref: TitleRef) {
-    if (await this.limited()) await this.household.content.assertAllowed(this.userId, ref);
+    if (await this.limited()) await this.content.assertAllowed(this.userId, ref);
   }
 
-  private async cards<T extends { ref: string }>(cards: T[]): Promise<T[]> {
-    return (await this.limited()) ? this.household.content.filter(this.userId, cards) : cards;
+  private async cards<T extends { ref: string; type: TitleType }>(cards: T[]): Promise<T[]> {
+    return (await this.limited()) ? this.content.filter(this.userId, cards) : cards;
   }
 
   /**
    * Drops titles above the limit, and shelves left empty. An add-on's own poster is shown
-   * only without a limit: under one, every card shows TMDB's, so what the profile sees is
-   * the title the limit judged.
+   * only without a limit: under one, every card shows the catalogue's, so what the profile
+   * sees is the title the limit judged.
    */
   private async shelves(shelves: Shelf[]): Promise<Shelf[]> {
     const limited = await this.limited();
@@ -316,8 +330,8 @@ export class Viewer {
   private async fileAllowed(fileId: number): Promise<boolean> {
     if (!(await this.limited())) return true;
     const file = await this.household.library.get(fileId);
-    if (!file?.mediaType || file.titleId == null) return false;
-    return this.household.content.allowed(this.userId, targetRef({ source: file.source, mediaType: file.mediaType, titleId: file.titleId }));
+    if (!file?.mediaType || !file.titleId) return false;
+    return this.content.allowed(this.userId, targetRef({ mediaType: file.mediaType, titleId: file.titleId }));
   }
 
   private async assertFile(fileId: number) {

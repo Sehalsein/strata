@@ -1,5 +1,3 @@
-import { formatRef, targetRef, type TitleSource } from "./ref";
-
 /**
  * A person's watching in numbers, from their progress rows: time watched, films and
  * episodes finished, by month, and the shows they watched most. Pure: the catalog adds
@@ -12,8 +10,8 @@ import { formatRef, targetRef, type TitleSource } from "./ref";
 /** One progress row, as far as stats care. */
 export interface StatsRow {
   mediaType: "movie" | "episode";
-  source: TitleSource;
-  titleId: number;
+  /** The movie, or the episode's show (catalogue ids). */
+  titleId: string;
   positionMs: number;
   durationMs: number;
   completed: boolean;
@@ -37,10 +35,10 @@ export interface WatchStats {
   thisYear: StatsTotals & { year: number };
   /** The last 12 months, oldest first: "2026-11". */
   byMonth: { month: string; minutes: number }[];
-  /** Shows by time watched, most first (refs; the catalog makes the cards). */
-  topShows: { ref: string; minutes: number; episodes: number }[];
+  /** Shows by time watched, most first (the catalog makes the cards). */
+  topShows: { titleId: string; minutes: number; episodes: number }[];
   /** Titles by time watched, most first: what the genres are drawn from. */
-  topTitles: { ref: string; minutes: number }[];
+  topTitles: { titleId: string; minutes: number }[];
 }
 
 /** How much of a row was watched: all of it once finished. */
@@ -59,7 +57,7 @@ function totals(rows: StatsRow[]): StatsTotals {
       if (r.completed) movies++;
     } else {
       if (r.completed) episodes++;
-      shows.add(formatRef(targetRef(r)));
+      shows.add(r.titleId);
     }
   }
   return { minutes: Math.round(ms / MINUTE), movies, episodes, shows: shows.size };
@@ -83,11 +81,10 @@ export function watchStats(all: StatsRow[], now = Date.now(), top = 5): WatchSta
 
   const byTitle = new Map<string, { ms: number; episodes: number; show: boolean }>();
   for (const r of rows) {
-    const ref = formatRef(targetRef(r));
-    const t = byTitle.get(ref) ?? { ms: 0, episodes: 0, show: r.mediaType === "episode" };
+    const t = byTitle.get(r.titleId) ?? { ms: 0, episodes: 0, show: r.mediaType === "episode" };
     t.ms += watchedMs(r);
     if (r.mediaType === "episode" && r.completed) t.episodes++;
-    byTitle.set(ref, t);
+    byTitle.set(r.titleId, t);
   }
   const ranked = [...byTitle.entries()].sort((a, b) => b[1].ms - a[1].ms);
 
@@ -98,8 +95,8 @@ export function watchStats(all: StatsRow[], now = Date.now(), top = 5): WatchSta
     topShows: ranked
       .filter(([, t]) => t.show)
       .slice(0, top)
-      .map(([ref, t]) => ({ ref, minutes: Math.round(t.ms / MINUTE), episodes: t.episodes })),
-    topTitles: ranked.slice(0, 30).map(([ref, t]) => ({ ref, minutes: Math.round(t.ms / MINUTE) })),
+      .map(([titleId, t]) => ({ titleId, minutes: Math.round(t.ms / MINUTE), episodes: t.episodes })),
+    topTitles: ranked.slice(0, 30).map(([titleId, t]) => ({ titleId, minutes: Math.round(t.ms / MINUTE) })),
   };
 }
 

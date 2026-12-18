@@ -59,6 +59,9 @@ struct ShowDetailView: View {
         .onChange(of: detail.value?.ref) { _, id in if id != nil { heroFocus = hasPlay ? .play : .list } }
         // For a title the server looks up, Play arrives after the page: move to it then.
         .onChange(of: hasPlay) { _, hasPlay in if hasPlay, heroFocus != .play { heroFocus = .play } }
+        // Whenever focus is placed afresh (Play's button redrawn as the sources come in),
+        // Play, not the synopsis above it, which the focus engine would pick being higher.
+        .defaultFocus($heroFocus, hasPlay ? .play : .list)
         #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -76,11 +79,12 @@ struct ShowDetailView: View {
             HeroBillboard(id: show.id,
                           backdropURL: show.backdropUrl,
                           fallbackURL: show.posterUrl,
-                          eyebrow: show.availabilityLabel ?? show.remind?.text ?? String(localized: "Show", bundle: .module),
                           title: show.title,
                           logoURL: show.logoUrl,
-                          meta: [show.genres.first, show.yearRangeText, show.certification, seasonCount(show), show.ratings.tmdbStar(show.ratingText)].compactMap { $0 },
+                          // The age rating is a badge, with the picture and sound of Up Next's copy.
+                          meta: [show.genres.first, show.yearRangeText, seasonCount(show), show.ratings.tmdbStar(show.ratingText)].compactMap { $0 },
                           ratings: show.ratings.badges,
+                          specs: titleBadges(certification: show.certification, file: playOptions?.playCandidate),
                           overview: show.overview, featured: Metrics.isTV,
                           credits: [HeroCredit(String(localized: "Starring", bundle: .module), show.cast.prefix(3).map(\.name))].filter { !$0.names.isEmpty }) {
                 HeroActions {
@@ -88,7 +92,7 @@ struct ShowDetailView: View {
                     if let choice = (playOptions ?? TitleActions.libraryPlay(show)).choice {
                         // Resuming the Up Next episode: its progress rides in the button, like a movie's.
                         let resume = resumeProgress(show)
-                        PlayButton(choice.label, maxWidth: Metrics.isPadOrTV ? nil : .infinity, size: Metrics.heroControlSize,
+                        PlayButton(choice.label, maxWidth: Metrics.heroPlayWidth, size: Metrics.heroControlSize,
                                    progress: resume?.fraction, progressLabel: resume.flatMap { Formatting.remaining(ms: $0.remainingMs) }) {
                             services.play(choice, title: show.title, artworkURL: show.backdropUrl, logoURL: show.logoUrl)
                         }
@@ -97,7 +101,7 @@ struct ShowDetailView: View {
                         #endif
                     }
                 } rest: {
-                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
+                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: true, size: Metrics.heroControlSize) {
                         Task { await toggleWatchlist(show) }
                     }
                     .sensoryFeedback(.selection, trigger: listTaps)
@@ -106,13 +110,13 @@ struct ShowDetailView: View {
                     #endif
                     RateButton(ref: show.ref, rating: show.myRating)
                     if let remind = show.remind { RemindButton(ref: show.ref, reminder: remind) }
-                    // Only when the server has sources to show.
-                    if let sources = playOptions?.sources, !sources.isEmpty {
-                        GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) { showUpNextSources = true }
-                    }
-                    if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
                     #if os(iOS)
-                    ShareTitleButton(ref: show.ref, title: show.title)
+                    // The hero keeps to Play and a few buttons, as the TV app does: Share is
+                    // in the toolbar, Sources and the trailer under "More".
+                    TitleMoreMenu(onSources: hasSources ? { showUpNextSources = true } : nil, trailer: show.trailer?.youtubeURL)
+                    #else
+                    sourcesButton
+                    if let trailer = show.trailer?.youtubeURL { TrailerButton(url: trailer) }
                     #endif
                 }
             }
@@ -121,9 +125,14 @@ struct ShowDetailView: View {
             .overlay(alignment: .topLeading) { TVBackButton { dismiss() } }
             #endif
 
+            // No source for Up Next. With no Up Next (all watched), nothing is said.
+            if show.upNext != nil, let playOptions, playOptions.asked, playOptions.choice == nil {
+                AvailabilityLabel(.unavailable).padding(.horizontal, Metrics.gutter)
+            }
+
             seasonSection(show)
 
-            CastRail(cast: show.cast)
+            CastRail(people: castAndCrew(cast: show.cast, crew: show.crew), withCrew: show.crew?.isEmpty == false)
 
             VideosRail(videos: show.videos ?? [])
 
@@ -132,23 +141,34 @@ struct ShowDetailView: View {
             if !show.recommendations.isEmpty {
                 Rail(String(localized: "More Like This", bundle: .module)) {
                     ForEach(show.recommendations) { card in
-                        NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle()
+                        NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle().zoomSource(card.route)
                     }
                 }
             }
 
-            InfoGrid(rows: [
-                (String(localized: "Original Title", bundle: .module), show.anime?.originalTitle ?? ""),
-                (String(localized: "Studio", bundle: .module), show.anime?.studios.joined(separator: ", ") ?? ""),
-                (String(localized: "Status", bundle: .module), show.status ?? ""),
-                (String(localized: "Genres", bundle: .module), show.genres.joined(separator: ", ")),
-                (String(localized: "First Aired", bundle: .module), Formatting.date(show.firstAirDate)?.formatted(date: .abbreviated, time: .omitted) ?? ""),
-                (String(localized: "Rating", bundle: .module), show.ratingText.map { "\($0) / 10" } ?? ""),
-                (String(localized: "AniList score", bundle: .module), show.anime?.scoreText ?? ""),
-                (String(localized: "Next Episode", bundle: .module), show.anime?.nextEpisodeText ?? ""),
+            InfoSections(sections: [
+                InfoSection(title: String(localized: "Information", bundle: .module), rows: [
+                    (String(localized: "Original Title", bundle: .module), show.anime?.originalTitle ?? ""),
+                    (String(localized: "Studio", bundle: .module), show.anime?.studios.joined(separator: ", ") ?? ""),
+                    (String(localized: "Created by", bundle: .module), (show.crew ?? []).filter { $0.character?.contains("Creator") == true }.map(\.name).joined(separator: ", ")),
+                    (String(localized: "Status", bundle: .module), show.status ?? ""),
+                    (String(localized: "Genres", bundle: .module), show.genres.joined(separator: ", ")),
+                    (String(localized: "First Aired", bundle: .module), Formatting.date(show.firstAirDate)?.formatted(date: .abbreviated, time: .omitted) ?? ""),
+                    (String(localized: "Rated", bundle: .module), show.certification ?? ""),
+                    (String(localized: "Regions of Origin", bundle: .module), InfoSection.regions(show.regions)),
+                    (String(localized: "Rating", bundle: .module), show.ratingText.map { "\($0) / 10" } ?? ""),
+                    (String(localized: "AniList score", bundle: .module), show.anime?.scoreText ?? ""),
+                    (String(localized: "Next Episode", bundle: .module), show.anime?.nextEpisodeText ?? ""),
+                ]),
+                .languages(original: show.originalLanguage, spoken: show.spokenLanguages, file: playOptions?.playCandidate),
             ])
         }
         .padding(.bottom, Metrics.space12)
+        #if os(iOS)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { ShareTitleToolbarButton(ref: show.ref, title: show.title) }
+        }
+        #endif
         .pickerSheet(item: $sourcesFor) { episode in
             SourcePickerSheet(target: episode.target(show: show.ref), title: "\(show.title) · \(episode.code)") { candidate in
                 play(show, season: episode.season, episode: episode.episode, name: episode.name, still: episode.stillUrl, candidateId: candidate.id)
@@ -182,6 +202,15 @@ struct ShowDetailView: View {
         }
     }
 
+    /// The server has sources for Up Next to choose from.
+    private var hasSources: Bool { !(playOptions?.sources.isEmpty ?? true) }
+
+    @ViewBuilder private var sourcesButton: some View {
+        if hasSources {
+            GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: true, size: Metrics.heroControlSize) { showUpNextSources = true }
+        }
+    }
+
     @ViewBuilder private func seasonSection(_ show: ShowDetail) -> some View {
         VStack(alignment: .leading, spacing: Metrics.space4) {
             HStack {
@@ -194,18 +223,23 @@ struct ShowDetailView: View {
                 .buttonStyle(.strataGlass)
                 .tint(Theme.ink)
                 Spacer()
-                if let summary = show.orderedSeasons.first(where: { $0.season == currentSeason(show) }), summary.availableEpisodes > 0 {
-                    Text("\(summary.availableEpisodes) of \(summary.episodeCount) in library", bundle: .module).font(.stFootnote).foregroundStyle(Theme.ink3)
-                }
                 #if os(iOS)
-                if season.value?.episodes.contains(where: { $0.isAvailable && !$0.isUpcoming }) == true {
+                if season.value?.episodes.contains(where: { !$0.isUpcoming }) == true {
                     Menu {
                         Button { Task { await downloadSeason(show) } } label: {
                             Label(String(localized: "Download Season", bundle: .module), systemImage: "arrow.down.circle")
                         }
                         .disabled(queueingSeason)
                     } label: {
-                        Image(systemName: "ellipsis.circle").font(.stHeadline).foregroundStyle(Theme.ink2).frame(width: 36, height: 36).contentShape(Rectangle())
+                        // Each episode's source is a search, so a season takes a while to queue.
+                        Group {
+                            if queueingSeason {
+                                ProgressView().accessibilityLabel(Text("Finding sources", bundle: .module))
+                            } else {
+                                Image(systemName: "ellipsis.circle").font(.stHeadline).foregroundStyle(Theme.ink2)
+                            }
+                        }
+                        .frame(width: 36, height: 36).contentShape(Rectangle())
                     }
                     .accessibilityLabel(Text("Season options", bundle: .module))
                 }
@@ -488,7 +522,8 @@ struct ShowDetailView: View {
 
     private func rowState(_ e: EpisodeItem) -> Availability? {
         if e.isWatched { return .watched }
-        if e.isUpcoming || !e.isAvailable { return .unavailable }
+        // Whether one that's out has a source is only known on a tap (a search each).
+        if e.isUpcoming { return .unavailable }
         return nil
     }
 
@@ -508,28 +543,46 @@ struct ShowDetailView: View {
     }
 
     #if os(iOS)
-    /// Queues the season's episodes that are in the library and not yet downloaded, each with
-    /// the server's default source (and the device's network settings); stops at the first problem.
+    /// Queues every episode of the season that's out and not on the device yet, each from the
+    /// source a tap on it would play (the library's copy, else the first the server finds),
+    /// with the device's network settings. Episodes with no source, or whose source TorBox is
+    /// still fetching, are passed over and named; any other problem stops it.
     private func downloadSeason(_ show: ShowDetail) async {
         guard !queueingSeason, let episodes = season.value?.episodes else { return }
         queueingSeason = true
         defer { queueingSeason = false }
         let todo = episodes.filter {
-            $0.isAvailable && !$0.isUpcoming
-                && DownloadStore.shared.item(signInID: services.store.activeID, target: $0.target(show: show.ref)) == nil
+            !$0.isUpcoming && DownloadStore.shared.item(signInID: services.store.activeID, target: $0.target(show: show.ref)) == nil
         }
         guard !todo.isEmpty else {
             notice = String(localized: "This season's episodes are already downloaded or downloading.", bundle: .module)
             return
         }
         var queued = 0
+        var gettingReady: [String] = []
+        var noSource: [String] = []
+        var problem: String?
         for episode in todo {
-            let problem = await services.download(episode.target(show: show.ref), candidateId: nil, title: show.title,
-                                                  subtitle: "\(episode.code) · \(episode.name)", artworkURL: episode.stillUrl ?? show.backdropUrl)
-            if let problem { notice = problem; return }
-            queued += 1
+            guard let choice = await services.titles.play(episode, of: show.ref) else {
+                noSource.append(episode.code)
+                continue
+            }
+            switch await services.startDownload(choice.target, candidateId: choice.candidateId, title: show.title,
+                                                subtitle: "\(episode.code) · \(episode.name)", artworkURL: episode.stillUrl ?? show.backdropUrl) {
+            case .started: queued += 1
+            case .preparing: gettingReady.append(episode.code)
+            case .failed(let message): problem = message
+            }
+            if problem != nil { break }
         }
-        notice = String(localized: "Downloading \(queued) episodes. Follow them in Downloads.", bundle: .module)
+        var parts: [String] = []
+        if queued > 0 { parts.append(String(localized: "Downloading \(queued) episodes. Follow them in Downloads.", bundle: .module)) }
+        if !gettingReady.isEmpty {
+            parts.append(String(localized: "TorBox is getting \(gettingReady.formatted(.list(type: .and))) ready first. Download again in a few minutes.", bundle: .module))
+        }
+        if !noSource.isEmpty { parts.append(String(localized: "No source found for \(noSource.formatted(.list(type: .and))).", bundle: .module)) }
+        if let problem { parts.append(problem) }
+        notice = parts.joined(separator: " ")
     }
     #endif
 
@@ -547,7 +600,7 @@ struct ShowDetailView: View {
                                    candidateId: candidateId, startMs: startMs))
     }
 
-    /// An episode in the library plays; otherwise the server is asked what it can play it from.
+    /// An episode plays from the library, else from the first source the server finds.
     private func playEpisode(_ show: ShowDetail, _ episode: EpisodeItem) async {
         if episode.isUpcoming {
             notice = String(localized: "\(code(episode.season, episode.episode)) hasn't aired yet.", bundle: .module)
@@ -560,7 +613,7 @@ struct ShowDetailView: View {
         if let choice = await services.titles.play(episode, of: show.ref) {
             services.play(choice, title: show.title, artworkURL: episode.stillUrl ?? show.backdropUrl, logoURL: show.logoUrl)
         } else {
-            notice = String(localized: "\(code(episode.season, episode.episode)) isn't in your library.", bundle: .module)
+            notice = String(localized: "No source found for \(code(episode.season, episode.episode)).", bundle: .module)
         }
     }
 

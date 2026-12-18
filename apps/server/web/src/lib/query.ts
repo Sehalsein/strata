@@ -30,6 +30,7 @@ export const queryKeys = {
   info: ["info"] as const,
   me: ["auth", "me"] as const,
   status: ["admin", "status"] as const,
+  adoption: ["admin", "adoption"] as const,
   settings: ["admin", "settings"] as const,
   addons: ["admin", "addons"] as const,
   /** Home, Movies, Shows and Anime: their rows, in order. */
@@ -55,6 +56,11 @@ export const queryKeys = {
   torboxAccount: ["admin", "torbox", "account"] as const,
   updateStatus: ["admin", "update"] as const,
   fs: (path: string | undefined) => ["admin", "fs", path ?? ""] as const,
+  catalogueAll: ["admin", "catalogue"] as const,
+  catalogueSearch: (params: { q?: string; source?: string; kind?: string; page?: number }) => ["admin", "catalogue", "search", params] as const,
+  catalogueTitle: (id: string) => ["admin", "catalogue", "title", id] as const,
+  catalogueEpisodes: (seasonId: string) => ["admin", "catalogue", "episodes", seasonId] as const,
+  catalogueGrouping: (id: string) => ["admin", "catalogue", "grouping", id] as const,
 };
 
 /**

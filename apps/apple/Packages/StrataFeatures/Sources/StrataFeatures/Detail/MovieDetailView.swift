@@ -39,6 +39,9 @@ struct MovieDetailView: View {
         .onChange(of: detail.value?.ref) { _, id in if id != nil { heroFocus = hasPlay ? .play : .list } }
         // For a title the server looks up, Play arrives after the page: move to it then.
         .onChange(of: hasPlay) { _, hasPlay in if hasPlay, heroFocus != .play { heroFocus = .play } }
+        // Whenever focus is placed afresh (Play's button redrawn as the sources come in),
+        // Play, not the synopsis above it, which the focus engine would pick being higher.
+        .defaultFocus($heroFocus, hasPlay ? .play : .list)
         #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -55,12 +58,12 @@ struct MovieDetailView: View {
             HeroBillboard(id: movie.id,
                           backdropURL: movie.backdropUrl,
                           fallbackURL: movie.posterUrl,
-                          eyebrow: movie.availabilityLabel ?? movie.remind?.text ?? String(localized: "Movie", bundle: .module),
                           title: movie.title,
                           logoURL: movie.logoUrl,
-                          meta: [movie.genres.first, movie.yearText, movie.runtimeText, movie.certification, movie.ratings.tmdbStar(movie.ratingText)].compactMap { $0 },
-                          badges: movie.sources.first?.specLabels.prefix(3).map { $0 } ?? [],
+                          // The age rating is a badge, with the picture and sound of the copy Play picks.
+                          meta: [movie.genres.first, movie.yearText, movie.runtimeText, movie.ratings.tmdbStar(movie.ratingText)].compactMap { $0 },
                           ratings: movie.ratings.badges,
+                          specs: titleBadges(certification: movie.certification, file: bestFile(movie)),
                           overview: movie.overview, featured: Metrics.isTV,
                           credits: [HeroCredit(String(localized: "Starring", bundle: .module), movie.cast.prefix(3).map(\.name)), HeroCredit(String(localized: "Director", bundle: .module), movie.directors)].filter { !$0.names.isEmpty }) {
                 HeroActions {
@@ -68,7 +71,7 @@ struct MovieDetailView: View {
                     if let choice = playChoice(movie) {
                         // A resume carries its progress in the button.
                         let resume = movie.progress.flatMap { $0.isResumable ? $0 : nil }
-                        PlayButton(choice.label, maxWidth: Metrics.isPadOrTV ? nil : .infinity, size: Metrics.heroControlSize,
+                        PlayButton(choice.label, maxWidth: Metrics.heroPlayWidth, size: Metrics.heroControlSize,
                                    progress: resume?.fraction, progressLabel: resume.flatMap { Formatting.remaining(ms: $0.remainingMs) }) {
                             services.play(choice, title: movie.title, artworkURL: movie.backdropUrl ?? movie.posterUrl, logoURL: movie.logoUrl)
                         }
@@ -78,7 +81,7 @@ struct MovieDetailView: View {
                             #endif
                     }
                 } rest: {
-                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) {
+                    GlassButton(inWatchlist ? String(localized: "In My List", bundle: .module) : String(localized: "My List", bundle: .module), systemImage: inWatchlist ? "checkmark" : "plus", iconOnly: true, size: Metrics.heroControlSize) {
                         Task { await toggleWatchlist(movie) }
                     }
                     .sensoryFeedback(.selection, trigger: listTaps)
@@ -87,19 +90,13 @@ struct MovieDetailView: View {
                     #endif
                     RateButton(ref: movie.ref, rating: movie.myRating)
                     if let remind = movie.remind { RemindButton(ref: movie.ref, reminder: remind) }
-                    // Only when the server has sources to show.
-                    if let sources = playOptions?.sources, !sources.isEmpty {
-                        GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: !Metrics.isPadOrTV || Metrics.isTV, size: Metrics.heroControlSize) { showSources = true }
-                    }
                     #if os(iOS)
-                    if playChoice(movie) != nil {
-                        DownloadButton(target: movie.target, title: movie.title, subtitle: movie.yearText,
-                                       artworkURL: movie.backdropUrl ?? movie.posterUrl, known: playOptions?.sources ?? [])
-                    }
-                    #endif
+                    // The hero keeps to Play and a few buttons, as the TV app does: Download
+                    // and Share are in the toolbar, Sources and the trailer under "More".
+                    TitleMoreMenu(onSources: hasSources ? { showSources = true } : nil, trailer: movie.trailer?.youtubeURL)
+                    #else
+                    sourcesButton
                     if let trailer = movie.trailer?.youtubeURL { TrailerButton(url: trailer) }
-                    #if os(iOS)
-                    ShareTitleButton(ref: movie.ref, title: movie.title)
                     #endif
                 }
             }
@@ -112,7 +109,7 @@ struct MovieDetailView: View {
                 AvailabilityLabel(.unavailable).padding(.horizontal, Metrics.gutter)
             }
 
-            CastRail(cast: movie.cast)
+            CastRail(people: castAndCrew(cast: movie.cast, crew: movie.crew), withCrew: movie.crew?.isEmpty == false)
 
             VideosRail(videos: movie.videos ?? [])
 
@@ -121,22 +118,36 @@ struct MovieDetailView: View {
             if !movie.recommendations.isEmpty {
                 Rail(String(localized: "More Like This", bundle: .module)) {
                     ForEach(movie.recommendations) { card in
-                        NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle()
+                        NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle().zoomSource(card.route)
                     }
                 }
             }
 
-            InfoGrid(rows: [
-                (String(localized: "Original Title", bundle: .module), movie.anime?.originalTitle ?? ""),
-                (String(localized: "Studio", bundle: .module), movie.anime?.studios.joined(separator: ", ") ?? ""),
-                (String(localized: "Directed by", bundle: .module), movie.directors.joined(separator: ", ")),
-                (String(localized: "Genres", bundle: .module), movie.genres.joined(separator: ", ")),
-                (String(localized: "Released", bundle: .module), Formatting.date(movie.releaseDate)?.formatted(date: .abbreviated, time: .omitted) ?? ""),
-                (String(localized: "Rating", bundle: .module), movie.ratingText.map { "\($0) / 10" } ?? ""),
-                (String(localized: "AniList score", bundle: .module), movie.anime?.scoreText ?? ""),
+            InfoSections(sections: [
+                InfoSection(title: String(localized: "Information", bundle: .module), rows: [
+                    (String(localized: "Original Title", bundle: .module), movie.anime?.originalTitle ?? ""),
+                    (String(localized: "Studio", bundle: .module), movie.anime?.studios.joined(separator: ", ") ?? ""),
+                    (String(localized: "Directed by", bundle: .module), movie.directors.joined(separator: ", ")),
+                    (String(localized: "Genres", bundle: .module), movie.genres.joined(separator: ", ")),
+                    (String(localized: "Released", bundle: .module), Formatting.date(movie.releaseDate)?.formatted(date: .abbreviated, time: .omitted) ?? ""),
+                    (String(localized: "Run Time", bundle: .module), movie.runtimeText ?? ""),
+                    (String(localized: "Rated", bundle: .module), movie.certification ?? ""),
+                    (String(localized: "Regions of Origin", bundle: .module), InfoSection.regions(movie.regions)),
+                    (String(localized: "Rating", bundle: .module), movie.ratingText.map { "\($0) / 10" } ?? ""),
+                    (String(localized: "AniList score", bundle: .module), movie.anime?.scoreText ?? ""),
+                ]),
+                .languages(original: movie.originalLanguage, spoken: movie.spokenLanguages, file: bestFile(movie)),
             ])
         }
         .padding(.bottom, Metrics.space12)
+        #if os(iOS)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if playChoice(movie) != nil { downloadButton(movie).environment(\.inToolbar, true) }
+                ShareTitleToolbarButton(ref: movie.ref, title: movie.title)
+            }
+        }
+        #endif
         .pickerSheet(isPresented: $showSources) {
             // In the library, the page has only library sources: the sheet asks the server for more.
             SourcePickerSheet(target: movie.target, title: movie.title, known: playOptions?.sources ?? [], lookFurther: playOptions?.lookedFurther == false) { candidate in
@@ -151,6 +162,28 @@ struct MovieDetailView: View {
     }
 
     @Namespace private var namespace
+
+    /// The copy Play would pick (`PlayOptions.playCandidate`); before the server answers,
+    /// the library's, the one you picked last first.
+    private func bestFile(_ movie: MovieDetail) -> Candidate? {
+        playOptions?.playCandidate ?? movie.sources.first { $0.picked == true } ?? movie.sources.first
+    }
+
+    /// The server has sources to choose from.
+    private var hasSources: Bool { !(playOptions?.sources.isEmpty ?? true) }
+
+    @ViewBuilder private var sourcesButton: some View {
+        if hasSources {
+            GlassButton(String(localized: "Sources", bundle: .module), systemImage: "rectangle.stack", iconOnly: true, size: Metrics.heroControlSize) { showSources = true }
+        }
+    }
+
+    #if os(iOS)
+    private func downloadButton(_ movie: MovieDetail) -> some View {
+        DownloadButton(target: movie.target, title: movie.title, subtitle: movie.yearText,
+                       artworkURL: movie.backdropUrl ?? movie.posterUrl, known: playOptions?.sources ?? [])
+    }
+    #endif
 
     /// The server's answer once it's in; until then, the library's.
     private func playChoice(_ movie: MovieDetail) -> PlayChoice? { (playOptions ?? TitleActions.libraryPlay(movie)).choice }
@@ -195,20 +228,32 @@ struct RelatedRail: View {
         if !titles.isEmpty {
             Rail(String(localized: "Other Seasons", bundle: .module)) {
                 ForEach(titles) { card in
-                    NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle()
+                    NavigationLink(value: card.route) { PosterCardLabel(card: card) }.cardButtonStyle().zoomSource(card.route)
                 }
             }
         }
     }
 }
 
+/// The cast, then who made it (directors, writers, a show's creators): "Cast & Crew", as in
+/// the TV app. A crew member's job stands where an actor's part would.
 struct CastRail: View {
-    let cast: [CastMember]
+    let people: [CastMember]
+    var withCrew = false
+
+    init(people: [CastMember], withCrew: Bool = false) {
+        self.people = people
+        self.withCrew = withCrew
+    }
+
+    init(cast: [CastMember]) {
+        self.init(people: Array(cast.prefix(15)))
+    }
 
     var body: some View {
-        if !cast.isEmpty {
-            Rail(String(localized: "Cast", bundle: .module)) {
-                ForEach(cast.prefix(15)) { person in
+        if !people.isEmpty {
+            Rail(withCrew ? String(localized: "Cast & Crew", bundle: .module) : String(localized: "Cast", bundle: .module)) {
+                ForEach(people) { person in
                     NavigationLink(value: Route.person(person.id)) { member(person) }
                         .cardButtonStyle()
                         .accessibilityLabel([person.name, person.character].compactMap { $0 }.joined(separator: ", "))
@@ -241,10 +286,11 @@ struct CastRail: View {
 
     private var avatar: CGFloat { Self.avatar }
 
+    /// About the TV app's: names fit under them, and the faces read at a glance.
     #if os(tvOS)
     static let avatar: CGFloat = 140
     #else
-    @MainActor static var avatar: CGFloat { Metrics.isPad ? 96 : 72 }
+    @MainActor static var avatar: CGFloat { Metrics.isPad ? 112 : 96 }
     #endif
 }
 
@@ -263,7 +309,7 @@ struct DetailSkeleton: View {
     }
 }
 
-/// Opens the trailer on YouTube. Labeled where there's room, icon-only on iPhone.
+/// Opens the trailer on YouTube: a round glass button, or a captioned icon on iPhone.
 /// Not on tvOS, which has no browser to hand YouTube links to.
 struct TrailerButton: View {
     let url: URL
@@ -283,22 +329,21 @@ struct TrailerButton: View {
     #if !os(tvOS)
     private var plain: some View {
         Link(destination: url) {
-            if Metrics.isPad {
-                Label(String(localized: "Trailer", bundle: .module), systemImage: "play.rectangle").font(.stHeadline).frame(minHeight: 30)
-            } else {
-                Image(systemName: "play.rectangle").font(.stHeadline).frame(minHeight: 30)
-            }
+            Image(systemName: "play.rectangle").font(.stHeadline).frame(minHeight: 30)
         }
         .buttonStyle(.strataGlass)
+        .buttonBorderShape(.circle)
         .controlSize(.large)
+        .tint(Theme.ink)
         .accessibilityLabel(Text("Trailer", bundle: .module))
     }
     #endif
 }
 
-/// The hero's actions. On iPhone: Play across the width with an icon-over-caption row
-/// under it (My List, Rate, Trailer, Download, Share), like HBO Max and Netflix. On iPad
-/// and the TV: Play and the labelled or icon buttons in one row.
+/// The hero's actions. On iPhone: Play in the middle with a few icon-over-caption buttons
+/// under it (My List, Rate, More), centred with room between them. On iPad and the TV: Play
+/// and round Liquid Glass buttons in one row, like Home's hero. Download and Share are in
+/// the toolbar on iPhone and iPad.
 struct HeroActions<Play: View, Rest: View>: View {
     let play: Play
     let rest: Rest
@@ -314,9 +359,9 @@ struct HeroActions<Play: View, Rest: View>: View {
             play
             rest
         } else {
-            VStack(spacing: Metrics.space3) {
+            VStack(spacing: Metrics.space4) {
                 play
-                HStack(alignment: .top, spacing: 0) { rest }
+                HStack(alignment: .top, spacing: Metrics.space2) { rest }
                     .environment(\.captionedActions, true)
             }
             .frame(maxWidth: .infinity)
@@ -344,10 +389,13 @@ struct ShareTitleButton: View {
                 .buttonStyle(CaptionButtonStyle())
             } else {
                 ShareLink(item: url, subject: Text(title), message: Text(title)) {
-                    Label(String(localized: "Share", bundle: .module), systemImage: "square.and.arrow.up").font(.stHeadline).frame(minHeight: 30)
+                    Image(systemName: "square.and.arrow.up").font(.stHeadline).frame(minHeight: 30)
                 }
                 .buttonStyle(.strataGlass)
+                .buttonBorderShape(.circle)
                 .controlSize(.large)
+                .tint(Theme.ink)
+                .accessibilityLabel(Text("Share", bundle: .module))
             }
         }
     }
@@ -386,33 +434,6 @@ struct VideosRail: View {
             }
         }
         #endif
-    }
-}
-
-struct InfoGrid: View {
-    let rows: [(String, String)]
-
-    var body: some View {
-        let filled = rows.filter { !$0.1.isEmpty }
-        if !filled.isEmpty {
-            VStack(alignment: .leading, spacing: Metrics.space3) {
-                Text("Information", bundle: .module).railHeaderStyle()
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Metrics.space6, verticalSpacing: Metrics.space2) {
-                    ForEach(filled, id: \.0) { row in
-                        GridRow {
-                            Text(row.0).font(.stFootnote).foregroundStyle(Theme.ink3)
-                            Text(row.1).font(.stCallout).foregroundStyle(Theme.ink2)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, Metrics.gutter)
-            #if os(tvOS)
-            // Focusable so the remote can scroll down to it.
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .focusable()
-            #endif
-        }
     }
 }
 

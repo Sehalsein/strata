@@ -26,7 +26,7 @@ struct HomeView: View {
                 switch shelves {
                 case .loading:
                     SkeletonHero(featured: true)
-                    SkeletonRail(aspectRatio: 16 / 9, width: Metrics.landscapeWidth)
+                    SkeletonRail(aspectRatio: Metrics.continueAspect, width: Metrics.landscapeWidth)
                     SkeletonRail(width: Metrics.posterWidth)
                 case .failed(let message):
                     MessageView(systemImage: "wifi.exclamationmark", title: String(localized: "Couldn't load Home", bundle: .module), message: message, actionTitle: String(localized: "Try Again", bundle: .module)) {
@@ -65,6 +65,9 @@ struct HomeView: View {
         .navigationTitle(Text("Home", bundle: .module))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        // With the sidebar (iPad), the sidebar says where you are: no small "Home" over the
+        // hero's art. Pages pushed from here still go back to "Home".
+        .toolbar(removing: showsSidebar ? .title : nil)
         #endif
         .toolbar {
             // With the iPad sidebar, My List and the profile are there.
@@ -201,42 +204,53 @@ struct ShelfRail: View {
         #endif
     }
 
+    /// A server that sends `seeAll` has cut the rail to the household's length already.
+    private var shown: [TitleCard] {
+        shelf.kind == .continue || shelf.seeAll != nil ? shelf.items : Array(shelf.items.prefix(Metrics.railLimit))
+    }
+
+    /// What's trending, ranked: the first ten carry their place, like the TV app's Top 10.
+    private var ranked: Bool { shelf.kind == .titles && Self.rankedShelves.contains(shelf.id) }
+    private static let rankedShelves: Set<String> = ["trending", "trendingMovies", "trendingShows", "trendingAnime"]
+
     private var rail: some View {
         Rail(shelf.title, link: seeAll) {
-            // A server that sends `seeAll` has cut the rail to the household's length already.
-            ForEach(shelf.kind == .continue || shelf.seeAll != nil ? shelf.items : Array(shelf.items.prefix(Metrics.railLimit))) { card in
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, card in
                 if shelf.kind == .continue {
+                    // The title's own art and logo, not the episode's still: the line says which episode.
                     ContinueCard(id: card.id,
-                                 overline: card.episode != nil ? card.title : card.yearText,
-                                 title: card.episode?.name ?? card.title,
-                                 subtitle: continueSubtitle(card),
-                                 imageURL: card.episode?.stillUrl ?? card.backdropUrl,
-                                 artworkTitle: card.title,
+                                 title: card.title,
+                                 episodeTitle: card.episode?.name,
+                                 line: continueSubtitle(card),
+                                 imageURL: card.backdropUrl ?? card.episode?.stillUrl,
+                                 logoURL: card.logoUrl,
                                  progress: card.progressFraction,
                                  width: Metrics.landscapeWidth) {
                         if let request = card.watchRequest() { services.play(request) }
-                    }
-                    #if os(iOS)
-                    // Visible on touch, not only behind a long press.
-                    .overlay(alignment: .topTrailing) {
+                    } actions: {
+                        #if os(iOS)
+                        // Visible on touch, not only behind a long press: at the end of the card's line.
                         Menu { actions(for: card) } label: {
                             Image(systemName: "ellipsis")
-                                .font(.subheadline.weight(.bold))
+                                .font(.footnote.weight(.bold))
                                 .foregroundStyle(Theme.onArtwork)
-                                .frame(width: 30, height: 30)
-                                .background(.black.opacity(0.45), in: .circle)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel(Text("More Options", bundle: .module))
+                        #endif
                     }
-                    #endif
                     .contextMenu { actions(for: card) }
                 } else {
                     NavigationLink(value: card.route) {
-                        PosterCardLabel(card: card)
+                        if ranked && index < 10 {
+                            RankedPosterLabel(card: card, rank: index + 1)
+                        } else {
+                            PosterCardLabel(card: card)
+                        }
                     }
                     .cardButtonStyle()
+                    .zoomSource(card.route)
                 }
             }
         }
@@ -325,6 +339,30 @@ struct PosterCardLabel: View {
     }
 }
 
+/// A poster in a ranked rail: its place in big numerals on the art's top left, as the TV
+/// app's Top 10.
+struct RankedPosterLabel: View {
+    let card: TitleCard
+    let rank: Int
+
+    private var size: CGFloat { Metrics.posterWidth * 0.34 }
+
+    var body: some View {
+        PosterCardLabel(card: card)
+            .overlay(alignment: .topLeading) {
+                Text(rank, format: .number)
+                    .font(.system(size: size, weight: .heavy))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.onArtwork)
+                    .shadow(color: .black.opacity(0.55), radius: size * 0.15, y: size * 0.04)
+                    .padding(.leading, size * 0.2)
+                    .padding(.top, size * 0.06)
+                    .accessibilityHidden(true)
+            }
+            .accessibilityLabel(Text("Number \(rank), \(card.title)", bundle: .module))
+    }
+}
+
 /// Upcoming episodes of shows on My List, soonest first; the title opens the Calendar.
 struct ComingUpRail: View {
     @Environment(\.pushRoute) private var pushRoute
@@ -336,6 +374,7 @@ struct ComingUpRail: View {
                 ForEach(episodes) { episode in
                     NavigationLink(value: Route.title(episode.ref)) { ComingUpCard(episode: episode) }
                         .cardButtonStyle()
+                        .zoomSource(Route.title(episode.ref))
                 }
             }
         }
@@ -373,8 +412,9 @@ private struct ComingUpCard: View {
 }
 
 /// The Home hero: a carousel of featured titles (recently added, trending movies,
-/// shows and anime) that moves on by itself. iPhone and iPad swipe between them, and
-/// tapping the art opens the title; on tvOS it moves on by itself.
+/// shows and anime) that moves on by itself. On iPhone and iPad a sideways swipe changes
+/// the title in place, as the TV app's does, and tapping the art opens it; on tvOS the
+/// "›" button after the hero's buttons moves to the next one.
 struct HeroCarousel: View {
     @Environment(AppServices.self) private var services
     @Environment(\.pushRoute) private var pushRoute
@@ -393,6 +433,24 @@ struct HeroCarousel: View {
     /// Counts your My List taps, for the haptic (not reloads or a failed save).
     @State private var listTaps = 0
     @State private var index = 0
+    #if os(iOS)
+    /// How far the next title (or the one before, `toward` -1) has faded in over this
+    /// one, 0 to 1: it follows your finger, then finishes or goes back when you let go.
+    @State private var fade: CGFloat = 0
+    @State private var toward = 1
+    /// A sideways swipe is under way (decided once per drag, so scrolling the page isn't one).
+    @State private var swiping = false
+    @State private var sideways: Bool?
+    /// Whether the fade running now ends on the other title, and which run it is (a new
+    /// swipe or turn takes over from one still running).
+    @State private var landing = false
+    @State private var settleRun = 0
+    @State private var heroWidth: CGFloat = 0
+    /// Set while a finger is down, so a drag the system takes away still settles.
+    @GestureState private var touching = false
+    #endif
+    /// A title's page grows out of the hero when its picture is tapped.
+    @State private var zoom = UUID()
     /// Only moves on while it's on screen and the app is active: Home stays alive under
     /// other tabs and pushed pages (`onScreen`), and on the TV the page stack isn't lazy,
     /// so scrolling down to the rails doesn't take the hero away (`inView`).
@@ -408,7 +466,7 @@ struct HeroCarousel: View {
     #endif
     #if os(tvOS)
     @FocusState private var focus: HeroButton?
-    enum HeroButton: Hashable { case play, add, info }
+    enum HeroButton: Hashable { case play, add, info, next }
     /// The button you chose, which focus goes back to as titles change (Play, when the
     /// next title has one, even if the last one didn't).
     @State private var chosen: HeroButton?
@@ -424,8 +482,17 @@ struct HeroCarousel: View {
     }
 
     /// Moves on while on screen, buttons focused or not (as the TV app's does); focus stays
-    /// on the same button for the next title. Never with Reduce Motion or VoiceOver on.
-    private var running: Bool { visible && scenePhase == .active && !reduceMotion && !voiceOver }
+    /// on the same button for the next title. Never with Reduce Motion or VoiceOver on,
+    /// nor while you're swiping.
+    private var running: Bool { visible && scenePhase == .active && !reduceMotion && !voiceOver && !isSwiping }
+
+    private var isSwiping: Bool {
+        #if os(iOS)
+        swiping
+        #else
+        false
+        #endif
+    }
 
     /// iPad's roomier layout, with the facts and the synopsis; always on the TV.
     private var roomy: Bool {
@@ -462,7 +529,7 @@ struct HeroCarousel: View {
                 // Play is the button to start on; until it's known, "+" holds focus for it.
                 if focus == nil {
                     chosen = .play
-                    place(hasPlay(cards[min(index, cards.count - 1)]) ? .play : .add)
+                    place(available(.play, on: cards[min(index, cards.count - 1)]))
                 }
             }
             #endif
@@ -475,11 +542,13 @@ struct HeroCarousel: View {
                 guard !cards.isEmpty else { return }
                 await resolvePlay(cards[min(index, cards.count - 1)])
             }
-            // The next title's art, so it's there when the carousel moves on.
+            // The titles either side's art, so it's there when the carousel moves on.
             .onChange(of: index, initial: true) {
                 guard cards.count > 1 else { return }
-                let next = cards[(min(index, cards.count - 1) + 1) % cards.count]
-                HeroArt.prefetch(backdropURL: next.backdropUrl, fallbackURL: next.posterUrl)
+                for by in [1, -1] {
+                    let card = cards[(min(index, cards.count - 1) + by + cards.count) % cards.count]
+                    HeroArt.prefetch(backdropURL: card.backdropUrl, fallbackURL: card.posterUrl)
+                }
             }
             // Restarts on every change, manual or not, so a swipe gets a full interval.
             .task(id: AdvanceKey(index: index, running: running)) {
@@ -496,8 +565,18 @@ struct HeroCarousel: View {
         guard cards.count > 1 else { return }
         #if os(tvOS)
         step(by)
+        #elseif os(iOS)
+        guard !swiping else { return }
+        land()
+        if toward == by {
+            settle(landing: true, duration: 0.4)
+        } else {
+            // The title before isn't under this one yet: put it there, then fade it in.
+            toward = by
+            Task { @MainActor in settle(landing: true, duration: 0.4) }
+        }
         #else
-        withAnimation(.easeInOut(duration: 0.6)) { index = (index + by + cards.count) % cards.count }
+        index = (index + by + cards.count) % cards.count
         #endif
     }
 
@@ -515,7 +594,7 @@ struct HeroCarousel: View {
         let want = focus == nil ? nil : (chosen ?? focus)
         withAnimation(.easeInOut(duration: 0.4)) { index = (index + by + cards.count) % cards.count }
         // The new title's buttons replace the old ones: focus the same kind.
-        DispatchQueue.main.async { if let want { place(want == .play && !hasPlay(cards[index]) ? .add : want) } }
+        DispatchQueue.main.async { if let want { place(available(want, on: cards[index])) } }
     }
 
     private func place(_ button: HeroButton) {
@@ -532,39 +611,114 @@ struct HeroCarousel: View {
                 if new == placed { placed = nil } else { chosen = new }
             }
             .onChange(of: plays) {
-                if chosen == .play, focus == .add, hasPlay(cards[min(index, cards.count - 1)]) { place(.play) }
+                if chosen == .play, focus == .add, hasPrimary(cards[min(index, cards.count - 1)]) { place(.play) }
             }
     }
     #elseif os(iOS)
+    /// The title fading in over this one as you swipe.
+    private var incoming: Int { (min(index, cards.count - 1) + toward + cards.count) % cards.count }
+
     private var content: some View {
-        // A paging scroll view rather than a page TabView, so each page's art can lag
-        // behind it as it slides (see HeroBillboard's `paged`).
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 0) {
-                // Identity follows the title, so a reload doesn't rebuild every page.
-                ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
-                    hero(card)
-                        .containerRelativeFrame(.horizontal)
-                        .contentShape(Rectangle())
-                        .onTapGesture { pushRoute(card.route) }
-                        .accessibilityAction(named: card.type == .movie ? Text("Go to Movie", bundle: .module) : Text("Go to Show", bundle: .module)) { pushRoute(card.route) }
-                        .id(i)
-                }
+        let current = min(index, cards.count - 1)
+        let card = cards[current]
+        // Like the TV app's: the title changes in place rather than sliding, following your
+        // finger. The text and buttons fade out early, the new picture fades in over the
+        // old one, and the new text and buttons come in over the second half. The title
+        // either side waits, unseen, under this one, so a swipe or a turn can start at once.
+        let shown = cards.count > 1 ? [current, incoming] : [current]
+        return ZStack {
+            ForEach(shown, id: \.self) { i in
+                hero(cards[i], layers: .art)
+                    .id(cards[i].id)
+                    .modifier(HeroFade(progress: fade, part: i == current ? .outgoingArt : .incomingArt))
+                    .zIndex(i == current ? 0 : 1)
             }
-            .scrollTargetLayout()
+            ForEach(shown, id: \.self) { i in
+                hero(cards[i], layers: .info)
+                    .id(cards[i].id)
+                    .modifier(HeroFade(progress: fade, part: i == current ? .outgoingInfo : .incomingInfo))
+                    .zIndex(i == current ? 2 : 3)
+                    .allowsHitTesting(i == current && fade < 0.4)
+                    .accessibilityHidden(i != current)
+                    .accessibilityAction(named: cards[i].type == .movie ? Text("Go to Movie", bundle: .module) : Text("Go to Show", bundle: .module)) { pushRoute(cards[i].route, zoomFrom: zoom) }
+            }
         }
-        .scrollIndicators(.hidden)
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: Binding(get: { index }, set: { if let i = $0 { index = i } }))
-        // A horizontal pager: the bar's edge effect is the page's, not the carousel's.
-        .scrollEdgeEffectHidden(true, for: .all)
+        .contentShape(Rectangle())
+        .onTapGesture { pushRoute(card.route, zoomFrom: zoom) }
+        // Alongside the page's own scrolling, which takes the up and down. Not sooner
+        // than 20pt: a shorter start takes the touch before the page can scroll.
+        .simultaneousGesture(DragGesture(minimumDistance: Self.swipeStart)
+            .updating($touching) { _, down, _ in down = true }
+            .onChanged(dragged)
+            .onEnded(released))
+        // Once the finger is up, after the drag's own end: a drag the system took away
+        // (which has no end) goes back to where it was.
+        .onChange(of: touching) { _, down in
+            guard !down else { return }
+            Task { @MainActor in
+                sideways = nil
+                if swiping { swiping = false; settle(landing: false) }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { heroWidth = $0 }
         // Clipped at the sides only, so the art can stretch up into a pulled-down page.
-        .scrollClipDisabled()
         .clipShape(OpenTopRectangle())
-        // A share of the page's height, as HeroBillboard sizes itself; its pages fill this.
+        // A share of the page's height, as HeroBillboard sizes itself; its layers fill this.
         .containerRelativeFrame(.vertical) { length, _ in
             HeroLayout.height(featured: roomy, regular: roomy, container: length)
         }
+        .zoomSource(id: zoom)
+    }
+
+    /// How far a finger goes to fade the next title all the way in, after the first
+    /// `swipeStart` (so the fade starts from nothing rather than jumping).
+    private var fadeDistance: CGFloat { min(max(heroWidth * 0.6, 200), 420) }
+    private static let swipeStart: CGFloat = 20
+
+    /// A sideways drag fades the next title in (to the left) or the one before (to the
+    /// right) as far as the finger has gone; an upward or downward one is the page's.
+    private func dragged(_ drag: DragGesture.Value) {
+        let dx = drag.translation.width
+        if sideways == nil {
+            sideways = abs(dx) > abs(drag.translation.height) * 1.2
+            guard sideways == true, cards.count > 1 else { return }
+            land()
+            swiping = true
+        }
+        guard swiping else { return }
+        if dx != 0 { toward = dx < 0 ? 1 : -1 }
+        fade = min(max(abs(dx) - Self.swipeStart, 0) / fadeDistance, 1)
+    }
+
+    /// Lifted: on to that title if it's past halfway, or flicked there; back otherwise.
+    private func released(_ drag: DragGesture.Value) {
+        sideways = nil
+        guard swiping else { return }
+        swiping = false
+        let thrown = (-drag.predictedEndTranslation.width * CGFloat(toward) - Self.swipeStart) / fadeDistance
+        settle(landing: thrown >= 0.5)
+    }
+
+    /// Fades the rest of the way in, or back out, from wherever the swipe left it.
+    private func settle(landing: Bool, duration: Double? = nil) {
+        settleRun += 1
+        let run = settleRun
+        self.landing = landing
+        let goal: CGFloat = landing ? 1 : 0
+        let animation: Animation = duration.map { .easeInOut(duration: $0) } ?? .easeOut(duration: 0.12 + 0.26 * abs(goal - fade))
+        withAnimation(animation) { fade = goal } completion: {
+            if run == settleRun { land() }
+        }
+    }
+
+    /// Finishes a fade still running (a new swipe or turn takes over): the title it was
+    /// heading for becomes the one on screen. Not animated: it already looks that way.
+    private func land() {
+        settleRun += 1
+        if landing { index = incoming }
+        landing = false
+        fade = 0
+        toward = 1
     }
     #else
     private var content: some View { hero(cards[min(index, cards.count - 1)]) }
@@ -578,6 +732,33 @@ struct HeroCarousel: View {
     }
 
     private func hasPlay(_ card: TitleCard) -> Bool { playChoice(card) != nil }
+
+    /// Whether we know what Play does for the title: the library said, or the server answered.
+    private func isResolved(_ card: TitleCard) -> Bool { plays[card.id] != nil || hasPlay(card) }
+
+    /// The hero's wide button where there's nothing to play: "Go to Movie ›".
+    private func goToLabel(_ card: TitleCard) -> some View {
+        Label(card.type == .movie ? "Go to Movie" : "Go to Show", systemImage: "chevron.right")
+            .labelStyle(TrailingIconLabelStyle())
+            .font(.stHeadline)
+            .padding(.horizontal, Metrics.space2)
+            .frame(minWidth: primaryWidth, minHeight: labelHeight)
+    }
+
+    #if os(tvOS)
+    /// The wide button is there: Play, or Go to Movie for a title with nothing to play.
+    private func hasPrimary(_ card: TitleCard) -> Bool { hasPlay(card) || isResolved(card) }
+
+    /// Where focus goes on a title for the kind of button you were on: the same, when the
+    /// title has it.
+    private func available(_ button: HeroButton, on card: TitleCard) -> HeroButton {
+        switch button {
+        case .play: hasPrimary(card) ? .play : .add
+        case .info: hasPlay(card) ? .info : (hasPrimary(card) ? .play : .add)
+        case .add, .next: button
+        }
+    }
+    #endif
 
     /// Asks the server what Play does for the title on screen, unless the library already said.
     private func resolvePlay(_ card: TitleCard) async {
@@ -598,48 +779,61 @@ struct HeroCarousel: View {
     }
     private func isListed(_ card: TitleCard) -> Bool { listed[key(card)] ?? watchlist.contains(key(card)) }
 
-    /// Wide like the TV app's: the row's width on iPhone, a generous fixed width on iPad.
-    private var primaryWidth: CGFloat {
+    /// iPhone (a compact width): Play and My List at the TV app's sizes there.
+    private var compact: Bool {
         #if os(iOS)
-        roomy ? 280 : .infinity
+        !roomy
         #else
-        300
+        false
         #endif
     }
 
-    /// A size down from the detail pages' buttons on the TV, so the hero's text leads.
+    /// Play's label width inside its glass: a set width, as in the TV app; wider on iPad
+    /// (as the title pages' Play) and on the TV.
+    private var primaryWidth: CGFloat { compact ? Metrics.compactHeroLabel.width : (Metrics.heroPlayWidth ?? 300) }
+
+    /// The buttons' labels' height inside their glass.
+    private var labelHeight: CGFloat { compact ? Metrics.compactHeroLabel.height : 30 }
+
+    /// A size down from the detail pages' buttons on the TV, so the hero's text leads; on
+    /// iPhone, the regular size, whose slimmer glass gives the TV app's 48pt buttons.
     private var heroControlSize: ControlSize {
         #if os(tvOS)
         .regular
         #else
-        .large
+        compact ? .regular : .large
         #endif
     }
 
-    private func hero(_ card: TitleCard) -> some View {
+    private func hero(_ card: TitleCard, layers: HeroLayers = .all) -> some View {
         // iPhone gets one line of facts; Apple TV and iPad also have room for the synopsis.
-        HeroBillboard(id: card.id, backdropURL: card.backdropUrl, fallbackURL: card.posterUrl, eyebrow: card.eyebrow, title: card.title, logoURL: card.logoUrl,
+        HeroBillboard(id: card.id, backdropURL: card.backdropUrl, fallbackURL: card.posterUrl, title: card.title, logoURL: card.logoUrl,
                       meta: meta(card), badges: roomy ? card.badge.map { [$0] } ?? [] : [],
-                      overview: roomy ? card.overview : nil, paged: true, featured: true) {
+                      overview: roomy ? card.overview : nil, paged: true, featured: true, layers: layers) {
             // Play when the server can play it now; otherwise the wide button opens it.
             if let choice = playChoice(card) {
-                PlayButton(choice.label, maxWidth: primaryWidth, size: heroControlSize) { services.play(choice, title: card.title, artworkURL: card.backdropUrl, logoURL: card.logoUrl) }
+                PlayButton(choice.label, maxWidth: primaryWidth, size: heroControlSize, minHeight: labelHeight) { services.play(choice, title: card.title, artworkURL: card.backdropUrl, logoURL: card.logoUrl) }
                 #if os(tvOS)
                 .focused($focus, equals: .play)
                 #endif
             } else {
-                #if !os(tvOS)
-                // Nothing to play here: the wide button opens the title instead.
-                Button { pushRoute(card.route) } label: {
-                    Label(card.type == .movie ? "Go to Movie" : "Go to Show", systemImage: "chevron.right")
-                        .labelStyle(TrailingIconLabelStyle())
-                        .font(.stHeadline)
-                        .padding(.horizontal, Metrics.space2)
-                        .frame(maxWidth: primaryWidth, minHeight: 30)
+                #if os(tvOS)
+                // Nothing to play (not out yet): once the server has said so, a wide button
+                // to its page in Play's place, so focus lands on words rather than bare
+                // icons. Until then, nothing, so it doesn't swap under focus for Play.
+                if isResolved(card) {
+                    NavigationLink(value: card.route) { goToLabel(card) }
+                        .buttonStyle(.strataGlass)
+                        .controlSize(heroControlSize)
+                        .tint(Theme.ink)
+                        .focused($focus, equals: .play)
                 }
-                .buttonStyle(.strataGlass)
-                .controlSize(heroControlSize)
-                .tint(Theme.ink)
+                #else
+                // Nothing to play here: the wide button opens the title instead.
+                Button { pushRoute(card.route) } label: { goToLabel(card) }
+                    .buttonStyle(.strataGlass)
+                    .controlSize(heroControlSize)
+                    .tint(Theme.ink)
                 #endif
             }
             let on = isListed(card)
@@ -647,7 +841,7 @@ struct HeroCarousel: View {
             Button { toggleList(card) } label: {
                 Image(systemName: on ? "checkmark" : "plus")
                     .font(.stHeadline)
-                    .frame(width: 30, height: 30)
+                    .frame(width: labelHeight, height: labelHeight)
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.strataGlass)
@@ -659,18 +853,35 @@ struct HeroCarousel: View {
             .focused($focus, equals: .add)
             #endif
             #if os(tvOS)
-            // No art to click on the TV: its page is a button away.
-            NavigationLink(value: card.route) {
-                Image(systemName: "info")
-                    .font(.stHeadline)
-                    .frame(width: 30, height: 30)
+            // No art to click on the TV: its page is a button away (the wide button, when
+            // there's nothing to play).
+            if hasPlay(card) {
+                NavigationLink(value: card.route) {
+                    Image(systemName: "info")
+                        .font(.stHeadline)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.strataGlass)
+                .buttonBorderShape(.circle)
+                .controlSize(heroControlSize)
+                .tint(Theme.ink)
+                .accessibilityLabel(Text("More Info", bundle: .module))
+                .focused($focus, equals: .info)
             }
-            .buttonStyle(.strataGlass)
-            .buttonBorderShape(.circle)
-            .controlSize(heroControlSize)
-            .tint(Theme.ink)
-            .accessibilityLabel(Text("More Info", bundle: .module))
-            .focused($focus, equals: .info)
+            // The next featured title; focus stays here, so it can be pressed again.
+            if cards.count > 1 {
+                Button { step(1) } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.stHeadline)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.strataGlass)
+                .buttonBorderShape(.circle)
+                .controlSize(heroControlSize)
+                .tint(Theme.ink)
+                .accessibilityLabel(Text("Next", bundle: .module))
+                .focused($focus, equals: .next)
+            }
             #endif
         }
     }
@@ -727,6 +938,35 @@ struct HeroCarousel: View {
         }
     }
 }
+
+#if os(iOS)
+/// One layer of a hero while it changes title: the outgoing picture stays whole under the
+/// incoming one, which fades in as far as the change has gone; the outgoing text and
+/// buttons are gone by 40%, and the incoming ones come in over the second half. Worked
+/// out on every frame, so it follows a finger and an animation alike.
+private struct HeroFade: ViewModifier, Animatable {
+    enum Part { case outgoingArt, incomingArt, outgoingInfo, incomingInfo }
+    var progress: CGFloat
+    let part: Part
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View { content.opacity(opacity) }
+
+    private var opacity: Double {
+        let p = min(max(progress, 0), 1)
+        switch part {
+        case .outgoingArt: return 1
+        case .incomingArt: return p
+        case .outgoingInfo: return 1 - min(p / 0.4, 1)
+        case .incomingInfo: return max(0, (p - 0.5) / 0.5)
+        }
+    }
+}
+#endif
 
 /// The current dot's bar, filling over a title's turn: one animation per turn rather
 /// than redrawing every frame. Paused, it shows full.

@@ -11,6 +11,11 @@ public extension PrimitiveButtonStyle where Self == GlassButtonStyle {
         .glass
         #endif
     }
+
+    /// Liquid Glass's clear variant, for controls over video (the player), as Apple's own
+    /// players use it: it shows the picture through it and bends the light at its edge,
+    /// where the regular variant reads as a grey disc over a dark scene.
+    static var mediaGlass: GlassButtonStyle { .glass(.clear) }
 }
 
 public extension Font {
@@ -37,17 +42,20 @@ public struct PlayButton: View {
     let progress: Double?
     /// Beside the bar, e.g. "2h 52m left".
     let progressLabel: String?
+    /// The label's least height, inside the glass's own padding.
+    let minHeight: CGFloat
     let action: () -> Void
 
     /// No `title`: "Play".
     public init(_ title: String? = nil, systemImage: String = "play.fill", maxWidth: CGFloat? = nil, size: ControlSize = Metrics.heroControlSize,
-                progress: Double? = nil, progressLabel: String? = nil, action: @escaping () -> Void) {
+                progress: Double? = nil, progressLabel: String? = nil, minHeight: CGFloat = 30, action: @escaping () -> Void) {
         self.title = title ?? String(localized: "Play", bundle: .module)
         self.systemImage = systemImage
         self.maxWidth = maxWidth
         self.size = size
         self.progress = progress
         self.progressLabel = progressLabel
+        self.minHeight = minHeight
         self.action = action
     }
 
@@ -85,7 +93,7 @@ public struct PlayButton: View {
         .lineLimit(1)
         .fixedSize()
         .padding(.horizontal, Metrics.space2)
-        .frame(minWidth: maxWidth.flatMap { $0.isFinite ? $0 : nil }, maxWidth: maxWidth == .infinity ? .infinity : nil, minHeight: 30)
+        .frame(minWidth: maxWidth.flatMap { $0.isFinite ? $0 : nil }, maxWidth: maxWidth == .infinity ? .infinity : nil, minHeight: minHeight)
     }
 
     private static let timeFont = Font.system(size: 26, weight: .semibold).monospacedDigit()
@@ -117,7 +125,7 @@ public struct PlayButton: View {
             }
         }
         .padding(.horizontal, Metrics.space2)
-        .frame(minWidth: maxWidth.flatMap { $0.isFinite ? $0 : nil }, maxWidth: maxWidth == .infinity ? .infinity : nil, minHeight: 30)
+        .frame(minWidth: maxWidth.flatMap { $0.isFinite ? $0 : nil }, maxWidth: maxWidth == .infinity ? .infinity : nil, minHeight: minHeight)
     }
 
     private static let timeFont = Font.stFootnote.weight(.medium).monospacedDigit()
@@ -233,8 +241,13 @@ public extension EnvironmentValues {
     @Entry var captionedActions: Bool = false
 }
 
-/// An icon over a short caption, one of an evenly spaced row (My List, Rate, Download, Share).
+/// An icon over a short caption, one of a row under Play (My List, Rate, More). Each has
+/// a set width rather than a share of the row, so a few sit together under Play with
+/// room between them instead of spreading to the edges.
 public struct ActionCaption<Icon: View>: View {
+    /// The most room one takes: about the widest caption ("Reminder Set") and some air.
+    public static var width: CGFloat { 88 }
+
     let title: String
     let icon: Icon
 
@@ -252,7 +265,7 @@ public struct ActionCaption<Icon: View>: View {
             Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
         }
         .foregroundStyle(Theme.ink)
-        .frame(maxWidth: .infinity, minHeight: 52)
+        .frame(maxWidth: Self.width, minHeight: 52)
         .contentShape(Rectangle())
     }
 }
@@ -338,7 +351,7 @@ public enum Availability: Equatable, Sendable {
         case .instant: String(localized: "Instant", bundle: .module)
         case .downloading(let p): String(localized: "Downloading \(Int(p * 100))%", bundle: .module)
         case .download: String(localized: "Download", bundle: .module)
-        case .unavailable: String(localized: "Not in your library", bundle: .module)
+        case .unavailable: String(localized: "Unavailable", bundle: .module)
         case .watched: String(localized: "Watched", bundle: .module)
         }
     }

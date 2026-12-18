@@ -1,4 +1,9 @@
+import { CalendarServiceV2 } from "./catalog/calendarV2";
+import { ContentFilterV2 } from "./catalog/contentRatingV2";
 import { CatalogService } from "./catalog/service";
+import { CatalogServiceV2 } from "./catalog/serviceV2";
+import { CatalogueTmdbV2 } from "./catalog/store/catalogueTmdbV2";
+import { FastReader } from "./catalog/store/fastReader";
 import { SourcePicks, type RememberedPick } from "./sourcePicks";
 import type { Candidate } from "./sources/resolver";
 import { CalendarService } from "./catalog/calendar";
@@ -10,42 +15,39 @@ import type { Anilist } from "./catalog/anime/anilist";
 import type { AnimeIds } from "./catalog/anime/ids";
 import type { Kitsu } from "./catalog/anime/kitsu";
 import { Omdb } from "./catalog/omdb";
-import { Tmdb } from "./catalog/tmdb";
+import { CatalogueTmdb, type CatalogueReader } from "./catalog/store/reader";
 import type { ApiCache } from "./catalog/apiCache";
 import { ADDS_PER_HOUSEHOLD, PLAY_REPORTS_PER_USER, SEARCHES_PER_HOUSEHOLD, type Throttle } from "./throttle";
 import type { Db } from "./db";
 import { Library } from "./library";
 import type { FfmpegInfo } from "./platform/ffmpeg";
 import { PlaybackError, PlaybackService, type UnlabeledTrack } from "./playback/service";
-import { SkipSegments } from "./playback/skipSegments";
+import type { SkipTimes } from "./playback/skipTimes";
 import { AddonSubtitleFinder, type OnlineSubtitle } from "./playback/addonSubtitles";
 import { subtitleLanguagesOf } from "./playback/subtitleChoice";
 import { toWebVtt } from "./playback/webvtt";
 import { HouseholdPlays } from "./playback/plays";
 import { PlayReports } from "./playback/reports";
 import type { SessionManager } from "./playback/sessions";
-import type { ProgressStore } from "./progress";
+import type { ProgressStore, WatchItem } from "./progress";
 import type { SecretBox } from "./secrets";
 import { householdSettingsSchema, HOUSEHOLD_SECRET_KEYS, SettingsStore, type HouseholdSettingsStore, type ServerSettingsStore, type Settings } from "./settings";
 import { Discovery } from "./sources/discovery";
 import { AddonError, assertAddonReady, catalogKey, followLink, isBuiltIn, MAX_HOME_ROWS, withStrata, defaultAddons, fetchSubtitleFile, findsSubtitles, inspectAddon, keepCatalogChoices, streamAddonListSchema, type StreamAddon } from "./sources/addons";
 import { Buffer } from "node:buffer";
-import { TitleIds } from "./catalog/titleIds";
 import { AddonHealth } from "./sources/addonHealth";
 import { AddonRows } from "./catalog/addonRows";
 import { BUILT_IN_ROWS, MAX_ADDON_ROWS_PER_PAGE, PAGE_IDS, PAGE_TITLES, type PageId, type PageLayout, type RowOption } from "./catalog/pageLayouts";
 import { SharedWork } from "./inFlight";
 import type { TitleTarget } from "./catalog/ref";
+import type { CatalogueIds } from "./catalog/store/ids";
 import { TorboxHousekeeping } from "./sources/torbox/cleanup";
 import { TorboxClient } from "./sources/torbox/client";
-import { syncTorbox } from "./sources/torbox/sync";
 import { scanLocal } from "./sources/local/scanner";
 import type { SecretKey } from "./settings";
 import { runtime } from "#runtime";
 import { logger } from "./log";
-import { AnimeMove } from "./jobs/anilistMove";
 
-const MINUTE = 60_000;
 const log = logger("household");
 
 const PROVIDER_NAMES: Record<SecretKey, string> = { tmdbApiKey: "TMDB", omdbApiKey: "OMDb", torboxApiKey: "TorBox" };
@@ -64,6 +66,10 @@ export interface Shared {
   serverSettings: ServerSettingsStore;
   /** TMDB and OMDb answers, cached for every household (they don't depend on whose key asked). */
   cache: ApiCache;
+  /** The catalogue's tables, which a household's TMDB reads and fills (catalog/store/reader.ts). */
+  catalogue: CatalogueReader;
+  /** Other sites' ids to the catalogue's and back (catalog/store/ids.ts). */
+  ids: CatalogueIds;
   /** Usage limits per household (release searches, TorBox additions). */
   throttle: Throttle;
   anime: { ids: AnimeIds; anilist: Anilist; kitsu: Kitsu };
@@ -73,6 +79,8 @@ export interface Shared {
   sessions: SessionManager;
   ffmpeg: () => FfmpegInfo | null;
   fetch: typeof fetch;
+  /** Intro, recap, credits and preview times from every source, kept with the catalogue (none: nothing is asked). */
+  skipTimes?: SkipTimes;
 }
 
 /**
@@ -86,8 +94,14 @@ export class Household {
   readonly settingsStore: HouseholdSettingsStore;
   readonly library: Library;
   readonly catalog: CatalogService;
+  /** The v2 API's catalog: v1's answers, on one-statement reads (serviceV2.ts). */
+  readonly catalogV2: CatalogServiceV2;
   readonly calendar: CalendarService;
+  /** The v2 API's calendar: v1's, on the v2 catalogue client. */
+  readonly calendarV2: CalendarService;
   readonly content: ContentFilter;
+  /** The v2 API's: the same rules, from the catalogue alone. */
+  readonly contentV2: ContentFilterV2;
   readonly discovery: Discovery;
   readonly housekeeping: TorboxHousekeeping;
   readonly playback: PlaybackService;
@@ -95,12 +109,10 @@ export class Household {
   readonly plays: HouseholdPlays;
   /** What went wrong with its plays, as its apps report it (for its admins). */
   readonly playReports: PlayReports;
-  /** TMDB in the household's language, with its key (or the server's). */
-  readonly tmdb: Tmdb;
+  /** TMDB in the household's language, with its key (or the server's), through the catalogue. */
+  readonly tmdb: CatalogueTmdb;
   /** OMDb ratings, with its key (or the server's). */
   readonly omdb: Omdb;
-  /** Other sites' ids for a title (IMDb, TVDB, Kitsu…) as Strata's own. */
-  readonly titleIds: TitleIds;
   /** Its add-ons' catalogs as rows for its pages. */
   readonly addonRows!: AddonRows;
   /** How each of its add-ons is doing, for the dashboard (and which are paused). */
@@ -120,59 +132,96 @@ export class Household {
     const { db } = shared;
     this.settingsStore = settingsStore;
     const settings = () => this.settings();
-    this.tmdb = new Tmdb(shared.cache, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch);
+    this.tmdb = new CatalogueTmdb(shared.catalogue, shared.cache, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch);
     this.omdb = new Omdb(shared.cache, () => settingsStore.getSecret("omdbApiKey"), shared.fetch);
     const tmdb = this.tmdb;
-    this.library = new Library(db, organizationId, tmdb, new Matcher(tmdb, new AnimeMatcher(shared.anime.anilist, shared.anime.ids, tmdb, shared.anime.kitsu)), shared.anime.anilist);
-    this.titleIds = new TitleIds(tmdb, shared.anime.ids);
-    const addonRows = (this.addonRows = new AddonRows(() => this.addons(), this.titleIds, (refs) => this.catalog.titleCards(refs), (refs) => this.library.availability(refs), shared.fetch, this.addonHealth));
-    this.catalog = new CatalogService(tmdb, this.library, shared.progress, settings, shared.anime, this.omdb, [addonRows]);
-    this.content = new ContentFilter(db, organizationId, tmdb, settings, shared.anime);
-    this.calendar = new CalendarService(tmdb, this.library, shared.progress, { ids: shared.anime.ids, anilist: shared.anime.anilist }, (userId, show) => this.content.allowed(userId, show), () => this.settings().region,
-      // Out, not in the library, but ready on TorBox (or an add-on's ready link): it plays now too.
-      // Each check is a release search, so it spends the household's search allowance like
-      // the Sources screen does; once that's used up, the calendar just doesn't say.
-      async ({ ref, season, episode }) => {
+    const { ids, anime } = shared;
+    this.library = new Library(db, organizationId, tmdb, new Matcher(tmdb, ids, new AnimeMatcher(anime.anilist, anime.ids, tmdb, ids, anime.kitsu)));
+    const addonRows = (this.addonRows = new AddonRows(() => this.addons(), (id, type) => ids.external(tmdb, id, type), (titleIds) => this.catalog.titleCards(titleIds), shared.fetch, this.addonHealth));
+    this.catalog = new CatalogService(tmdb, ids, this.library, shared.progress, settings, anime, this.omdb, [addonRows]);
+    const tmdbV2 = new CatalogueTmdbV2(shared.catalogue, new FastReader(db), organizationId, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch);
+    // v2 asks AniList and Kitsu only for what the catalogue keeps (its jobs), never through api_cache;
+    // OMDb's scores are the importer's, asked whenever it fetches a title.
+    const animeV2 = { ids: anime.ids, anilist: anime.anilist.uncached(), kitsu: anime.kitsu.uncached() };
+    this.catalogV2 = new CatalogServiceV2(tmdbV2, ids, this.library, shared.progress, settings, animeV2, undefined, [addonRows]);
+    this.content = new ContentFilter(db, organizationId, tmdb, ids, settings, anime.kitsu);
+    this.contentV2 = new ContentFilterV2(db, organizationId, tmdbV2, ids, settings);
+    // Out, not in the library, but ready on TorBox (or an add-on's ready link): it plays now too.
+    // Each check is a release search, so it spends the household's search allowance like
+    // the Sources screen does; once that's used up, the calendar just doesn't say.
+    const calendarOn = (client: CatalogueTmdb, Calendar: typeof CalendarService = CalendarService, anilist = anime.anilist, content = () => this.content) => new Calendar(client, ids, this.library, shared.progress, anilist, (userId, show) => content().allowed(userId, show), () => this.settings().region,
+      async (target) => {
         if (!this.discovery.available) return false;
         try {
           await this.spendSearch();
         } catch {
           return false;
         }
-        return !!(await this.discovery.bestCached({ source: ref.source, mediaType: ref.type === "movie" ? "movie" : "episode", titleId: ref.id, season, episode }));
+        return !!(await this.discovery.bestCached(target));
       });
+    this.calendar = calendarOn(tmdb);
+    this.calendarV2 = calendarOn(tmdbV2, CalendarServiceV2, animeV2.anilist, () => this.contentV2);
     this.housekeeping = new TorboxHousekeeping(db, organizationId, this.library);
     this.plays = new HouseholdPlays(shared.sessions, organizationId, this.library);
     this.playReports = new PlayReports(db, organizationId);
     const torbox = () => this.torbox();
-    this.discovery = new Discovery(tmdb, this.library, settings, torbox, shared.fetch, (id, hash, name) => this.housekeeping.recordAdded(id, hash, name), shared.anime.ids,
+    // Add-ons are asked by a title's IMDb and Kitsu ids: its details are brought in first, as IMDb's come with them.
+    const discoveryIds = {
+      links: async (titleId: string) => {
+        await tmdb.title(titleId).catch(() => null);
+        return (await ids.links([titleId])).get(titleId);
+      },
+      episodeOn: ids.episodeOn.bind(ids),
+    };
+    this.discovery = new Discovery(discoveryIds, this.library, settings, torbox, shared.fetch, (id, hash, name) => this.recordAdded(id, hash, name),
       () => shared.throttle.spend(`adds:${organizationId}`, ADDS_PER_HOUSEHOLD, "This household has added a lot of releases to TorBox today."),
       () => this.addons(), this.addonHealth, (data) => shared.box.seal(data, `link:${organizationId}`));
     this.onlineSubtitles = new AddonSubtitleFinder(() => this.addons(), (t) => this.discovery.stremioIds(t), () => this.subtitleLanguages(), shared.fetch, this.addonHealth);
-    const skipSegments = new SkipSegments(shared.cache, shared.anime.ids, async (id) => (await tmdb.show(id)).seasons.map((s) => ({ season: s.season_number, episodes: s.episode_count })), shared.fetch);
-    this.playback = new PlaybackService(this.library, shared.sessions, shared.progress, settings, shared.ffmpeg, torbox, this.discovery, async (userId, show, s, e) => {
-      const next = await this.catalog.nextEpisode(show, s, e);
-      // A later season of an AniList show is an entry of its own, rated on its own.
-      if (next?.stored && next.stored.titleId !== show.id && !(await this.content.allowed(userId, { ...show, id: next.stored.titleId }))) return null;
-      return next;
-    }, (id) => this.housekeeping.recordPlayed(id),
-      (target) => this.subtitlesFor(target), (ref) => this.followAddonLink(ref), (target, durationMs) => skipSegments.find(target, durationMs));
+    const skipTimes = shared.skipTimes;
+    this.playback = new PlaybackService(this.library, shared.sessions, shared.progress, settings, shared.ffmpeg, torbox, this.discovery, (_userId, show, s, e) => this.catalog.nextEpisode(show, s, e),
+      (id) => this.housekeeping.recordPlayed(id),
+      (target) => this.subtitlesFor(target), (ref) => this.followAddonLink(ref), (target, durationMs) => skipTimes?.find(target, durationMs) ?? Promise.resolve([]));
+  }
+
+  /** Other sites' ids to the catalogue's and back. */
+  get ids(): CatalogueIds {
+    return this.shared.ids;
+  }
+
+  /**
+   * The catalogue's movie, or episode by its place in its show, that a play or progress names.
+   * A season the catalogue hasn't opened yet is brought in first; null when there's no such episode.
+   */
+  async itemOf(target: TitleTarget): Promise<WatchItem | null> {
+    if (target.mediaType === "movie") return { titleId: target.titleId, episodeId: null };
+    if (target.season === undefined || target.episode === undefined) return null;
+    const ids = this.shared.ids;
+    let episodeId = await ids.episodeAt(target.titleId, target.season, target.episode);
+    if (!episodeId) {
+      await this.tmdb.seasonOf(target.titleId, target.season).catch(() => null);
+      episodeId = await ids.episodeAt(target.titleId, target.season, target.episode);
+    }
+    return episodeId ? { titleId: target.titleId, episodeId } : null;
   }
 
   /** What Play should go back to for this person's `target` in this household. */
-  rememberedPick(userId: string, target: TitleTarget): Promise<RememberedPick | undefined> {
-    return this.shared.picks.remembered(userId, this.organizationId, target);
+  async rememberedPick(userId: string, target: TitleTarget): Promise<RememberedPick | undefined> {
+    const item = await this.itemOf(target);
+    return item ? this.shared.picks.remembered(userId, this.organizationId, item) : undefined;
   }
 
   /** The exact copy this person last played of `target` here, if any. */
-  pickedSource(userId: string, target: TitleTarget): Promise<string | undefined> {
-    return this.shared.picks.exact(userId, this.organizationId, target);
+  async pickedSource(userId: string, target: TitleTarget): Promise<string | undefined> {
+    const item = await this.itemOf(target);
+    return item ? this.shared.picks.exact(userId, this.organizationId, item) : undefined;
   }
 
   /** Remembers `candidate` (a copy in this household's library) for this person's `target`, or forgets the pick. */
   async setPick(userId: string, target: TitleTarget, candidate: Candidate | null) {
-    if (candidate) await this.shared.picks.remember(userId, this.organizationId, target, candidate);
-    else await this.shared.picks.forget(userId, this.organizationId, target);
+    const item = await this.itemOf(target);
+    if (!item) return;
+    if (candidate) await this.shared.picks.remember(userId, this.organizationId, item, candidate);
+    else await this.shared.picks.forget(userId, this.organizationId, item);
   }
 
   /**
@@ -284,26 +333,10 @@ export class Household {
   }
 
   /** One person's view of the catalog, with their content limit applied (see Viewer). */
-  viewer(userId: string): Viewer {
-    return new Viewer(this, userId);
-  }
-
-  private lastSyncAt = 0;
-
-  /** Brings in what's new on the household's TorBox account and matches it. */
-  async syncTorbox(): Promise<void> {
-    const client = this.torbox();
-    if (!client) return;
-    this.lastSyncAt = Date.now();
-    await syncTorbox(client, this.library, () => {});
-    await this.library.matchPending();
-  }
-
-  /** The scheduled sync (every 15 minutes): at most every `torboxSyncMinutes`, never at 0. */
-  async syncTorboxIfDue(): Promise<void> {
-    const every = this.settings().torboxSyncMinutes * MINUTE;
-    if (every === 0 || Date.now() - this.lastSyncAt < every - MINUTE) return;
-    await this.syncTorbox();
+  /** One person's view of the catalog; `v2`: through the v2 API's (the same answers, read faster). */
+  /** `contentLimit`: the profile's, when the request already read it (requireHousehold); else read when needed. */
+  viewer(userId: string, v2 = false, contentLimit?: string | null): Viewer {
+    return new Viewer(this, userId, v2, contentLimit);
   }
 
   /** Counts a playback problem report against the person's hourly allowance; throws past it. */
@@ -316,16 +349,23 @@ export class Household {
     return this.shared.throttle.spend(`searches:${this.organizationId}`, SEARCHES_PER_HOUSEHOLD, "This household has searched for releases a lot in the last hour.");
   }
 
+  /**
+   * Notes a release Strata added to TorBox, then clears what's gone unplayed (cleanTorbox):
+   * adding is when TorBox's room matters, so there's no clock for it. Once a day at most.
+   */
+  private async recordAdded(torrentId: number, hash: string, name?: string) {
+    await this.housekeeping.recordAdded(torrentId, hash, name);
+    if (Date.now() - this.cleanedAt < 24 * 60 * 60_000) return;
+    this.cleanedAt = Date.now();
+    runtime.background(this.cleanTorbox().catch((err) => log.warn("TorBox cleanup failed", err)));
+  }
+  private cleanedAt = 0;
+
   /** Removes what housekeeping says is unused from TorBox, never a torrent that's streaming. */
   async cleanTorbox(): Promise<void> {
     const client = this.torbox();
     if (!client) return;
     await this.housekeeping.clean(client, this.settings().torboxCleanupDays, (id) => this.plays.streaming(id));
-  }
-
-  /** Moves the household's anime from TMDB titles to AniList's, once (see AnimeMove). */
-  moveAnimeToAnilist() {
-    return new AnimeMove(this.shared.db, this.organizationId, this.library, this.shared.anime, this.tmdb).run();
   }
 
   /** The anime id list: AniList entries, their TMDB places and the seasons they make up. */
@@ -346,8 +386,8 @@ export class Household {
 
   /**
    * Sets one of the household's keys (null removes it). A new key is checked with its
-   * provider first (throws KeyRejectedError), and what it unlocks starts in the background:
-   * a TorBox key syncs, a TMDB key matches what's waiting.
+   * provider first (throws KeyRejectedError); a new TMDB key matches what's waiting, in
+   * the background.
    */
   async setSecret(key: SecretKey, value: string | null): Promise<void> {
     if (value) {
@@ -358,7 +398,6 @@ export class Household {
       if (!ok) throw new KeyRejectedError(key);
     }
     await this.settingsStore.setSecret(key, value);
-    if (value && key === "torboxApiKey") runtime.background(this.syncTorbox());
     if (key === "tmdbApiKey") runtime.background(this.library.matchPending());
   }
 

@@ -19,8 +19,8 @@ public struct SubtitleOverlay: View {
 
     /// The caption style from Settings (Accessibility > Subtitles & Captioning).
     @State private var style = CaptionStyle.current
-    /// The size chosen in the Audio & Subtitles panel.
-    @AppStorage(CaptionStyle.sizeScaleKey) private var sizeScale = 1.0
+    /// The size chosen in the subtitle menu or in Subtitle Appearance.
+    @AppStorage(SubtitleSize.storageKey) private var sizeScale = SubtitleSize.standard.rawValue
 
     public var body: some View {
         ZStack {
@@ -74,14 +74,7 @@ public struct SubtitleOverlay: View {
         VStack {
             Spacer()
             if let text = engine.activeCueText {
-                Text(text)
-                    .font(style.font)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(style.foreground)
-                    .modifier(CaptionEdge(edge: style.edge))
-                    .padding(.horizontal, Metrics.space4)
-                    .padding(.vertical, Metrics.space2)
-                    .background(style.background, in: RoundedRectangle(cornerRadius: Metrics.radiusSM, style: .continuous))
+                CaptionLine(text: text, style: style)
                     .transition(.opacity)
             }
         }
@@ -91,6 +84,113 @@ public struct SubtitleOverlay: View {
         .allowsHitTesting(false)
         .onReceive(NotificationCenter.default.publisher(for: CaptionStyle.changed)) { _ in style = .current }
         .onChange(of: sizeScale) { _, _ in style = .current }
+    }
+}
+
+/// The subtitle text size the viewer picked, on top of the system caption size: in the
+/// player's subtitle menu, or in Settings › Subtitle Appearance.
+public enum SubtitleSize: Double, CaseIterable, Identifiable, Sendable {
+    case small = 0.8, standard = 1.0, large = 1.25, extraLarge = 1.5
+
+    /// UserDefaults key for the scale (`rawValue`; 1 is the default size).
+    public static let storageKey = "strata.subtitleSizeScale"
+
+    public var id: Double { rawValue }
+
+    public var title: String {
+        switch self {
+        case .small: String(localized: "Small", bundle: .module)
+        case .standard: String(localized: "Default", bundle: .module)
+        case .large: String(localized: "Large", bundle: .module)
+        case .extraLarge: String(localized: "Extra Large", bundle: .module)
+        }
+    }
+
+    /// The size for a stored scale; one no longer offered falls back to the default.
+    public init(scale: Double) { self = Self(rawValue: scale) ?? .standard }
+}
+
+/// The subtitle styles of Accessibility › Subtitles & Captioning, for Settings › Subtitle
+/// Appearance. Subtitles take their font, colours, background and edge from the one in
+/// use, where it sets them, and Strata's own look where it doesn't.
+public enum SubtitleAppearance {
+    public struct Style: Identifiable, Hashable, Sendable {
+        public let id: String
+        public let name: String
+    }
+
+    /// The system's own, which a device starts with (Transparent Background).
+    static let defaultStyleID = "MACaptionProfile-Default"
+
+    /// Transparent Background, Classic, Large Text, Outline Text and any made in Settings,
+    /// with their names in the device's language; the default first.
+    public static var styles: [Style] {
+        let ids = MACaptionAppearanceCopyProfileIDs() as? [String] ?? []
+        let styles = ids.map { Style(id: $0, name: MACaptionAppearanceCopyProfileName($0 as CFString) as String) }
+        return styles.filter { $0.id == defaultStyleID } + styles.filter { $0.id != defaultStyleID }
+    }
+
+    /// The style in use. Setting it changes it for the whole device, as Settings does.
+    public static var activeStyleID: String {
+        get { MACaptionAppearanceCopyActiveProfileID() as String }
+        set { MACaptionAppearanceSetActiveProfileID(newValue as CFString) }
+    }
+
+    /// Posted when the style or its settings change.
+    public static let changed = CaptionStyle.changed
+}
+
+/// A subtitle line as the player draws it: the caption style's font, colours and edge,
+/// on its box.
+struct CaptionLine: View {
+    let text: String
+    let style: CaptionStyle
+
+    var body: some View {
+        Text(text)
+            .font(style.font)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(style.foreground)
+            .modifier(CaptionEdge(edge: style.edge))
+            .padding(.horizontal, Metrics.space4)
+            .padding(.vertical, Metrics.space2)
+            .background(style.background, in: RoundedRectangle(cornerRadius: Metrics.radiusSM, style: .continuous))
+    }
+}
+
+/// A subtitle line over a picture, at the size and in the style the player will show it:
+/// for Settings › Subtitle Appearance. It follows the size and the system style as they change.
+public struct SubtitlePreview: View {
+    let text: String
+    /// The style picked, so the preview redraws in it.
+    let styleID: String?
+    @State private var style = CaptionStyle.current
+    @AppStorage(SubtitleSize.storageKey) private var sizeScale = SubtitleSize.standard.rawValue
+    @Environment(\.scenePhase) private var scenePhase
+
+    public init(_ text: String, styleID: String? = nil) {
+        self.text = text
+        self.styleID = styleID
+    }
+
+    public var body: some View {
+        StrataPlaceholder(seed: "subtitle-preview")
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .overlay(alignment: .bottom) {
+                CaptionLine(text: text, style: style)
+                    .padding(.horizontal, Metrics.space3)
+                    .padding(.bottom, Metrics.space4)
+                    .animation(.snappy(duration: 0.2), value: sizeScale)
+                    .animation(.snappy(duration: 0.2), value: styleID)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusMD, style: .continuous))
+            .onReceive(NotificationCenter.default.publisher(for: CaptionStyle.changed)) { _ in style = .current }
+            .onChange(of: sizeScale) { _, _ in style = .current }
+            .onChange(of: styleID) { _, _ in style = .current }
+            // Back from the Settings app, where the style may have changed.
+            .onChange(of: scenePhase) { _, phase in if phase == .active { style = .current } }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("Subtitle preview: \(text)", bundle: .module))
     }
 }
 
@@ -104,8 +204,7 @@ struct CaptionStyle {
     var background: Color
     var edge: Edge
 
-    /// UserDefaults key for the size the viewer picked in the player (1 = default).
-    static let sizeScaleKey = "strata.subtitleSizeScale"
+    static let sizeScaleKey = SubtitleSize.storageKey
     static var userScale: CGFloat {
         let v = UserDefaults.standard.double(forKey: sizeScaleKey)
         return v > 0 ? CGFloat(v) : 1
@@ -289,56 +388,6 @@ extension UpNextCard {
 private extension View {
     @ViewBuilder func focusedIf(_ focus: FocusState<Bool>.Binding?) -> some View {
         if let focus { focused(focus) } else { self }
-    }
-}
-
-/// What's playing and how: shown from the player's info button.
-public struct StreamDetailsPanel: View {
-    let session: PlayResponse?
-
-    public init(session: PlayResponse?) {
-        self.session = session
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: Metrics.space4) {
-            Text("Stream Details", bundle: .module).font(.stTitle2).foregroundStyle(Theme.ink)
-            if let session {
-                let c = session.candidate
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Metrics.space4, verticalSpacing: Metrics.space3) {
-                    row("Source", c.provider.label)
-                    row("File", c.displayName)
-                    row("Playback", session.mode.label)
-                    row("Video", [c.resolutionLabel, c.codecLabel, c.hdrLabel].compactMap { $0 }.joined(separator: " · "))
-                    row("Audio", session.selectedAudio?.displayTitle ?? "—")
-                    if let size = c.sizeLabel { row("Size", size) }
-                }
-                if !session.reasons.isEmpty {
-                    Text(session.reasons.joined(separator: "; "))
-                        .font(.stFootnote)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Text("Nothing is playing.", bundle: .module).font(.stCallout).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, Metrics.space6)
-        .padding(.top, Metrics.space8)
-        .padding(.bottom, Metrics.space6)
-        // Pin to the top of the sheet instead of floating in the middle of it.
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .presentationDragIndicator(.visible)
-    }
-
-    // Labels use the vibrant secondary color: the sheet is glass, where ink-3 doesn't read.
-    private func row(_ label: LocalizedStringKey, _ value: String) -> some View {
-        GridRow {
-            Text(label, bundle: .module).font(.stFootnote).foregroundStyle(.secondary)
-            Text(value.isEmpty ? "—" : value).font(.stCallout).foregroundStyle(Theme.ink)
-                #if !os(tvOS)
-                .textSelection(.enabled)
-                #endif
-        }
     }
 }
 

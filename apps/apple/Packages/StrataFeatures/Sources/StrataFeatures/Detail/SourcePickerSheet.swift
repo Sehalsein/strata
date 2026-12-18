@@ -1,6 +1,7 @@
 import SwiftUI
 import StrataKit
 import StrataDesign
+import StrataPlayerUI
 
 /// "Choose Source": whatever the server lists for a title, in its own words. Opened only
 /// where the server has sources to offer.
@@ -314,7 +315,7 @@ struct SourceRow: View, Equatable {
     var isLastPicked = false
     /// Worked out once per row, not on every redraw while the list scrolls.
     private let name: String
-    private let specs: [String]
+    private let specs: [MediaBadge]
     private let detail: String?
 
     init(candidate: Candidate, isCurrent: Bool = false, isLastPicked: Bool = false) {
@@ -322,7 +323,7 @@ struct SourceRow: View, Equatable {
         self.isCurrent = isCurrent
         self.isLastPicked = isLastPicked
         name = candidate.displayName
-        specs = Array(candidate.specLabels.prefix(4))
+        specs = MediaBadge.badges(for: candidate)
         detail = candidate.detail ?? candidate.sizeLabel
     }
 
@@ -332,17 +333,22 @@ struct SourceRow: View, Equatable {
 
     #if os(tvOS)
     private let inset = Metrics.space6
+    /// In step with the row's large name, across the room.
+    private static let badgeHeight: CGFloat = 36
     #else
     private let inset = Metrics.space4
+    private static let badgeHeight = MediaBadgeView.standardHeight
     #endif
 
     var body: some View {
         HStack(alignment: .top, spacing: Metrics.space3) {
             VStack(alignment: .leading, spacing: Metrics.space2) {
                 Text(name).font(.stHeadline).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
-                HStack(spacing: Metrics.space2) {
-                    ForEach(specs, id: \.self) { SpecBadge($0) }
+                // The picture, sound and release as badges (4K, Dolby Vision, 5.1, Remux…), as the player's Info shows them.
+                FlowLayout(spacing: Metrics.space2, lineSpacing: Metrics.space2) {
+                    ForEach(specs) { MediaBadgeView(badge: $0, height: Self.badgeHeight) }
                 }
+                .foregroundStyle(Theme.ink2)
                 if let detail {
                     Text(detail).font(.stFootnote).foregroundStyle(Theme.ink3)
                 }

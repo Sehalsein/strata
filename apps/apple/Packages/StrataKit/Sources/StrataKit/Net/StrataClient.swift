@@ -405,7 +405,7 @@ public final class StrataClient: Sendable {
         }
     }
 
-    static func titlePath(_ ref: TitleRef) -> String { "/api/titles/\(ref)" }
+    static func titlePath(_ ref: TitleRef) -> String { "/api/titles/\(ref.id)" }
 
     /// Where a server from before refs has a TMDB title.
     static func oldTitlePath(_ ref: TitleRef) -> String? {
@@ -549,19 +549,19 @@ public final class StrataClient: Sendable {
     /// Takes a title off Continue Watching and Next Up (until it's watched again); its
     /// progress is kept.
     public func hideFromContinue(_ ref: TitleRef) async throws {
-        let path = ref.tmdbId.map { "/api/continue/\(ref.type.rawValue)/\($0)" } ?? "/api/continue/\(ref)"
+        let path = ref.tmdbId.map { "/api/continue/\(ref.type.rawValue)/\($0)" } ?? "/api/continue/\(ref.id)"
         let _: OKResponse = try await send("DELETE", path)
     }
 
     public func setWatchlist(_ ref: TitleRef, _ on: Bool) async throws {
-        let body = ref.tmdbId.map { WatchlistBody(type: ref.type, tmdbId: $0, on: on) } ?? WatchlistBody(ref: ref, on: on)
+        let body = ref.tmdbId.map { WatchlistBody(type: ref.type, tmdbId: $0, on: on) } ?? WatchlistBody(ref: ref.id, on: on)
         let _: OKResponse = try await send("PUT", "/api/watchlist", body: body)
         await cache.remove(["/api/calendar"] + Self.titlePaths(ref))
     }
 
     /// "Remind me" when a title comes out, or not: the calendar lists it up to a year ahead.
     public func setReminder(_ ref: TitleRef, _ on: Bool) async throws {
-        let _: OKResponse = try await send("PUT", "/api/reminders", body: ReminderBody(ref: ref, on: on))
+        let _: OKResponse = try await send("PUT", "/api/reminders", body: ReminderBody(ref: ref.id, on: on))
         await cache.remove(["/api/calendar"] + Self.titlePaths(ref))
     }
 
@@ -569,7 +569,7 @@ public final class StrataClient: Sendable {
 
     /// Thumbs down, up or love on a title; nil takes the rating away.
     public func setRating(_ ref: TitleRef, _ rating: UserRating?) async throws {
-        let _: OKResponse = try await send("PUT", "/api/ratings", body: RatingBody(ref: ref, rating: rating))
+        let _: OKResponse = try await send("PUT", "/api/ratings", body: RatingBody(ref: ref.id, rating: rating))
         await cache.remove(Self.titlePaths(ref))
     }
 
@@ -719,8 +719,9 @@ public final class StrataClient: Sendable {
         // demand a browser's Origin header (403 "Missing or null Origin").
         req.httpShouldHandleCookies = false
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        // This app knows titles by ref: the server includes ones TMDB doesn't have.
-        req.setValue("1", forHTTPHeaderField: "X-Strata-Refs")
+        // This app knows titles by the server's id for them (its catalogue id); a server from
+        // before catalogue ids sends its refs ("tmdb:show:1399") whatever this says.
+        req.setValue("2", forHTTPHeaderField: "X-Strata-Refs")
         // What this device is, for the server's Devices page.
         for (name, value) in DeviceInfo.headers { req.setValue(value, forHTTPHeaderField: name) }
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -825,17 +826,17 @@ private struct DeviceCodeBody: Encodable { var client_id: String }
 private struct DeviceTokenBody: Encodable { var grant_type: String; var device_code: String; var client_id: String }
 private struct DeviceAccessToken: Decodable { var access_token: String }
 private struct UserCodeBody: Encodable { var userCode: String }
-/// `{type, tmdbId, on}` for a TMDB title (every server reads it), `{ref, on}` otherwise.
+/// `{ref, on}` (the server's id for the title); `{type, tmdbId, on}` for a title an old server named by TMDB's id.
 private struct WatchlistBody: Encodable {
     var type: TitleType?
     var tmdbId: Int?
-    var ref: TitleRef?
+    var ref: String?
     var on: Bool
 }
 
 /// `rating: null` is sent, not left out: that's how a rating is taken away.
 private struct RatingBody: Encodable {
-    var ref: TitleRef
+    var ref: String
     var rating: UserRating?
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -859,7 +860,7 @@ private struct VerifyPinBody: Encodable { var pin: String }
 private struct PinResponse: Decodable { var hasPin: Bool }
 
 private struct ReminderBody: Encodable {
-    var ref: TitleRef
+    var ref: String
     var on: Bool
 }
 
@@ -867,12 +868,12 @@ private struct LinkResponse: Decodable {
     var url: URL
 }
 
-/// Which movie or episode a body is about: `mediaType` and `tmdbId` for a TMDB title (every
-/// server reads them), `ref` for another source (only servers that know refs have those).
+/// Which movie or episode a body is about: `ref`, the server's id for the title; `mediaType`
+/// and `tmdbId` for a title an old server named by TMDB's id (every server reads those).
 private struct TargetFields: Encodable {
     var mediaType: MediaKind?
     var tmdbId: Int?
-    var ref: TitleRef?
+    var ref: String?
     var season: Int?
     var episode: Int?
 
@@ -881,7 +882,7 @@ private struct TargetFields: Encodable {
             mediaType = target.mediaType
             self.tmdbId = tmdbId
         } else {
-            ref = target.title
+            ref = target.title.id
         }
         season = target.season
         episode = target.episode

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, CircleCheck, CircleDashed, Copy, LayoutDashboard, Library, LoaderCircle, MonitorSmartphone, PartyPopper, RefreshCw, Tv, UserPlus, Users } from "lucide-react";
+import { ArrowRight, CircleCheck, CircleDashed, Copy, LayoutDashboard, Library, LoaderCircle, MonitorSmartphone, PartyPopper, Tv, UserPlus, Users } from "lucide-react";
 import { QrCode } from "@/components/qr-code";
 import { toast } from "sonner";
-import { api, errorMessage } from "@/lib/api";
+import { api } from "@/lib/api";
 import { authClient } from "@/lib/auth-client";
 import { queryKeys } from "@/lib/query";
 import { Badge } from "@/components/ui/badge";
@@ -122,23 +122,10 @@ export function DevicesStep({ info, onNext, onBack }: StepProps) {
 export function DoneStep({ info, onBack, onFinish }: Omit<StepProps, "onNext"> & { onFinish: (to?: string) => void }) {
   const settings = useQuery({ queryKey: queryKeys.settings, queryFn: api.settings });
   const household = useQuery({ queryKey: queryKeys.household, queryFn: authClient.getHousehold });
-  const [syncing, setSyncing] = useState(false);
   const [leaving, setLeaving] = useState<string | null>(null);
 
   const s = settings.data;
   const torbox = !!s?.secrets.torboxApiKey;
-
-  const syncTorbox = async () => {
-    setSyncing(true);
-    try {
-      await api.runJob("syncTorbox");
-      toast.success("TorBox sync started");
-    } catch (err) {
-      toast.error(errorMessage(err));
-    } finally {
-      setSyncing(false);
-    }
-  };
 
   const finish = async (to: string) => {
     setLeaving(to);
@@ -181,20 +168,7 @@ export function DoneStep({ info, onBack, onFinish }: Omit<StepProps, "onNext"> &
         <ul className="divide-y rounded-lg border">
           <Summary done label={info.mode === "cloud" ? "Your account" : "Admin account"} detail="Created" />
           <Summary done={s.secrets.tmdbApiKey} label="TMDB" detail={s.secrets.tmdbApiKey ? "Connected" : "Not set — add it in Settings › Provider keys"} />
-          <Summary
-            done={torbox}
-            optional
-            label="TorBox"
-            detail={torbox ? "Connected" : "Not set"}
-            action={
-              torbox && (
-                <Button variant="outline" size="sm" onClick={() => void syncTorbox()} disabled={syncing}>
-                  {syncing ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-                  Sync TorBox now
-                </Button>
-              )
-            }
-          />
+          <Summary done={torbox} optional label="TorBox" detail={torbox ? "Connected" : "Not set"} />
           {info.mode !== "cloud" && (
             <Summary
               done={s.settings.mediaFolders.length > 0}
