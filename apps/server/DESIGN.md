@@ -250,8 +250,21 @@ asks of those sites at request time is kept by the importer and the jobs instead
 
 The importer and jobs ask AniList and Kitsu uncached for v1 too. With nothing cached, a
 failed AniList request leaves AniList alone for a minute, so queued requests don't each
-wait their turn only to fail; a 429 makes the lane wait as AniList says, then retry. Still
-in `api_cache`: everything v1 asks. The anime id list is a file of its own: in the data
+wait their turn only to fail; a 429 makes the lane wait as AniList says, then retry.
+
+AniList takes 30 requests a minute, so the server's requests share one lane, a request
+every 2.1 seconds. Two rules keep that from making anyone wait minutes:
+
+- **Requests someone is waiting for go first.** A job's work is background work
+  (`inBackground`, src/background.ts); the lane gives each turn to a request that isn't,
+  if one is waiting, so a page or a back-office refresh isn't queued behind the
+  similar-titles job. On Workers the lane isn't shared between requests (see inFlight.ts).
+- **A title's entries are asked together.** A refresh asks for all of a show's AniList
+  entries (JoJo has ten) in one request of up to 50 (`Anilist.titles`), and so does the
+  similar-titles job for the related anime it brings in, rather than one request, and
+  one 2-second turn, each.
+
+Still in `api_cache`: everything v1 asks. The anime id list is a file of its own: in the data
 folder at home, in the R2 bucket on the cloud (`bucketAnimeIdStore`, which reads the copy
 `api_cache` kept until the bucket has one).
 

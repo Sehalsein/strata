@@ -1,5 +1,6 @@
 import { logger } from "./log";
 import { shareInFlight } from "./inFlight";
+import { inBackground } from "./background";
 
 const log = logger("jobs");
 
@@ -92,8 +93,8 @@ export class Jobs {
     const started = Date.now();
     job.status.running = true;
     job.status.progress = undefined;
-    job.current = job
-      .fn((done, total, label) => (job.status.progress = { done, total, label }))
+    // Background work: AniList's lane serves what someone is waiting for first.
+    job.current = inBackground(() => job.fn((done, total, label) => (job.status.progress = { done, total, label })))
       .then(
         (result) => {
           job.status.lastResult = result;

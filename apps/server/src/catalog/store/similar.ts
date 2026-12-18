@@ -4,6 +4,7 @@ import { animeRelations, catalogueSimilarQueue as queue, credits, people, titleL
 import type { LeaseStore } from "../../leases";
 import { logger } from "../../log";
 import { TmdbError, type Tmdb } from "../tmdb";
+import type { AnilistTitle } from "../anime/anilist";
 import type { CatalogueImporter } from "./importer";
 
 const log = logger("similar-titles");
@@ -70,7 +71,7 @@ export interface SimilarRun {
 export class SimilarTitles {
   constructor(
     private readonly db: Db,
-    private readonly importer: Pick<CatalogueImporter, "fromTmdb" | "refresh" | "fromTmdbPerson" | "fromAnilist">,
+    private readonly importer: Pick<CatalogueImporter, "fromTmdb" | "refresh" | "fromTmdbPerson" | "fromAnilist" | "anilistTitles">,
     private readonly leases: LeaseStore,
   ) {}
 
@@ -276,11 +277,14 @@ export class SimilarTitles {
         RETURNING anilist_id`),
     ).map((r) => r.anilist_id);
     let brought = 0;
-    for (const anilistId of new Set(ids)) {
+    const wanted = [...new Set(ids)];
+    // AniList's answers for the batch, in one request rather than one each.
+    const asked = wanted.length > 1 ? await this.importer.anilistTitles(wanted) : new Map<number, AnilistTitle>();
+    for (const anilistId of wanted) {
       if (Date.now() > until) break;
       const open = and(eq(animeRelations.anilistId, anilistId), isNull(animeRelations.relatedTitleId));
       try {
-        const titleId = await this.importer.fromAnilist(anilistId, tmdb);
+        const titleId = await this.importer.fromAnilist(anilistId, tmdb, 0, asked.get(anilistId));
         await this.db.update(animeRelations).set({ relatedTitleId: titleId }).where(open);
         brought++;
       } catch (err) {

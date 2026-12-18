@@ -670,6 +670,8 @@ export class CatalogueImporter {
   }
 
   private async refreshLinks(links: (typeof titleLinks.$inferSelect)[], tmdb: Tmdb | undefined, opts: { seasons?: "all" | "none" }, fetched: string[], failed: { link: string; message: string }[]) {
+    // Its AniList entries (a show's seasons) asked in one request, not one each.
+    const anilistTitles = await this.anilistTitles(links.filter((l) => l.source === "anilist").map((l) => Number(l.sourceId)));
     for (const link of links) {
       const name = `${link.source}:${link.sourceId}`;
       try {
@@ -677,7 +679,7 @@ export class CatalogueImporter {
         if (link.source === "tmdb_movie" || link.source === "tmdb_show") {
           if (!tmdb) continue;
           await this.fromTmdb(tmdb, link.source === "tmdb_movie" ? "movie" : "show", id, { seasons: opts.seasons ?? "none" });
-        } else if (link.source === "anilist") await this.fromAnilist(id, tmdb);
+        } else if (link.source === "anilist") await this.fromAnilist(id, tmdb, 0, anilistTitles.get(id));
         else if (link.source === "kitsu") await this.fromKitsu(id, tmdb);
         fetched.push(name);
       } catch (err) {
@@ -694,14 +696,25 @@ export class CatalogueImporter {
   // MARK: - AniList
 
   /**
+   * AniList's answers for several entries, asked together (AniList takes a request every
+   * 2 seconds: one for them all, not one each), for `fromAnilist`'s `fetched`. One it
+   * didn't answer is asked again on its own when it's brought in.
+   */
+  async anilistTitles(anilistIds: number[]): Promise<Map<number, AnilistTitle>> {
+    if (new Set(anilistIds).size < 2 || !this.anime) return new Map();
+    return this.animeClients().anilist.titles(anilistIds);
+  }
+
+  /**
    * Imports or refreshes an AniList entry; the id of the title it's part of. An entry is a
    * season (or part of one) of a show, or a film: TMDB's, when the anime id list says
    * which (brought in from TMDB first, with `tmdb`); else the show its prequels are seasons
-   * of; else a title of its own.
+   * of; else a title of its own. `fetched`: AniList's answer for it, when it was asked
+   * already (a refresh asks for a show's entries together).
    */
-  async fromAnilist(anilistId: number, tmdb?: Tmdb, depth = 0): Promise<string> {
+  async fromAnilist(anilistId: number, tmdb?: Tmdb, depth = 0, fetched?: AnilistTitle): Promise<string> {
     const { anilist } = this.animeClients();
-    const media = await anilist.title(anilistId);
+    const media = fetched ?? (await anilist.title(anilistId));
     if (!media) throw new CatalogueError("AniList has no anime with that id.", 404);
     const target = await this.anilistTarget(anilistId, media, tmdb, depth);
     await this.retryOnce(() => this.db.transaction((tx) => this.writeAnilist(tx, anilistId, media, target)));

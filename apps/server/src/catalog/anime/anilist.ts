@@ -3,6 +3,7 @@ import { logger } from "../../log";
 import { runtime } from "#runtime";
 import type { ApiCache } from "../apiCache";
 import { shareInFlight } from "../../inFlight";
+import { isBackground } from "../../background";
 import { globalFetch } from "../../net";
 
 const log = logger("anilist");
@@ -204,8 +205,7 @@ export interface AnilistTitle extends AnilistLinkedItem {
 }
 
 const LINKED = `${LIST} type isAdult`;
-const TITLE = `query ($id: Int) {
-  Media(id: $id, type: ANIME) {
+const TITLE_FIELDS = `
     ${LIST} idMal status duration genres isAdult
     title { romaji english native }
     startDate { year month day } endDate { year month day }
@@ -214,12 +214,33 @@ const TITLE = `query ($id: Int) {
     airingSchedule(notYetAired: true, perPage: 50) { nodes { episode airingAt } }
     trailer { id site }
     relations { edges { relationType node { ${LINKED} } } }
-    recommendations(perPage: 20, sort: RATING_DESC) { nodes { mediaRecommendation { ${LINKED} } } }
-  }
-}`;
+    recommendations(perPage: 20, sort: RATING_DESC) { nodes { mediaRecommendation { ${LINKED} } } }`;
+const TITLE = `query ($id: Int) { Media(id: $id, type: ANIME) { ${TITLE_FIELDS} } }`;
+/** Up to `TITLES_PER_REQUEST` title pages in one request: one turn of the rate limit, not one each. */
+const TITLES = `query ($ids: [Int], $per: Int) { Page(perPage: $per) { media(id_in: $ids, type: ANIME) { ${TITLE_FIELDS} } } }`;
+const TITLES_PER_REQUEST = 50;
 
 /** A title page's lifetime: a week once the title is finished, else 12 hours. */
 const titleTtl = (data: { Media?: { status?: string | null } | null } | null) => (FINISHED.has(data?.Media?.status ?? "") ? TTL.finishedTitle : TTL.title);
+
+/**
+ * AniList's rate limit, one lane per server: requests go one at a time, `intervalMs` apart.
+ * Those someone is waiting for go first; background work (a job, `inBackground`) takes
+ * the turns left.
+ */
+export interface AnilistLane {
+  intervalMs: number;
+  last: number;
+  pending: number;
+  downUntil: number;
+  waiting: { background: boolean; go: () => void }[];
+  busy: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+export function anilistLane(intervalMs = MIN_INTERVAL_MS): AnilistLane {
+  return { intervalMs, last: 0, pending: 0, downUntil: 0, waiting: [], busy: false };
+}
 
 /** A request of the catalogue's not made: one before it just failed (`DOWN_MS`). */
 class AnilistDown extends Error {}
@@ -256,7 +277,7 @@ export class Anilist {
     private readonly fetchImpl: typeof fetch = globalFetch,
     private readonly relay?: AnilistRelay,
     /** The rate limit's lane, shared with `uncached()` views of this client. */
-    private readonly lane: { queue: Promise<unknown>; last: number; pending: number; downUntil: number } = { queue: Promise.resolve(), last: 0, pending: 0, downUntil: 0 },
+    private readonly lane: AnilistLane = anilistLane(),
   ) {}
 
   /** This client without api_cache, in the same lane (AniList's rate limit is the server's): the catalogue's. */
@@ -280,6 +301,24 @@ export class Anilist {
   async title(id: number): Promise<AnilistTitle | null> {
     const data = await this.request<{ Media: AnilistTitle }>(TITLE, { id }, `anilist:title:${id}`, titleTtl);
     return data?.Media ?? null;
+  }
+
+  /**
+   * `title` for many entries (a show's seasons), asked in requests of up to 50: one turn of
+   * the rate limit, not one each. Those AniList has no anime for are missing; so is every
+   * one when it can't answer. Uncached clients only (the catalogue's); a cached one asks
+   * each through its cache.
+   */
+  async titles(ids: readonly number[]): Promise<Map<number, AnilistTitle>> {
+    const unique = [...new Set(ids)];
+    if (this.cache) return new Map((await Promise.all(unique.map(async (id) => [id, await this.title(id)] as const))).flatMap(([id, t]) => (t ? [[id, t] as const] : [])));
+    const found = new Map<number, AnilistTitle>();
+    for (let i = 0; i < unique.length; i += TITLES_PER_REQUEST) {
+      const page = unique.slice(i, i + TITLES_PER_REQUEST);
+      const data = await this.request<{ Page: { media: AnilistTitle[] } }>(TITLES, { ids: page, per: page.length }, `anilist:titles`, TTL.title);
+      for (const media of data?.Page.media ?? []) found.set(media.id, media);
+    }
+    return found;
   }
 
   /**
@@ -371,38 +410,79 @@ export class Anilist {
     }
   }
 
-  /** One request at a time, at least MIN_INTERVAL_MS apart (AniList's rate limit). */
+  /**
+   * One request at a time, at least the lane's interval apart (AniList's rate limit), those
+   * someone is waiting for first (see AnilistLane). On Workers the lane isn't shared between
+   * requests (see inFlight.ts): each request's are only spaced.
+   */
   private async fetchQueued<T>(query: string, variables: Record<string, unknown>, unlessDown = false): Promise<T | null> {
     this.lane.pending++;
-    // One at a time, spaced to the rate limit (on Workers, per request: see inFlight.ts).
-    const run = (shareInFlight ? this.lane.queue : Promise.resolve()).then(async () => {
-      const wait = this.lane.last + MIN_INTERVAL_MS - Date.now();
-      if (unlessDown && Date.now() < this.lane.downUntil) throw new AnilistDown();
-      if (wait > 0) await runtime.sleep(wait);
-      if (unlessDown && Date.now() < this.lane.downUntil) throw new AnilistDown();
-      this.lane.last = Date.now();
-      const res = await this.fetchImpl(this.relay?.url ?? ENDPOINT, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json", ...(this.relay && { Authorization: `Bearer ${this.relay.secret}` }) },
-        body: JSON.stringify({ query, variables }),
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (res.status === 429) {
-        // The whole lane waits as AniList says (a minute if it doesn't).
-        const wait = Math.min(120, Number(res.headers.get("Retry-After")) || 60) * 1000;
-        this.lane.last = Date.now() + wait - MIN_INTERVAL_MS;
-        throw new AnilistRateLimited(wait);
-      }
-      if (!res.ok) throw new Error(`AniList HTTP ${res.status}`);
-      const body = (await res.json()) as { data?: T; errors?: { message: string }[] };
-      if (body.errors?.length) throw new AnilistQueryError(body.errors[0]!.message);
-      return body.data ?? null;
-    });
-    this.lane.queue = run.catch(() => {});
     try {
-      return await run;
+      if (!shareInFlight) return await this.fetchSpaced<T>(query, variables, unlessDown);
+      await this.turn(isBackground());
+      try {
+        return await this.send<T>(query, variables, unlessDown);
+      } finally {
+        this.lane.busy = false;
+        this.nextTurn();
+      }
     } finally {
       this.lane.pending--;
     }
+  }
+
+  /** Resolves when it's this request's turn in the lane. */
+  private turn(background: boolean): Promise<void> {
+    return new Promise((go) => {
+      this.lane.waiting.push({ background, go });
+      this.nextTurn();
+    });
+  }
+
+  /** Hands the lane to the next request, once the last is done and the interval has passed: one someone is waiting for, if any. */
+  private nextTurn() {
+    const lane = this.lane;
+    if (lane.busy || lane.timer || !lane.waiting.length) return;
+    const wait = lane.last + lane.intervalMs - Date.now();
+    if (wait > 0) {
+      lane.timer = setTimeout(() => {
+        lane.timer = undefined;
+        this.nextTurn();
+      }, wait);
+      return;
+    }
+    const waited = lane.waiting.findIndex((t) => !t.background);
+    const [next] = lane.waiting.splice(waited === -1 ? 0 : waited, 1);
+    lane.busy = true;
+    next!.go();
+  }
+
+  /** Workers: spaced from the last request this isolate made, not queued (see fetchQueued). */
+  private async fetchSpaced<T>(query: string, variables: Record<string, unknown>, unlessDown: boolean): Promise<T | null> {
+    const wait = this.lane.last + this.lane.intervalMs - Date.now();
+    if (unlessDown && Date.now() < this.lane.downUntil) throw new AnilistDown();
+    if (wait > 0) await runtime.sleep(wait);
+    return this.send<T>(query, variables, unlessDown);
+  }
+
+  private async send<T>(query: string, variables: Record<string, unknown>, unlessDown: boolean): Promise<T | null> {
+    if (unlessDown && Date.now() < this.lane.downUntil) throw new AnilistDown();
+    this.lane.last = Date.now();
+    const res = await this.fetchImpl(this.relay?.url ?? ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json", ...(this.relay && { Authorization: `Bearer ${this.relay.secret}` }) },
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (res.status === 429) {
+      // The whole lane waits as AniList says (a minute if it doesn't).
+      const wait = Math.min(120, Number(res.headers.get("Retry-After")) || 60) * 1000;
+      this.lane.last = Date.now() + wait - this.lane.intervalMs;
+      throw new AnilistRateLimited(wait);
+    }
+    if (!res.ok) throw new Error(`AniList HTTP ${res.status}`);
+    const body = (await res.json()) as { data?: T; errors?: { message: string }[] };
+    if (body.errors?.length) throw new AnilistQueryError(body.errors[0]!.message);
+    return body.data ?? null;
   }
 }

@@ -131,8 +131,11 @@ const sequelOnAnilist: AnilistTitle = {
   },
 };
 const anilistEntries = [anilistTitle, frierenOnAnilist, sequelOnAnilist];
+/** What each request to AniList asked for: one entry, or several together. */
+const anilistRequests: number[][] = [];
 const anilist = {
-  title: async (id: number) => anilistEntries.find((a) => a.id === id) ?? null,
+  title: async (id: number) => (anilistRequests.push([id]), anilistEntries.find((a) => a.id === id) ?? null),
+  titles: async (ids: number[]) => (anilistRequests.push([...ids].sort()), new Map(anilistEntries.filter((a) => ids.includes(a.id)).map((a) => [a.id, a]))),
   uncached() {
     return this;
   },
@@ -383,6 +386,16 @@ describe("titles TMDB doesn't have", () => {
     await editor.updateEpisode(first!.id, { name: "The First One" });
     await importer.fromAnilist(999001);
     expect((await editor.episodes(season!.id))[0]!.name).toBe("The First One");
+  });
+
+  test("refreshing a show asks AniList for its entries in one request, not one each", async () => {
+    const show = await importer.fromAnilist(999001);
+    await importer.fromAnilist(999002);
+    anilistRequests.length = 0;
+    const { fetched, failed } = await importer.refresh(show, undefined, { force: true });
+    expect(failed).toEqual([]);
+    expect(fetched).toEqual(expect.arrayContaining(["anilist:999001", "anilist:999002"]));
+    expect(anilistRequests).toEqual([[999001, 999002]]);
   });
 
   test("a sequel AniList lists on its own is the next season of its prequel's show", async () => {
