@@ -229,7 +229,7 @@ describe("an anime numbered by its release seasons", () => {
     show = await importer.fromTmdb(tmdb, "show", 800, { seasons: "none" });
   });
 
-  test("brought in, its seasons are TMDB's, its entries linked where they are on TMDB, and it's queued for the anime job", async () => {
+  test("brought in, its seasons are TMDB's, its entries linked where they are on TMDB, and it's queued to be grouped", async () => {
     expect((await seasonsOf(show)).map(([n, , count]) => [n, count])).toEqual([
       [0, 1],
       [1, 40],
@@ -239,11 +239,11 @@ describe("an anime numbered by its release seasons", () => {
       ["800:1", 1, 0],
     ]);
     expect(await linkOf("anilist", 1002)).toEqual({ season: 1, offset: 28 });
-    expect((await db.select({ id: catalogueAnimeQueue.titleId }).from(catalogueAnimeQueue)).map((r) => r.id)).toEqual([show]);
-    // The job groups it in its release seasons (AniList and Kitsu, stubs here, fail and wait an hour).
-    expect(await importer.placeAnime([show], tmdb)).toMatchObject({ grouped: 1, failed: [] });
+    expect(await db.select({ id: catalogueAnimeQueue.titleId, regroup: catalogueAnimeQueue.regroup }).from(catalogueAnimeQueue)).toEqual([{ id: show, regroup: true }]);
+    // The animeSeasons job groups it in its release seasons, asking AniList nothing.
+    expect(await importer.groupAnime([show], tmdb)).toEqual({ grouped: 1, failed: [] });
     // Grouped as it is already: nothing moves.
-    expect(await importer.placeAnime([show], tmdb)).toMatchObject({ grouped: 0, failed: [] });
+    expect(await importer.groupAnime([show], tmdb)).toEqual({ grouped: 0, failed: [] });
   });
 
   test("its seasons are the release seasons, under one title", async () => {

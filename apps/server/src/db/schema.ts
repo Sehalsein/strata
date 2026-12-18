@@ -810,11 +810,12 @@ export const catalogueSimilarQueue = pgTable(
 );
 
 /**
- * The anime job's queue (catalog/store/animeSeasons.ts): TMDB titles whose anime entries
- * have something to do, queued as they're brought in or refreshed. The job groups a show
- * in its release seasons and fetches its AniList and Kitsu entries, for many titles at
- * once (AniList's in one request for them all). `queued_at` is the latest ask: a title
- * asked for again while a run has it is done again. A failed one waits `next_try_at`.
+ * The anime jobs' queue (catalog/store/animeSeasons.ts): TMDB titles whose anime entries
+ * have something to do, queued as they're brought in or refreshed. `regroup`: its seasons
+ * are to be grouped first (animeSeasons, which asks AniList nothing); then its AniList and
+ * Kitsu entries are fetched (animeEntries), many titles' at once (AniList's in one request
+ * for them all). `queued_at` is the latest ask: a title asked for again while a run has it
+ * is done again. A failed one waits `next_try_at`.
  */
 export const catalogueAnimeQueue = pgTable(
   "catalogue_anime_queue",
@@ -825,6 +826,7 @@ export const catalogueAnimeQueue = pgTable(
     queuedAt: ms("queued_at").notNull(),
     attempts: smallint("attempts").notNull().default(0),
     nextTryAt: ms("next_try_at").notNull().default(0),
+    regroup: boolean("regroup").notNull().default(false),
   },
   (t) => [index("catalogue_anime_queue_next").on(t.nextTryAt, t.queuedAt)],
 );

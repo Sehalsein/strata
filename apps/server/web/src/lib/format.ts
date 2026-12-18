@@ -47,7 +47,8 @@ const JOB_LABELS: Record<string, string> = {
   detectFfmpeg: "Detect ffmpeg",
   installFfmpeg: "Set up ffmpeg",
   catalogueSimilar: "Catalogue similar titles",
-  animeSeasons: "Anime seasons",
+  animeSeasons: "Group anime seasons",
+  animeEntries: "Fetch anime entries",
 };
 
 export function jobLabel(name: string): string {

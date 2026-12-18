@@ -7,7 +7,7 @@
 // request; their caches are per instance and everything lasting is in the database.
 import { createApp } from "./api/app";
 import { closeScope, drainScope, requestScope, runtime, type RequestScope } from "./runtime/workers";
-import { CRON_JOBS, WOKEN_JOBS } from "./cloudSchedule";
+import { CRON_JOBS, WOKEN_JOBS, wokenObjectOf } from "./cloudSchedule";
 import { againAfter, type Wake } from "./jobs";
 import type { Services } from "./services";
 import { R2Images, type R2BucketLike } from "./images/store";
@@ -85,7 +85,7 @@ async function boot(env: Env): Promise<Booted> {
 /** Wakes a job in the one WokenJobs object, after the response. */
 function wakeThrough(objects: DurableObjectNamespace): Wake {
   return (job, afterMs = 0) => {
-    const stub = objects.get(objects.idFromName("jobs"));
+    const stub = objects.get(objects.idFromName(wokenObjectOf(job)));
     runtime.background(stub.fetch(`https://jobs/${encodeURIComponent(job)}?after=${Math.max(0, Math.round(afterMs))}`, { method: "POST" }).then((res) => res.body?.cancel()));
   };
 }

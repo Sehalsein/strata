@@ -55,8 +55,8 @@ import { TrackingAdoption, type AdoptionLeft, type AdoptionRun } from "./adoptTr
 const log = logger("server");
 /** How long after a catalogueSimilar run that got somewhere the next starts, while more is due. */
 const SIMILAR_AGAIN_MS = 60_000;
-/** The anime job runs this long after a title's queued for it: titles brought in together are one run. */
-const ANIME_GATHER_MS = 5_000;
+/** The anime jobs run this long after a title's queued for them: titles brought in together are one run. */
+const ANIME_GATHER_MS = { animeSeasons: 2_000, animeEntries: 5_000 };
 /** While more anime is queued after a run, the next starts this soon. */
 const ANIME_AGAIN_MS = 2_000;
 /**
@@ -172,8 +172,9 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   // The catalogue grows from what people open: a title's similar titles, and theirs, are
   // queued, and the catalogueSimilar job woken to fill them when there's something to do.
   const similar = new SimilarTitles(db, importer, leases);
-  // Anime seasons: grouped, and their entries fetched from AniList and Kitsu, by the
-  // animeSeasons job, many titles at once (animeSeasons.ts). Until then they're TMDB's.
+  // Anime seasons: grouped by the animeSeasons job, then their entries fetched from AniList
+  // and Kitsu by the animeEntries job, many titles at once (animeSeasons.ts). Until they're
+  // grouped they're TMDB's; grouping never waits for AniList.
   const animeSeasons = new AnimeSeasons(db, importer);
   importer.whenFilled(({ titleId, seasonIds }) => {
     // Its skip times, fetched as it's brought in or refreshed, so its first play reads them from the database.
@@ -234,13 +235,14 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   anime.ids.onStale = () => wake("refreshAnimeIds");
   // One wake a gathering: the run it starts takes everything queued before it (on Workers
   // each wake is a request to the WokenJobs object, and a page can bring in dozens).
-  let animeWokenAt = 0;
-  importer.onAnimeQueued = () => {
+  const animeWokenAt = { animeSeasons: 0, animeEntries: 0 };
+  const wakeAnime = (job: keyof typeof animeWokenAt) => {
     const now = Date.now();
-    if (now - animeWokenAt < ANIME_GATHER_MS) return;
-    animeWokenAt = now;
-    wake("animeSeasons", ANIME_GATHER_MS);
+    if (now - animeWokenAt[job] < ANIME_GATHER_MS[job]) return;
+    animeWokenAt[job] = now;
+    wake(job, ANIME_GATHER_MS[job]);
   };
+  importer.onAnimeQueued = (regroup) => wakeAnime(regroup ? "animeSeasons" : "animeEntries");
   // Local folders, the bundled database, ffmpeg and self-updates are a home server's only:
   // a scheduled job registers only where JOB_SCHEDULE says it can run.
   const register = (name: string, fn: Parameters<Jobs["register"]>[1]) => {
@@ -345,20 +347,25 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     }
     return { filled: 0, left: await similar.left(), waiting: "No household has a TMDB key" };
   });
-  // Anime titles queued as they're brought in or refreshed, a batch a run, and another
-  // shortly after while more is queued. The first household's TMDB key names the seasons
-  // it groups (without one, their next refresh does).
-  register("animeSeasons", async (progress) => {
-    let tmdb: Tmdb | undefined;
+  // Anime titles queued as they're brought in or refreshed: grouped (animeSeasons), then their
+  // entries fetched (animeEntries), a batch a run, and another shortly after while more is
+  // queued. The first household's TMDB key names the seasons grouped (without one, their
+  // next refresh does), and brings in what an AniList entry is part of.
+  const firstTmdb = async (): Promise<Tmdb | undefined> => {
     for (const id of await householdIds()) {
       const h = await households.get(id);
-      if (h.tmdb.configured) {
-        tmdb = h.tmdb;
-        break;
-      }
+      if (h.tmdb.configured) return h.tmdb;
     }
-    const run = await animeSeasons.run(tmdb, { progress });
-    return run.titles > run.failed && (await animeSeasons.due()) ? { ...run, again: ANIME_AGAIN_MS } : run;
+    return undefined;
+  };
+  register("animeSeasons", async (progress) => {
+    const run = await animeSeasons.group(await firstTmdb(), { progress });
+    if (run.titles > run.failed) wakeAnime("animeEntries");
+    return run.titles > run.failed && (await animeSeasons.due("group")) ? { ...run, again: ANIME_AGAIN_MS } : run;
+  });
+  register("animeEntries", async (progress) => {
+    const run = await animeSeasons.fetch(await firstTmdb(), { progress });
+    return run.titles > run.failed && (await animeSeasons.due("fetch")) ? { ...run, again: ANIME_AGAIN_MS } : run;
   });
   // Progress, My List, ratings, picked copies and library files from before titles were
   // named by catalogue id: moved from the back office (Status), a few titles a request,

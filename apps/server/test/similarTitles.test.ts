@@ -104,7 +104,7 @@ test("a title someone opened: its similar titles are filled, then theirs, and no
     { letter: "B", quiet: true, seasons: "none" },
     { letter: "G", quiet: true, seasons: "all" },
   ]);
-  // B's top-billed cast and director not filled yet (an anime's other sites are the anime job's, queued by the import).
+  // B's top-billed cast and director not filled yet (an anime's other sites are the anime jobs', queued by the import).
   expect(persons.sort()).toEqual([501, 504]);
   expect(first).toEqual({ filled: 2, failed: 0, dropped: 1, left: 2 });
   expect(await queued()).toEqual(["E2", "F2"]);

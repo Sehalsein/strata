@@ -334,9 +334,11 @@ describe("a title from every site it's linked to", () => {
     expect(detail.links.filter((l) => l.fetchedAt).map((l) => l.source).sort()).toEqual(["anilist", "kitsu", "tmdb_show"]);
   });
 
-  test("a refresh fetches TMDB when it's due and queues the anime job for its AniList and Kitsu entries, which fetches them; the title is due when TMDB is", async () => {
+  test("a refresh fetches TMDB when it's due and queues its AniList and Kitsu entries for the animeEntries job, which fetches them; the title is due when TMDB is", async () => {
     const id = (await editor.search({ q: "tmdb:209867" })).items[0]!.id;
     await db.update(titleLinks).set({ refreshAfter: 0 }).where(eq(titleLinks.titleId, id));
+    // Grouped since it was brought in (the anime jobs aren't run here).
+    await db.delete(catalogueAnimeQueue);
     // TheIntroDB's skip times for one of its episodes, kept a while.
     const [someEpisode] = await db.select({ id: episodes.id }).from(episodes).where(eq(episodes.titleId, id)).limit(1);
     await db.insert(skipLookups).values({ source: "introdb", titleId: id, episodeId: someEpisode!.id, lengthMin: 24, fetchedAt: 1, refreshAfter: Date.now() + 86_400_000 });
@@ -346,8 +348,8 @@ describe("a title from every site it's linked to", () => {
     // Told once, when it's done: not for each site's part of it (AniList's and Kitsu's fill the same title).
     const told: { titleId: string; skipDue: number[] }[] = [];
     const stop = importer.whenFilled(({ titleId }) => void db.select({ refreshAfter: skipLookups.refreshAfter }).from(skipLookups).where(eq(skipLookups.titleId, titleId)).then((rows) => told.push({ titleId, skipDue: rows.map((r) => r.refreshAfter) })));
-    let woken = 0;
-    importer.onAnimeQueued = () => woken++;
+    const woken: boolean[] = [];
+    importer.onAnimeQueued = (regroup) => woken.push(regroup);
     await importer.refresh(id, tmdb);
     await Bun.sleep(20);
     // Refreshing the title asks for them again (from when it's told, and at the next play).
@@ -356,19 +358,20 @@ describe("a title from every site it's linked to", () => {
     expect(tmdbCalls).toBeGreaterThan(calls);
     const linkDue = async (source: string) => (await db.select({ at: titleLinks.refreshAfter }).from(titleLinks).where(and(eq(titleLinks.titleId, id), eq(titleLinks.source, source))))[0]!.at!;
     const thirdOverview = async () => (await db.select().from(episodes).where(and(eq(episodes.titleId, id), onTmdb(503))))[0]!.overview;
-    // AniList's and Kitsu's entries are left to the anime job: queued (and the job woken), not asked.
+    // AniList's and Kitsu's entries are left to the animeEntries job: queued (and the job woken), not asked.
     expect(anilistRequests.length).toBe(asked);
     expect(await linkDue("anilist")).toBe(0);
     expect(await thirdOverview()).not.toBe("Kitsu's newer words.");
-    expect((await db.select({ id: catalogueAnimeQueue.titleId }).from(catalogueAnimeQueue)).map((r) => r.id)).toContain(id);
-    expect(woken).toBeGreaterThan(0);
+    // To be fetched, not grouped: its seasons were placed when it came in.
+    expect(await db.select({ regroup: catalogueAnimeQueue.regroup }).from(catalogueAnimeQueue).where(eq(catalogueAnimeQueue.titleId, id))).toEqual([{ regroup: false }]);
+    expect(woken).toEqual([false]);
     // The title is due when TMDB is.
     const [title] = await db.select().from(titles).where(eq(titles.id, id));
     expect(await linkDue("tmdb_show")).toBeGreaterThan(Date.now());
     expect(title!.refreshAfter).toBe(await linkDue("tmdb_show"));
 
-    // The job fetches them, and says the title's filled.
-    expect(await importer.placeAnime([id], tmdb)).toEqual({ grouped: 0, fetched: 2, failed: [] });
+    // The animeEntries job fetches them, and says the title's filled.
+    expect(await importer.fetchAnime([id], tmdb)).toEqual({ fetched: 2 });
     await Bun.sleep(20);
     stop();
     importer.onAnimeQueued = undefined;

@@ -1096,4 +1096,10 @@ export const migrations: string[] = [
   );
   CREATE INDEX catalogue_anime_queue_next ON catalogue_anime_queue(next_try_at, queued_at);
   `,
+  // 25: the anime queue's two steps: `regroup`, its seasons to be grouped (animeSeasons, no
+  // AniList), before its entries are fetched (animeEntries). Queued titles are grouped first.
+  `
+  ALTER TABLE catalogue_anime_queue ADD COLUMN regroup BOOLEAN NOT NULL DEFAULT false;
+  UPDATE catalogue_anime_queue SET regroup = true;
+  `,
 ];

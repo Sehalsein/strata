@@ -259,27 +259,36 @@ every 2.1 seconds. Two rules keep that from making anyone wait minutes:
   (`inBackground`, src/background.ts); the lane gives each turn to a request that isn't,
   if one is waiting, so a page or a back-office refresh isn't queued behind the
   similar-titles job. On Workers the lane isn't shared between requests (see inFlight.ts).
-- **Entries are asked together.** A TMDB title's AniList entries are fetched by the anime
-  job (`animeSeasons`, below), many titles' at once, in requests of up to 50
+- **Entries are asked together.** A TMDB title's AniList entries are fetched by the
+  `animeEntries` job (below), many titles' at once, in requests of up to 50
   (`Anilist.titles`): rather than one request, and one 2-second turn, each. A title that's
   only AniList's asks for all its entries in one request when it's refreshed, and the
   similar-titles job asks for the related anime it brings in together.
 
-**The anime job** (`src/catalog/store/animeSeasons.ts`): a TMDB title is written with
+**The anime jobs** (`src/catalog/store/animeSeasons.ts`): a TMDB title is written with
 TMDB's seasons as they are, and its anime entries (from the anime id list) linked to them
 where they are on TMDB, so the Anime tab finds it by them without asking AniList. It's
-queued (`catalogue_anime_queue`, migration 24) when it's brought in, when TMDB adds a
-season its kept grouping hasn't, and when a refresh finds its AniList or Kitsu entries
-due: a refresh of a TMDB title fetches TMDB only, and the title is due when TMDB is. The
-`animeSeasons` job, woken five seconds after (so titles brought in together, a page's,
-are one run), takes up to 25 queued titles: it groups each show in its release seasons
-(below; one grouped by hand, or as TMDB has it, stays), fetches TMDB's names for its
-seasons as they now are, then fetches their due AniList entries together and their Kitsu
-entries (`CatalogueImporter.placeAnime`). While more is queued it runs again two seconds
-on. Until it's been, a show's seasons are TMDB's: Frieren is one season of 40 episodes
-for a few seconds, then three. A title that fails waits an hour, then two, then is let go;
-without the anime id list nothing is grouped (it would be grouped as TMDB has it), and
-the titles wait.
+queued (`catalogue_anime_queue`, migrations 24–25): to be grouped (`regroup`) when it's
+brought in or TMDB adds a season its kept grouping hasn't, and to have its entries fetched
+when a refresh finds its AniList or Kitsu entries due: a refresh of a TMDB title fetches
+TMDB only, and the title is due when TMDB is. Two jobs work the queue, so grouping never
+waits for AniList:
+- `animeSeasons`, woken two seconds after a show's queued, groups up to 50 in their release
+  seasons (below; one grouped by hand, or as TMDB has it, stays) and fetches TMDB's names
+  for the seasons as they now are (`CatalogueImporter.groupAnime`). It asks AniList nothing.
+  Until it's been, a show's seasons are TMDB's: Frieren is one season of 40 episodes for a
+  few seconds, then three. On Workers it runs in a WokenJobs object of its own
+  (`wokenObjectOf`), since an object runs its jobs one at a time and the others wait on
+  AniList.
+- `animeEntries`, woken five seconds after a title's queued and when grouping's done (so
+  titles brought in together, a page's, are one run), takes up to 25 titles that aren't
+  waiting to be grouped and fetches their due AniList entries in one request for them all,
+  then their Kitsu entries (`fetchAnime`), into their seasons as they're grouped.
+
+Each runs again two seconds on while more is queued for it. A step that fails waits an
+hour, then two; a show never grouped has its entries fetched into TMDB's seasons anyway,
+and a fetch that keeps failing is let go. Without the anime id list nothing is grouped (it
+would be grouped as TMDB has it), and the shows wait.
 
 Still in `api_cache`: everything v1 asks. The anime id list is a file of its own: in the data
 folder at home, in the R2 bucket on the cloud (`bucketAnimeIdStore`, which reads the copy
@@ -312,7 +321,7 @@ the AniList, Kitsu and MAL entries for that season. Each site's details are kept
 - **Refreshing** goes link by link: TMDB, AniList and Kitsu links each keep `fetched_at`
   and `refresh_after`, and a title is due when its first link is (a TMDB title's TMDB
   link). A refresh fetches every due link, writes what each says, then merges once; a TMDB
-  title's due AniList and Kitsu links are left to the anime job, which it's queued for. A
+  title's due AniList and Kitsu links are left to the animeEntries job, which it's queued for. A
   site that fails is tried again an hour later; the others still land.
 - **Anime** (`CatalogueImporter.fromAnilist`, `fromKitsu`): an AniList or Kitsu entry is
   placed through the anime id list (TMDB show, season, episode offset), in the show's
@@ -347,8 +356,8 @@ An anime TMDB doesn't have is a title of its own, its seasons its entries.
 seasons, under one title, where TMDB numbers them otherwise. TMDB often keeps later seasons
 in its season 1: Frieren's seasons 1, 2 and 3 are TMDB's season 1, episodes 1–28, 29–38
 and 39 on. The anime id list gives each entry's TVDB season and offset beside TMDB's;
-`releaseLayout` turns those into stretches of TMDB's seasons, each one of ours (the anime
-job's work, above: a title is TMDB's seasons until it's been). When the
+`releaseLayout` turns those into stretches of TMDB's seasons, each one of ours (the
+animeSeasons job's work, above: a show is TMDB's seasons until it's been). When the
 list's seasons are TMDB's (Attack on Titan), number straight through (One Piece), or can't
 be laid over TMDB's without two landing in one place, TMDB's seasons stand.
 - The layout is kept in `title_links`, like every other outside id: a `tmdb_season` link
@@ -699,7 +708,8 @@ the database, since any instance may run it.
 | `cleanTorbox` | after a household adds something to TorBox (once a day at most), and when asked (backoffice) |
 | `copyImages` | when asked (backoffice): copies every picture waiting (a picture is copied as its title is fetched, and tried again when next asked for) |
 | `catalogueSimilar` | woken, never scheduled: fills 15 queued similar titles, then up to 10 related anime, and again a minute on while more is due (see below) |
-| `animeSeasons` | woken, never scheduled: five seconds after an anime title is queued, groups up to 25 in release seasons and fetches their AniList and Kitsu entries, and again two seconds on while more is queued (see "The anime job") |
+| `animeSeasons` | woken, never scheduled: two seconds after an anime show is queued, groups up to 50 in release seasons (no AniList), and again two seconds on while more is queued (see "The anime jobs") |
+| `animeEntries` | woken, never scheduled: five seconds after an anime title is queued (or grouped), fetches up to 25 titles' AniList and Kitsu entries, AniList's in one request, and again two seconds on while more is queued |
 | `buildRails` | every 6 hours (see "Rails") |
 
 The catalogue grows from what people open. Each time a title is brought in or refreshed

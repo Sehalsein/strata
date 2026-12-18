@@ -56,7 +56,7 @@ export interface SimilarRun {
  *
  * A fill is everything a title page shows: its details, credits, pictures, videos,
  * ratings, translations and outside ids; a show's every season and episode (an anime's
- * AniList and Kitsu entries are queued for the anime job, animeSeasons.ts); and the own pages (biography, other credits) of the people
+ * AniList and Kitsu entries are queued for the anime jobs, animeSeasons.ts); and the own pages (biography, other credits) of the people
  * it shows, the top-billed cast and the makers, those not filled yet. Fills are quiet:
  * skip times wait until someone opens or plays the title (they come from free,
  * crowd-sourced sites, not asked about titles nobody watches), and nothing is queued by
@@ -140,7 +140,7 @@ export class SimilarTitles {
 
   /** Brings a title in whole: TMDB's details with every season, its other sites, and the people it shows. */
   private async fill(tmdb: Tmdb, titleId: string, kind: "movie" | "show", tmdbId: number) {
-    // An anime's AniList and Kitsu entries are the anime job's: the import queued it.
+    // An anime's seasons and its AniList and Kitsu entries are the anime jobs': the import queued it.
     await this.importer.fromTmdb(tmdb, kind, tmdbId, { seasons: kind === "show" ? "all" : "none", quiet: true });
     // One being fetched for someone right now is left to that fetch.
     for (const personTmdbId of await this.peopleToFill(titleId)) {

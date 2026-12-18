@@ -39,14 +39,22 @@ export const JOB_SCHEDULE: Record<string, JobSchedule> = {
 
 /**
  * Jobs woken by what needs them, not run on a schedule: catalogueSimilar, when fetching or
- * refreshing a title (or building the rails) queues titles for it; animeSeasons, when an
- * anime title is brought in or refreshed (grouped in release seasons, and its AniList and
- * Kitsu entries fetched, many titles a run); refreshAnimeIds, when an anime lookup misses
- * and the anime id list kept is a day old. On Bun they run in process;
+ * refreshing a title (or building the rails) queues titles for it; animeSeasons and
+ * animeEntries, when an anime title is brought in or refreshed (its seasons grouped, then
+ * its AniList and Kitsu entries fetched, many titles a run); refreshAnimeIds, when an anime
+ * lookup misses and the anime id list kept is a day old. On Bun they run in process;
  * on Workers in the WokenJobs object (src/worker.ts), with an alarm's own time (the list is
  * a 10+ MB download).
  */
-export const WOKEN_JOBS = ["catalogueSimilar", "animeSeasons", "refreshAnimeIds"];
+export const WOKEN_JOBS = ["catalogueSimilar", "animeSeasons", "animeEntries", "refreshAnimeIds"];
+
+/**
+ * The WokenJobs object a woken job runs in, by name. An object runs its jobs one at a time:
+ * animeSeasons (no AniList) has one of its own, so a show's grouping never waits behind a
+ * run that's waiting its turn at AniList; the jobs that ask AniList share one, so they never
+ * ask it at once.
+ */
+export const wokenObjectOf = (job: string) => (job === "animeSeasons" ? "animeSeasons" : "jobs");
 
 /** Which jobs each Cron Trigger runs (src/worker.ts). */
 export const CRON_JOBS: Record<string, string[]> = {};
