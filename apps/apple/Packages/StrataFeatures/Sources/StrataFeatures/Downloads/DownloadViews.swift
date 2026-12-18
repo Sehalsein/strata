@@ -7,11 +7,27 @@ import StrataPlayerUI
 // Downloads (iPhone and iPad): the Download button on titles, the Downloads page, and
 // what the app shows when it's offline.
 
+/// How asking for a download went.
+enum DownloadAttempt {
+    case started
+    /// The server is getting the source ready first (TorBox fetching it): asked again later, it starts.
+    case preparing(String)
+    case failed(String)
+}
+
 extension AppServices {
     /// Asks the server for a title's file and starts downloading it for the profile in
     /// use. Returns a message to show when it can't.
     func download(_ target: PlaybackTarget, candidateId: String?, title: String, subtitle: String?, artworkURL: URL?) async -> String? {
-        guard let client, let signInID = store.activeID else { return String(localized: "Not connected to a server.", bundle: .module) }
+        switch await startDownload(target, candidateId: candidateId, title: title, subtitle: subtitle, artworkURL: artworkURL) {
+        case .started: nil
+        case .preparing(let message), .failed(let message): message
+        }
+    }
+
+    /// `download`, telling a source still getting ready apart from a failure.
+    func startDownload(_ target: PlaybackTarget, candidateId: String?, title: String, subtitle: String?, artworkURL: URL?) async -> DownloadAttempt {
+        guard let client, let signInID = store.activeID else { return .failed(String(localized: "Not connected to a server.", bundle: .module)) }
         var probed = Set<Int>()
         do {
             while true {
@@ -20,21 +36,21 @@ extension AppServices {
                     if let free = DownloadStore.freeSpace, Int64(response.candidate.size) > free {
                         let need = Formatting.size(bytes: response.candidate.size) ?? String(localized: "more space", bundle: .module)
                         let have = Formatting.size(bytes: Int(free)) ?? String(localized: "less", bundle: .module)
-                        return String(localized: "This needs \(need) and the device has \(have) free. Pick a smaller source, or free up space.", bundle: .module)
+                        return .failed(String(localized: "This needs \(need) and the device has \(have) free. Pick a smaller source, or free up space.", bundle: .module))
                     }
                     DownloadStore.shared.start(signInID: signInID, target: target, title: title, subtitle: subtitle, artworkURL: artworkURL,
                                                response: response, client: client)
-                    return nil
+                    return .started
                 case .preparing(let status):
-                    return status.message ?? String(localized: "The server is getting this source ready. Try downloading it again in a few minutes.", bundle: .module)
+                    return .preparing(status.message ?? String(localized: "The server is getting this source ready. Try downloading it again in a few minutes.", bundle: .module))
                 case .needsProbe(let fileId, let url):
                     // The server can't read files itself: read the file's details here, once.
-                    guard probed.insert(fileId).inserted else { return String(localized: "The server couldn't use what this file holds. Pick another source.", bundle: .module) }
+                    guard probed.insert(fileId).inserted else { return .failed(String(localized: "The server couldn't use what this file holds. Pick another source.", bundle: .module)) }
                     try await FileInfoReader.report(fileId: fileId, url: url, client: client)
                 }
             }
         } catch {
-            return StrataError.wrap(error).message
+            return .failed(StrataError.wrap(error).message)
         }
     }
 

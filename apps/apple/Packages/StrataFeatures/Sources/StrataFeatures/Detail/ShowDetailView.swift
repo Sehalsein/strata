@@ -224,14 +224,22 @@ struct ShowDetailView: View {
                 .tint(Theme.ink)
                 Spacer()
                 #if os(iOS)
-                if season.value?.episodes.contains(where: { $0.isAvailable && !$0.isUpcoming }) == true {
+                if season.value?.episodes.contains(where: { !$0.isUpcoming }) == true {
                     Menu {
                         Button { Task { await downloadSeason(show) } } label: {
                             Label(String(localized: "Download Season", bundle: .module), systemImage: "arrow.down.circle")
                         }
                         .disabled(queueingSeason)
                     } label: {
-                        Image(systemName: "ellipsis.circle").font(.stHeadline).foregroundStyle(Theme.ink2).frame(width: 36, height: 36).contentShape(Rectangle())
+                        // Each episode's source is a search, so a season takes a while to queue.
+                        Group {
+                            if queueingSeason {
+                                ProgressView().accessibilityLabel(Text("Finding sources", bundle: .module))
+                            } else {
+                                Image(systemName: "ellipsis.circle").font(.stHeadline).foregroundStyle(Theme.ink2)
+                            }
+                        }
+                        .frame(width: 36, height: 36).contentShape(Rectangle())
                     }
                     .accessibilityLabel(Text("Season options", bundle: .module))
                 }
@@ -535,28 +543,46 @@ struct ShowDetailView: View {
     }
 
     #if os(iOS)
-    /// Queues the season's episodes that are in the library and not yet downloaded, each with
-    /// the server's default source (and the device's network settings); stops at the first problem.
+    /// Queues every episode of the season that's out and not on the device yet, each from the
+    /// source a tap on it would play (the library's copy, else the first the server finds),
+    /// with the device's network settings. Episodes with no source, or whose source TorBox is
+    /// still fetching, are passed over and named; any other problem stops it.
     private func downloadSeason(_ show: ShowDetail) async {
         guard !queueingSeason, let episodes = season.value?.episodes else { return }
         queueingSeason = true
         defer { queueingSeason = false }
         let todo = episodes.filter {
-            $0.isAvailable && !$0.isUpcoming
-                && DownloadStore.shared.item(signInID: services.store.activeID, target: $0.target(show: show.ref)) == nil
+            !$0.isUpcoming && DownloadStore.shared.item(signInID: services.store.activeID, target: $0.target(show: show.ref)) == nil
         }
         guard !todo.isEmpty else {
             notice = String(localized: "This season's episodes are already downloaded or downloading.", bundle: .module)
             return
         }
         var queued = 0
+        var gettingReady: [String] = []
+        var noSource: [String] = []
+        var problem: String?
         for episode in todo {
-            let problem = await services.download(episode.target(show: show.ref), candidateId: nil, title: show.title,
-                                                  subtitle: "\(episode.code) · \(episode.name)", artworkURL: episode.stillUrl ?? show.backdropUrl)
-            if let problem { notice = problem; return }
-            queued += 1
+            guard let choice = await services.titles.play(episode, of: show.ref) else {
+                noSource.append(episode.code)
+                continue
+            }
+            switch await services.startDownload(choice.target, candidateId: choice.candidateId, title: show.title,
+                                                subtitle: "\(episode.code) · \(episode.name)", artworkURL: episode.stillUrl ?? show.backdropUrl) {
+            case .started: queued += 1
+            case .preparing: gettingReady.append(episode.code)
+            case .failed(let message): problem = message
+            }
+            if problem != nil { break }
         }
-        notice = String(localized: "Downloading \(queued) episodes. Follow them in Downloads.", bundle: .module)
+        var parts: [String] = []
+        if queued > 0 { parts.append(String(localized: "Downloading \(queued) episodes. Follow them in Downloads.", bundle: .module)) }
+        if !gettingReady.isEmpty {
+            parts.append(String(localized: "TorBox is getting \(gettingReady.formatted(.list(type: .and))) ready first. Download again in a few minutes.", bundle: .module))
+        }
+        if !noSource.isEmpty { parts.append(String(localized: "No source found for \(noSource.formatted(.list(type: .and))).", bundle: .module)) }
+        if let problem { parts.append(problem) }
+        notice = parts.joined(separator: " ")
     }
     #endif
 
