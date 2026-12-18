@@ -13,7 +13,8 @@ test("cron: every N minutes and once a day, in UTC", () => {
   expect(nextCronRun("41 */6 * * *", at("2026-10-31T06:40:00Z"))).toBe(at("2026-10-31T06:41:00Z"));
   expect(nextCronRun("41 */6 * * *", at("2026-10-31T19:00:00Z"))).toBe(at("2026-11-01T00:41:00Z"));
   expect(nextCronRun("41 */5 * * *", at("2026-10-31T21:00:00Z"))).toBe(at("2026-11-01T00:41:00Z"));
-  expect(nextScheduledRun("pruneAuth", at("2026-10-31T19:00:00Z"))).toBe(at("2026-11-01T04:17:00Z"));
+  // The daily jobs go with the 00:41 rails run.
+  expect(nextScheduledRun("pruneCatalogCache", at("2026-10-31T19:00:00Z"))).toBe(at("2026-11-01T00:41:00Z"));
   expect(nextScheduledRun("scanLocal")).toBeUndefined();
 });
 

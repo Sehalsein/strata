@@ -1,4 +1,4 @@
-import { lt, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { SourcePicks } from "./sourcePicks";
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { createAuth, type Auth } from "./auth/betterAuth";
 import { dataPaths, type DataPaths, type RuntimeConfig } from "./config";
 import { backupDatabase, closeDatabase, openDatabase, rowsOf, type Db } from "./db";
-import { organization, session as authSession, user, verification } from "./db/schema";
+import { organization, user } from "./db/schema";
 import { ApiCache } from "./catalog/apiCache";
 import { Throttle } from "./throttle";
 import { announceSetupCode } from "./setupCode";
@@ -229,30 +229,13 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     await anime.ids.refresh();
     return { entries: anime.ids.size };
   });
+  // Run after a household adds something to TorBox (Household.cleanTorbox); here for the back office.
   register("cleanTorbox", () => eachHousehold("TorBox cleanup", (h) => h.cleanTorbox()));
   // Catalog answers (TMDB, Kitsu, AniList) a month unused are only taking space.
+  // TODO(next release): remove, with api_cache (see JOB_SCHEDULE).
   register("pruneCatalogCache", async () => ({ removed: await cache.prune(), ...(await catalogue.reader.prune()) }));
   // Copies of the pictures titles show, and of any asked for before there was a copy.
   register("copyImages", () => imageCopies.copyWaiting());
-  // TMDB's lists of film and show genres, in each language a household uses, with that
-  // household's key: what genre pages offer and how genres are named. Requests only read them.
-  register("syncGenres", async () => {
-    const byLanguage = new Map<string, Household>();
-    for (const h of await Promise.all((await householdIds()).map((id) => households.get(id)))) {
-      const language = h.settings().language;
-      if (h.tmdb.configured && !byLanguage.has(language)) byLanguage.set(language, h);
-    }
-    if (!byLanguage.size) return { waiting: "No household has a TMDB key" };
-    const failed: string[] = [];
-    for (const [language, h] of byLanguage)
-      for (const type of ["movie", "tv"] as const)
-        await catalogue.reader.importer.genresIn(h.tmdb, type, language).catch((err) => {
-          log.warn(`Genres (${type}, ${language}) failed`, err instanceof Error ? err.message : err);
-          failed.push(`${type}:${language}`);
-        });
-    if (failed.length === byLanguage.size * 2) throw new Error("TMDB's genre lists couldn't be had");
-    return { languages: [...byLanguage.keys()], ...(failed.length ? { failed } : {}) };
-  });
   // Table statistics for the bundled database's planner (see JOB_SCHEDULE).
   register("analyzeDatabase", async () => {
     const started = Date.now();
@@ -354,16 +337,6 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
       return first ? tracking.run(first.tmdb, opts) : { titles: 0, rows: 0, gone: 0 };
     },
   };
-  // Plays long over, old failed-attempt counts, and sign-ins and one-time links past their
-  // expiry: a device's details (address, location) go with its sign-in, as /privacy says.
-  register("pruneAuth", async () => {
-    await sessions.prune();
-    await throttle.prune();
-    const now = new Date();
-    const expired = await db.delete(authSession).where(lt(authSession.expiresAt, now)).returning({ id: authSession.id });
-    await db.delete(verification).where(lt(verification.expiresAt, now));
-    return { expiredSignIns: expired.length };
-  });
   // A home server's bundled database, copied once a day into <data-dir>/backups (the last
   // week kept). Elsewhere the database's own host backs it up (Neon keeps a history).
   register("backupDatabase", async () => {

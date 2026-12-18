@@ -173,7 +173,7 @@ export class Household {
       },
       episodeOn: ids.episodeOn.bind(ids),
     };
-    this.discovery = new Discovery(discoveryIds, this.library, settings, torbox, shared.fetch, (id, hash, name) => this.housekeeping.recordAdded(id, hash, name),
+    this.discovery = new Discovery(discoveryIds, this.library, settings, torbox, shared.fetch, (id, hash, name) => this.recordAdded(id, hash, name),
       () => shared.throttle.spend(`adds:${organizationId}`, ADDS_PER_HOUSEHOLD, "This household has added a lot of releases to TorBox today."),
       () => this.addons(), this.addonHealth, (data) => shared.box.seal(data, `link:${organizationId}`));
     this.onlineSubtitles = new AddonSubtitleFinder(() => this.addons(), (t) => this.discovery.stremioIds(t), () => this.subtitleLanguages(), shared.fetch, this.addonHealth);
@@ -348,6 +348,18 @@ export class Household {
   spendSearch(): Promise<void> {
     return this.shared.throttle.spend(`searches:${this.organizationId}`, SEARCHES_PER_HOUSEHOLD, "This household has searched for releases a lot in the last hour.");
   }
+
+  /**
+   * Notes a release Strata added to TorBox, then clears what's gone unplayed (cleanTorbox):
+   * adding is when TorBox's room matters, so there's no clock for it. Once a day at most.
+   */
+  private async recordAdded(torrentId: number, hash: string, name?: string) {
+    await this.housekeeping.recordAdded(torrentId, hash, name);
+    if (Date.now() - this.cleanedAt < 24 * 60 * 60_000) return;
+    this.cleanedAt = Date.now();
+    runtime.background(this.cleanTorbox().catch((err) => log.warn("TorBox cleanup failed", err)));
+  }
+  private cleanedAt = 0;
 
   /** Removes what housekeeping says is unused from TorBox, never a torrent that's streaming. */
   async cleanTorbox(): Promise<void> {

@@ -579,7 +579,7 @@ describe("library", () => {
   });
 
   test("genres: the list, and rails for one genre (trending, then new)", async () => {
-    await server.services.jobs.run("syncGenres");
+    // Fetched into the catalogue as the page asks: there's no job for it.
     const genres = (await json(await server.request("/api/genres/movie", { token }))).items;
     expect(genres.some((g: any) => g.id === -1)).toBe(false); // anime has its own tab now
     expect(genres).toContainEqual({ id: 35, name: "Comedy" });

@@ -204,8 +204,9 @@ export class CatalogueTmdbV2 extends CatalogueTmdb {
     return this.fast.seasonScores(titleId, seasonNumber);
   }
 
-  /** The genres a type's pages offer, by catalogue id (FastReader.genreList). */
-  genreList(type: GenreType) {
+  /** The genres a type's pages offer, by catalogue id (FastReader.genreList); TMDB's list fetched into the catalogue the first time it's asked for. */
+  async genreList(type: GenreType) {
+    if (type !== "anime") await this.reader.fillGenres(this, type === "show" ? "tv" : "movie", this.language);
     return this.fast.genreList(type, this.language);
   }
 

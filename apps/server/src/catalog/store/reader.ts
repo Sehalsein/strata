@@ -1,6 +1,7 @@
-import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, like, lt, or } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, like, lt, or, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
-import type { Db } from "../../db";
+import { rowsOf, type Db } from "../../db";
+import { SharedWork } from "../../inFlight";
 import {
   artworkPicks,
   certifications,
@@ -42,6 +43,8 @@ const log = logger("catalogue");
 const DAY = 86_400_000;
 /** How long what the catalogue keeps of another language (seasons' names, a person's page), and the genre lists, go before they're fetched again. */
 const LANGUAGE_TTL = 30 * DAY;
+/** How long before pages try again to fetch a genre list that couldn't be had. */
+const GENRES_RETRY_MS = 10 * 60_000;
 const english = (language: string) => language === "en-US";
 /** The catalogue's own pictures, as the TMDB-shaped answers carry them (catalog/tmdb.ts `imageUrl` sizes them). */
 const served = (imageId: string) => `/api/images/${imageId}`;
@@ -382,7 +385,45 @@ export class CatalogueReader {
 
   // MARK: - Genres, people, look-ups
 
-  /** TMDB's genres for films or shows, named in `language`, as the catalogue has them: the `syncGenres` job keeps the lists. */
+  /**
+   * Makes sure the catalogue has TMDB's genre list for films or shows, named in `language`:
+   * fetched (two small calls) the first time a page asks in that language, then only read
+   * (TMDB's lists hardly change). Checked once a process; one that couldn't be had (no key,
+   * TMDB down) is tried again by pages after a while.
+   */
+  async fillGenres(tmdb: Tmdb, type: "movie" | "tv", language: string): Promise<void> {
+    const key = `${type}:${language}`;
+    if (this.genresKept.has(key) || Date.now() - (this.genresFailedAt.get(key) ?? 0) < GENRES_RETRY_MS) return;
+    await this.genreFills.get(key, async () => {
+      if (!(await this.hasGenres(type, language))) {
+        try {
+          await this.importer.genresIn(tmdb, type, language);
+        } catch (err) {
+          this.genresFailedAt.set(key, Date.now());
+          log.warn(`Genres (${type}, ${language}) couldn't be had`, err instanceof Error ? err.message : err);
+          return;
+        }
+      }
+      this.genresKept.add(key);
+    });
+  }
+  private readonly genresKept = new Set<string>();
+  private readonly genresFailedAt = new Map<string, number>();
+  private readonly genreFills = new SharedWork<string, void>();
+
+  /**
+   * Whether the catalogue has a type's genre list, each named in `language` (English is the
+   * list's own). A genre on both lists may have its name from the other one's fetch.
+   */
+  private async hasGenres(type: "movie" | "tv", language: string): Promise<boolean> {
+    const listed = type === "movie" ? sql`g.movie_list` : sql`g.show_list`;
+    const unnamed = english(language) ? sql`false` : sql`NOT EXISTS (SELECT 1 FROM genre_translations gt WHERE gt.genre_id = g.id AND gt.language = ${language})`;
+    const result = await this.db.execute(sql`
+      SELECT EXISTS (SELECT 1 FROM genres g WHERE ${listed}) AND NOT EXISTS (SELECT 1 FROM genres g WHERE ${listed} AND ${unnamed}) AS kept`);
+    return rowsOf<{ kept: boolean }>(result)[0]?.kept === true;
+  }
+
+  /** TMDB's genres for films or shows, named in `language`, as the catalogue has them (fillGenres fetches the lists). */
   async genres(type: "movie" | "tv", language: string): Promise<{ genres: { id: number; name: string }[] }> {
     const rows = await this.db
       .select({ id: titleLinks.sourceId, name: genres.name, local: genreTranslations.name })
@@ -987,8 +1028,9 @@ export class CatalogueTmdb extends Tmdb {
     return this.reader.items(ids, this.language);
   }
 
-  /** The genres as the catalogue has them (the `syncGenres` job keeps TMDB's lists): nothing fetched for a request. */
-  override genres(type: "movie" | "tv") {
+  /** The genres as the catalogue has them: TMDB's list fetched into it the first time it's asked for in a language. */
+  override async genres(type: "movie" | "tv") {
+    await this.reader.fillGenres(this, type, this.language);
     return this.reader.genres(type, this.language);
   }
 

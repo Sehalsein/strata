@@ -219,9 +219,10 @@ household's own key. A household's `Tmdb` is a `CatalogueTmdb`
 - **Many at once**: `FetchOnce` makes one fetch of a title, season, list or search however
   many ask at the same moment, across every server sharing the database.
 - **When it can't answer** (TMDB hasn't got the title, or an import failed), v1 tries the
-  cached TMDB answer instead (`api_cache`); v2 doesn't (below). Genre lists are the
-  `syncGenres` job's (TMDB's film and show lists, in each household's language, daily):
-  requests only read the `genres` table.
+  cached TMDB answer instead (`api_cache`); v2 doesn't (below). Genre lists (TMDB's film
+  and show lists) are fetched into the `genres` table the first time a page asks for one in
+  a language (`CatalogueReader.fillGenres`, two small calls), then only read: TMDB's lists
+  hardly change, so there's no job for them.
 
 ### v2 and api_cache
 
@@ -648,7 +649,8 @@ the database, since any instance may run it.
 | `scanLocal` | home, every `scanIntervalMinutes` |
 | `checkUpdates` | self-updating servers, every 6 h |
 | `backupDatabase` | home, daily |
-| `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds`, `syncGenres` | daily |
+| `pruneCatalogCache`, `refreshAnimeIds` | daily, with the 00:41 rails run (the database is awake for it anyway). `pruneCatalogCache` goes next release, with `api_cache`; its pruning of v2's lists and searches needs another home first |
+| `cleanTorbox` | after a household adds something to TorBox (once a day at most), and when asked (backoffice) |
 | `copyImages` | when asked (backoffice): copies every picture waiting (a picture is copied as its title is fetched, and tried again when next asked for) |
 | `catalogueSimilar` | woken, never scheduled: fills 15 queued similar titles, then up to 10 related anime, and again a minute on while more is due (see below) |
 | `buildRails` | every 6 hours (see "Rails") |
@@ -669,6 +671,12 @@ nobody opens anything, and Neon can sleep. On Bun the job runs in process (`Jobs
 On Workers it runs in one Durable Object, `WokenJobs` (`src/worker.ts`): wakes from every
 request set its alarm, so they fold into one run at a time, and the run has an alarm's 15
 minutes rather than the 30 seconds a request has once it has answered.
+
+Some upkeep has no job at all, done as part of what makes it needed: sign-ins past their
+expiry (with the device details they hold) and old failed-attempt counts are deleted when
+someone signs in or a sign-in is brought up to date (once a day each, Better Auth's
+`databaseHooks.session`); Better Auth itself deletes expired one-time links whenever one is
+checked. TorBox plays long over go as a new one starts.
 
 A fill is all a title page shows: TMDB's details, credits, pictures, videos, ratings,
 translations and outside ids; a show's every season and episode; an anime's AniList and

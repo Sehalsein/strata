@@ -110,6 +110,8 @@ export class SessionManager {
     const now = Date.now();
     const session: PlaybackSession = { ...init, id: randomBytes(16).toString("hex"), createdAt: now, lastAccessAt: now, lastSegmentRequested: 0 };
     if (init.inputKind === "url" && !isHls(init.plan.mode)) {
+      // TorBox plays long over go as a new one starts (there's no job for it).
+      await this.prune();
       await this.db.insert(playSessions).values({
         id: session.id,
         organizationId: init.organizationId,

@@ -19,11 +19,14 @@ test("a home server backs its database up into <data-dir>/backups", async () => 
   expect(readdirSync(join(server.dataDir, "backups")).some((f) => f.startsWith("strata-daily-") && f.endsWith(".tar.gz"))).toBe(true);
 });
 
-test("sign-ins past their expiry are deleted, with the device details they hold", async () => {
+test("sign-ins past their expiry are deleted, with the device details they hold, when someone signs in", async () => {
   const db = server.services.db;
   const [row] = await db.select({ id: session.id }).from(session).limit(1);
   await db.update(session).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(session.id, row!.id));
-  await server.services.jobs.run("pruneAuth");
+  const signIn = await server.request("/api/auth/sign-in/username", { method: "POST", ip: "198.51.100.9", json: { username: "admin", password: "test-password" } });
+  expect(signIn.status).toBe(200);
+  // In the background: nothing waits on it.
+  for (let i = 0; i < 50 && (await db.select({ id: session.id }).from(session).where(eq(session.id, row!.id))).length; i++) await Bun.sleep(10);
   expect(await db.select({ id: session.id }).from(session).where(eq(session.id, row!.id))).toHaveLength(0);
 });
 

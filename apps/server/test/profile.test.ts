@@ -35,7 +35,7 @@ test("a cloud server runs in this process too: no setup, no updates, capabilitie
     // Cron Triggers say when each job runs next; local folders and backups aren't jobs here.
     const jobs = await server.services.jobs.statusNow();
     expect(jobs.map((j) => j.name)).not.toContain("scanLocal");
-    expect(jobs.find((j) => j.name === "pruneAuth")!.nextRunAt).toBeGreaterThan(Date.now());
+    expect(jobs.find((j) => j.name === "pruneCatalogCache")!.nextRunAt).toBeGreaterThan(Date.now());
   } finally {
     server.services.shutdown();
     delete process.env.STRATA_SECRET_KEY;

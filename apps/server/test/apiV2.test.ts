@@ -22,7 +22,6 @@ beforeAll(async () => {
   await server.request("/api/titles/show/9001", { token });
   bunny = (await server.services.catalogue.ids.linked("tmdb_movie", "10378"))!.titleId;
   show = (await server.services.catalogue.ids.linked("tmdb_show", "9001"))!.titleId;
-  await server.services.jobs.run("syncGenres");
   await server.services.jobs.run("buildRails");
 }, 60_000);
 
@@ -224,7 +223,7 @@ describe("the catalogue alone", () => {
       ]) {
         expect((await send("GET", path)).status).toBeLessThan(500);
       }
-      for (const job of ["syncGenres", "buildRails", "catalogueSimilar"]) await server.services.jobs.run(job);
+      for (const job of ["buildRails", "catalogueSimilar"]) await server.services.jobs.run(job);
       // What's started in the background (a due title's refresh) has its turn.
       await Bun.sleep(50);
     } finally {
