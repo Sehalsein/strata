@@ -46,7 +46,6 @@ export const householdSettingsSchema = z.object({
   mediaFolders: z.array(mediaFolderSchema).default([]),
   language: z.string().default("en-US"),
   region: z.string().default("US"),
-  torboxSyncMinutes: z.number().int().min(0).default(15),
   /** Remove releases Strata added to TorBox once unplayed this many days (0 = never). */
   torboxCleanupDays: z.number().int().min(0).max(365).default(14),
   maxResolution: z.number().int().default(2160),

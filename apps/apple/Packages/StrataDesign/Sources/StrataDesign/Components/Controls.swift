@@ -351,7 +351,7 @@ public enum Availability: Equatable, Sendable {
         case .instant: String(localized: "Instant", bundle: .module)
         case .downloading(let p): String(localized: "Downloading \(Int(p * 100))%", bundle: .module)
         case .download: String(localized: "Download", bundle: .module)
-        case .unavailable: String(localized: "Not in your library", bundle: .module)
+        case .unavailable: String(localized: "Unavailable", bundle: .module)
         case .watched: String(localized: "Watched", bundle: .module)
         }
     }

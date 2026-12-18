@@ -1,9 +1,7 @@
 import { isVideoFile, parseMediaPath } from "../../media/parse";
 import type { FileRow, Library } from "../../library";
-import { logger } from "../../log";
-import type { TorboxClient, TorboxItem, TorboxKind } from "./client";
+import type { TorboxItem, TorboxKind } from "./client";
 
-const log = logger("torbox");
 const KINDS: TorboxKind[] = ["torrents", "usenet", "webdl"];
 
 export function torboxRef(kind: TorboxKind, itemId: number, fileId: number) {
@@ -38,34 +36,4 @@ export async function ingestItem(library: Library, kind: TorboxKind, item: Torbo
     );
   }
   return rows;
-}
-
-/** Mirrors the video files of every finished TorBox download into the library. */
-export async function syncTorbox(client: TorboxClient, library: Library, report: (done: number, total: number, label?: string) => void = () => {}) {
-  const seen: string[] = [];
-  const listed: TorboxKind[] = [];
-  let items = 0;
-  for (const kind of KINDS) {
-    let list;
-    try {
-      list = await client.list(kind);
-    } catch (err) {
-      // One failing category (e.g. usenet on a plan without it) shouldn't hide the rest.
-      if (kind === "torrents") throw err;
-      log.warn(`Listing ${kind} failed`, err);
-      continue;
-    }
-    listed.push(kind);
-    for (const item of list) {
-      if (!(item.download_present || item.download_finished)) continue;
-      items++;
-      seen.push(...(await ingestItem(library, kind, item)).map((f) => f.ref));
-    }
-    report(items, 0, `Listed ${kind}`);
-  }
-  let missing = 0;
-  for (const kind of listed) missing += await library.markMissing("torbox", seen, `${kind}:`);
-  const { matched, unmatched } = await library.matchPending((done, total) => report(done, total, "Matching titles"));
-  log.info(`Synced ${items} TorBox item(s): ${seen.length} video files`);
-  return { items, files: seen.length, missing, matched, unmatched };
 }

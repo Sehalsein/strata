@@ -212,7 +212,6 @@ export interface Settings {
   language: string;
   region: string;
   scanIntervalMinutes: number;
-  torboxSyncMinutes: number;
   maxResolution: number;
   hardwareAcceleration: boolean;
   maxTranscodes: number;

@@ -125,6 +125,11 @@ struct ShowDetailView: View {
             .overlay(alignment: .topLeading) { TVBackButton { dismiss() } }
             #endif
 
+            // No source for Up Next. With no Up Next (all watched), nothing is said.
+            if show.upNext != nil, let playOptions, playOptions.asked, playOptions.choice == nil {
+                AvailabilityLabel(.unavailable).padding(.horizontal, Metrics.gutter)
+            }
+
             seasonSection(show)
 
             CastRail(people: castAndCrew(cast: show.cast, crew: show.crew), withCrew: show.crew?.isEmpty == false)
@@ -218,9 +223,6 @@ struct ShowDetailView: View {
                 .buttonStyle(.strataGlass)
                 .tint(Theme.ink)
                 Spacer()
-                if let summary = show.orderedSeasons.first(where: { $0.season == currentSeason(show) }), summary.availableEpisodes > 0 {
-                    Text("\(summary.availableEpisodes) of \(summary.episodeCount) in library", bundle: .module).font(.stFootnote).foregroundStyle(Theme.ink3)
-                }
                 #if os(iOS)
                 if season.value?.episodes.contains(where: { $0.isAvailable && !$0.isUpcoming }) == true {
                     Menu {
@@ -512,7 +514,8 @@ struct ShowDetailView: View {
 
     private func rowState(_ e: EpisodeItem) -> Availability? {
         if e.isWatched { return .watched }
-        if e.isUpcoming || !e.isAvailable { return .unavailable }
+        // Whether one that's out has a source is only known on a tap (a search each).
+        if e.isUpcoming { return .unavailable }
         return nil
     }
 
@@ -571,7 +574,7 @@ struct ShowDetailView: View {
                                    candidateId: candidateId, startMs: startMs))
     }
 
-    /// An episode in the library plays; otherwise the server is asked what it can play it from.
+    /// An episode plays from the library, else from the first source the server finds.
     private func playEpisode(_ show: ShowDetail, _ episode: EpisodeItem) async {
         if episode.isUpcoming {
             notice = String(localized: "\(code(episode.season, episode.episode)) hasn't aired yet.", bundle: .module)
@@ -584,7 +587,7 @@ struct ShowDetailView: View {
         if let choice = await services.titles.play(episode, of: show.ref) {
             services.play(choice, title: show.title, artworkURL: episode.stillUrl ?? show.backdropUrl, logoURL: show.logoUrl)
         } else {
-            notice = String(localized: "\(code(episode.season, episode.episode)) isn't in your library.", bundle: .module)
+            notice = String(localized: "No source found for \(code(episode.season, episode.episode)).", bundle: .module)
         }
     }
 

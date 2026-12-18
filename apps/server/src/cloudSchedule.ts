@@ -22,8 +22,6 @@ export interface JobSchedule {
  */
 export const JOB_SCHEDULE: Record<string, JobSchedule> = {
   scanLocal: { needs: "localMedia", everyMs: (s) => Math.max(1, s.scanIntervalMinutes) * MINUTE, firstAfterMs: 5_000 },
-  // Every 15 minutes; each household at most every `torboxSyncMinutes`.
-  syncTorbox: { everyMs: 15 * MINUTE, firstAfterMs: 8_000, cron: "*/15 * * * *" },
   checkUpdates: { needs: "selfUpdate", everyMs: 6 * 60 * MINUTE, firstAfterMs: 60_000 },
   pruneAuth: { everyMs: DAY, firstAfterMs: 5 * MINUTE, cron: "17 4 * * *" },
   backupDatabase: { needs: "localState", everyMs: DAY, firstAfterMs: 20 * MINUTE },

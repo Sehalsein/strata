@@ -1,4 +1,4 @@
-import { and, asc, count, countDistinct, desc, eq, inArray, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, count, countDistinct, desc, eq, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "./db";
 import { files, member, titles, watchProgress, episodes, seasons, type FileProvider, type MatchStatus } from "./db/schema";
 import type { Matcher, MatchResult } from "./catalog/matcher";
@@ -181,6 +181,26 @@ export class Library {
     if (season !== undefined) conditions.push(eq(files.season, season));
     if (episode !== undefined) conditions.push(eq(files.episode, episode));
     return this.db.select().from(files).where(and(...conditions));
+  }
+
+  /**
+   * The hash of this household's newest TorBox copy of a title that was removed from TorBox
+   * since (by hand, or by housekeeping), to add it back; null when there's none.
+   */
+  async goneHash(ref: TitleRef, season?: number, episode?: number): Promise<string | null> {
+    const conditions = [
+      this.mine(),
+      eq(files.provider, "torbox"),
+      eq(files.mediaType, mediaTypeOf(ref.type)),
+      eq(files.titleId, ref.id),
+      eq(files.missing, true),
+      isNotNull(files.sourceHash),
+      notInArray(files.matchStatus, ["ignored", "pending", "unmatched"]),
+    ];
+    if (season !== undefined) conditions.push(eq(files.season, season));
+    if (episode !== undefined) conditions.push(eq(files.episode, episode));
+    const [row] = await this.db.select({ hash: files.sourceHash }).from(files).where(and(...conditions)).orderBy(desc(files.updatedAt)).limit(1);
+    return row?.hash ?? null;
   }
 
   /** Providers available per title, for badges on catalog cards, by catalogue id. */

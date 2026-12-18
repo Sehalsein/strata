@@ -43,13 +43,11 @@ import type { TitleTarget } from "./catalog/ref";
 import type { CatalogueIds } from "./catalog/store/ids";
 import { TorboxHousekeeping } from "./sources/torbox/cleanup";
 import { TorboxClient } from "./sources/torbox/client";
-import { syncTorbox } from "./sources/torbox/sync";
 import { scanLocal } from "./sources/local/scanner";
 import type { SecretKey } from "./settings";
 import { runtime } from "#runtime";
 import { logger } from "./log";
 
-const MINUTE = 60_000;
 const log = logger("household");
 
 const PROVIDER_NAMES: Record<SecretKey, string> = { tmdbApiKey: "TMDB", omdbApiKey: "OMDb", torboxApiKey: "TorBox" };
@@ -341,24 +339,6 @@ export class Household {
     return new Viewer(this, userId, v2, contentLimit);
   }
 
-  private lastSyncAt = 0;
-
-  /** Brings in what's new on the household's TorBox account and matches it. */
-  async syncTorbox(): Promise<void> {
-    const client = this.torbox();
-    if (!client) return;
-    this.lastSyncAt = Date.now();
-    await syncTorbox(client, this.library, () => {});
-    await this.library.matchPending();
-  }
-
-  /** The scheduled sync (every 15 minutes): at most every `torboxSyncMinutes`, never at 0. */
-  async syncTorboxIfDue(): Promise<void> {
-    const every = this.settings().torboxSyncMinutes * MINUTE;
-    if (every === 0 || Date.now() - this.lastSyncAt < every - MINUTE) return;
-    await this.syncTorbox();
-  }
-
   /** Counts a playback problem report against the person's hourly allowance; throws past it. */
   spendPlayReport(userId: string): Promise<void> {
     return this.shared.throttle.spend(`play-reports:${this.organizationId}:${userId}`, PLAY_REPORTS_PER_USER, "These apps have reported a lot of playback problems in the last hour.");
@@ -394,8 +374,8 @@ export class Household {
 
   /**
    * Sets one of the household's keys (null removes it). A new key is checked with its
-   * provider first (throws KeyRejectedError), and what it unlocks starts in the background:
-   * a TorBox key syncs, a TMDB key matches what's waiting.
+   * provider first (throws KeyRejectedError); a new TMDB key matches what's waiting, in
+   * the background.
    */
   async setSecret(key: SecretKey, value: string | null): Promise<void> {
     if (value) {
@@ -406,7 +386,6 @@ export class Household {
       if (!ok) throw new KeyRejectedError(key);
     }
     await this.settingsStore.setSecret(key, value);
-    if (value && key === "torboxApiKey") runtime.background(this.syncTorbox());
     if (key === "tmdbApiKey") runtime.background(this.library.matchPending());
   }
 

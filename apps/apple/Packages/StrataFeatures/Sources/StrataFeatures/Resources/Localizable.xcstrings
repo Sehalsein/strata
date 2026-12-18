@@ -25,9 +25,6 @@
     "%@ is removed from this device. You can sign in again later." : {
 
     },
-    "%@ isn't in your library." : {
-
-    },
     "%@ isn't set up yet. Open %@ in a browser to create the first account, then try again.%@" : {
       "localizations" : {
         "en" : {
@@ -111,16 +108,6 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "%lld of %lld in library" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$lld of %2$lld in library"
           }
         }
       }
@@ -545,6 +532,9 @@
 
     },
     "No results for “%@”" : {
+
+    },
+    "No source found for %@." : {
 
     },
     "No sources" : {

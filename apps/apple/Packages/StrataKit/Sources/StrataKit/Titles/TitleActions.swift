@@ -169,7 +169,7 @@ public final class TitleActions: Sendable {
     }
 
     /// Play for an episode row: from the library, else the first source the server finds.
-    /// Nil when it has nothing ("isn't in your library").
+    /// Nil when it has nothing.
     public func play(_ episode: EpisodeItem, of show: TitleRef) async -> PlayChoice? {
         let subtitle = "\(episode.code) · \(episode.name)"
         let target = episode.target(show: show)

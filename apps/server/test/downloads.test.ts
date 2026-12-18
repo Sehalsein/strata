@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { capsSchema } from "../src/playback/decide";
 import { PlaybackService } from "../src/playback/service";
 import { settingsSchema } from "../src/settings";
+import { TorboxError } from "../src/sources/torbox/client";
 import type { MediaInfo } from "../src/media/probe";
 import type { FileRow } from "../src/library";
 
@@ -77,7 +78,7 @@ describe("preferMaxHeight (the app on cellular data)", () => {
 describe("playing with nothing in the library", () => {
   const release = (hash: string) => ({ hash: hash.repeat(40), title: `Release ${hash}` });
   const withReleases = (acquire: (hash: string) => Promise<unknown>) => {
-    const library = { organizationId: "h1", filesFor: async () => [], get: async (id: number) => files.find((f) => f.id === id) ?? null };
+    const library = { organizationId: "h1", filesFor: async () => [], get: async (id: number) => files.find((f) => f.id === id) ?? null, goneHash: async () => null };
     const tried: string[] = [];
     const discovery = {
       available: true,
@@ -112,5 +113,55 @@ describe("playing with nothing in the library", () => {
       throw new Error("socket hang up");
     });
     await expect(playback.prepareDownload(movie)).rejects.toMatchObject({ status: 502, message: expect.stringContaining("TorBox couldn't get this ready") });
+  });
+});
+
+describe("a copy removed from TorBox (nothing re-reads the account)", () => {
+  const hash = "a".repeat(40);
+  // File 1 is the household's copy (TorBox item 1); TorBox brings the release back as file 2.
+  const setup = (listed: number[]) => {
+    const gone = new Set<number>();
+    const ours = { ...file(1, "Film.2160p.mkv", mkv(2160, 3840)), sourceHash: hash, mediaType: "movie", titleId: "film-42", season: null, episode: null } as FileRow;
+    const back = file(2, "Film.2160p.mkv", mkv(2160, 3840));
+    const marked: string[] = [];
+    const library = {
+      organizationId: "h1",
+      filesFor: async () => (gone.has(1) ? [] : [ours]),
+      get: async (id: number) => (id === 1 ? { ...ours, missing: gone.has(1) } : id === 2 ? back : undefined),
+      markMissing: async (_provider: string, _seen: string[], prefix: string) => (marked.push(prefix), gone.add(Number(prefix.split(":")[1])), 1),
+      goneHash: async () => (gone.has(1) ? hash : null),
+    };
+    const acquired: string[] = [];
+    const discovery = { available: true, cachedReleases: async () => [], acquire: async (_target: unknown, h: string) => (acquired.push(h), { status: "ready", fileId: 2 }) };
+    const torbox = {
+      requestLink: async (_kind: string, item: number) => {
+        if (item === 1) throw new TorboxError("TorBox /torrents/requestdl: not found", 404);
+        return `https://cdn.torbox.test/${item}`;
+      },
+      list: async () => listed.map((id) => ({ id })),
+    };
+    const playback = new PlaybackService(library as never, {} as never, {} as never, () => settingsSchema.parse({}), () => null, () => torbox as never, discovery as never, async () => null);
+    return { playback, marked, acquired };
+  };
+
+  test("is marked gone and added back by its hash", async () => {
+    const { playback, marked, acquired } = setup([]);
+    expect((await playback.prepareDownload(movie)).url).toBe("https://cdn.torbox.test/2");
+    expect(marked).toEqual(["torrents:1:"]);
+    expect(acquired).toEqual([hash]);
+  });
+
+  test("chosen by name, it comes back the same way, on the first ask and on each repeat", async () => {
+    const { playback, acquired } = setup([]);
+    expect((await playback.prepareDownload({ ...movie, candidateId: "file:1" })).fileId).toBe(2);
+    expect((await playback.prepareDownload({ ...movie, candidateId: "file:1" })).fileId).toBe(2);
+    expect(acquired).toEqual([hash, hash]);
+  });
+
+  test("a link failing while TorBox still has the download is only an error", async () => {
+    const { playback, marked, acquired } = setup([1]);
+    await expect(playback.prepareDownload(movie)).rejects.toBeInstanceOf(TorboxError);
+    expect(marked).toEqual([]);
+    expect(acquired).toEqual([]);
   });
 });

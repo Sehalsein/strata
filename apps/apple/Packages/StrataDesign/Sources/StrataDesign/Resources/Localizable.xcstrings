@@ -32,9 +32,6 @@
     "Loading" : {
 
     },
-    "Not in your library" : {
-
-    },
     "On %@" : {
 
     },
@@ -57,6 +54,9 @@
 
     },
     "Shows the full list" : {
+
+    },
+    "Unavailable" : {
 
     },
     "Up Next" : {

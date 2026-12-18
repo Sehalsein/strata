@@ -6,7 +6,7 @@ import type { FfmpegInfo } from "../platform/ffmpeg";
 import type { ProgressStore } from "../progress";
 import type { Settings } from "../settings";
 import { findCandidates, toCandidate, type Candidate } from "../sources/resolver";
-import type { TorboxClient } from "../sources/torbox/client";
+import { TorboxError, type TorboxClient, type TorboxKind } from "../sources/torbox/client";
 import { parseTorboxRef } from "../sources/torbox/sync";
 import { decide, type ClientCaps, type PlaybackPlan } from "./decide";
 import { NoPlayableFileError, NotReadyError, isInfoHash, type Discovery } from "../sources/discovery";
@@ -26,6 +26,16 @@ export class PlaybackError extends Error {
     readonly status: number,
   ) {
     super(message);
+  }
+}
+
+/**
+ * A TorBox file whose download is no longer in the account (removed in TorBox itself): its
+ * library rows are already marked gone. Playing it again gets it back by its hash.
+ */
+export class GoneFromTorboxError extends PlaybackError {
+  constructor(readonly file: FileRow) {
+    super("That copy was removed from TorBox. Pick another source.", 410);
   }
 }
 
@@ -369,8 +379,7 @@ export class PlaybackService {
    * refuses what it can't use: refuseServerStream to play, playsOnDevice to download.
    */
   private async prepare(req: Omit<PlayRequest, "startMs">) {
-    const file = await this.chooseFile(req);
-    const first = await this.resolveInput(file);
+    const { file, first } = await this.reachableFile(req);
     const info = await this.probeFile(file, first.input);
     // The probe may have swapped a stalled TorBox link for a fresh one.
     const { input, inputKind } = await this.resolveInput(file);
@@ -388,6 +397,23 @@ export class PlaybackService {
       audioTracks: info.audio.map((a) => ({ index: a.index, codec: a.codec, channels: a.channels, language: a.language, title: a.title, selected: a.index === plan.audioStreamIndex })),
       candidate: toCandidate((await this.library.get(file.id))!),
     };
+  }
+
+  /**
+   * The file to play and its first link. When TorBox turns out to have lost it, chooseFile
+   * picks again: the copy asked for comes back by its hash, else the next copy plays.
+   */
+  private async reachableFile(req: Omit<PlayRequest, "startMs">) {
+    const file = await this.chooseFile(req);
+    try {
+      return { file, first: await this.resolveInput(file) };
+    } catch (err) {
+      if (!(err instanceof GoneFromTorboxError)) throw err;
+      // Chosen again with it gone, as each repeat of this request (while it gets ready) is.
+      log.info(`${file.name} was removed from TorBox; choosing again`);
+      const again = await this.chooseFile(req);
+      return { file: again, first: await this.resolveInput(again) };
+    }
   }
 
   /** A fresh link to a library file (a download whose link expired), or null for a file on disk. */
@@ -479,7 +505,12 @@ export class PlaybackService {
       ? candidates.find((c) => c.id === req.candidateId)
       : (remembered ?? (limit ? candidates.find((c) => c.resolution !== undefined && c.resolution <= limit) : undefined) ?? candidates[0]);
     if (candidate) return (await this.library.get(candidate.fileId))!;
-    if (req.candidateId) throw new PlaybackError(GONE, 404);
+    if (req.candidateId) {
+      // A copy removed from TorBox since it was offered comes back by its hash.
+      const hash = await this.goneCopyHash(req.candidateId, req);
+      if (!hash) throw new PlaybackError(GONE, 404);
+      return this.acquired(target, hash);
+    }
     // Nothing in the library: the best ready releases, in turn, past any that turn out
     // not to have it (a pack of other seasons, say).
     const releases = this.discovery.available ? (await this.discovery.cachedReleases(target)).slice(0, AUTO_TRIES) : [];
@@ -491,12 +522,25 @@ export class PlaybackService {
         log.info(`${release.title} has no file for this; trying the next release`);
       }
     }
+    // None ready: the copy the household had, removed from TorBox since, comes back (it may
+    // have to download first).
+    const gone = this.torbox() ? await this.library.goneHash(targetRef(target), target.season, target.episode) : null;
+    if (gone) return this.acquired(target, gone);
     throw new PlaybackError(
       releases.length
         ? "None of the ready copies had this in it. Sources can look further."
-        : "There's no copy of this to play yet: it isn't in your library, and nothing ready turned up. Sources can look further.",
+        : "Nothing ready to play this from turned up. Sources can look further.",
       404,
     );
+  }
+
+  /** The hash of the library copy `candidateId` names, when it was removed from TorBox and is of this title. */
+  private async goneCopyHash(candidateId: string, req: PlayRequest): Promise<string | null> {
+    const id = /^file:(\d+)$/.exec(candidateId)?.[1];
+    const row = id ? await this.library.get(Number(id)) : undefined;
+    if (!row?.missing || row.provider !== "torbox" || !row.sourceHash) return null;
+    const same = row.mediaType === req.mediaType && row.titleId === req.titleId && (req.mediaType === "movie" || (row.season === req.season && row.episode === req.episode));
+    return same ? row.sourceHash : null;
   }
 
   /** `discovery.acquire`, as playback's answers: downloading is "not ready yet", and a failure says so plainly. */
@@ -547,7 +591,16 @@ export class PlaybackService {
     const client = this.torbox();
     if (!client) throw new PlaybackError("TorBox is not configured", 503);
     const { kind, itemId, fileId } = parseTorboxRef(file.ref);
-    const url = await client.requestLink(kind, itemId, fileId);
+    let url: string;
+    try {
+      url = await client.requestLink(kind, itemId, fileId);
+    } catch (err) {
+      // Nothing re-reads the account, so a download removed in TorBox is found here.
+      if (!(err instanceof TorboxError) || err.status === 401 || (await stillOnTorbox(client, kind, itemId))) throw err;
+      await this.library.markMissing("torbox", [], `${kind}:${itemId}:`);
+      this.links.delete(file.id);
+      throw new GoneFromTorboxError(file);
+    }
     this.links.set(file.id, { url, at: Date.now() });
     return { input: url, inputKind: "url" };
   }
@@ -623,5 +676,14 @@ export class PlaybackService {
     if (file.provider === "local") return new PlaybackError("Could not read this file", 502);
     if (file.provider === "link") return new PlaybackError("The add-on's link didn't answer in time. Try again, or pick another source.", 502);
     return new PlaybackError("TorBox didn't respond in time. Try again in a moment.", 502);
+  }
+}
+
+/** Whether TorBox still has a download (its link failing for another reason); yes when it can't tell. */
+async function stillOnTorbox(client: TorboxClient, kind: TorboxKind, itemId: number) {
+  try {
+    return (await client.list(kind)).some((item) => item.id === itemId);
+  } catch {
+    return true;
   }
 }

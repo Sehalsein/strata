@@ -204,7 +204,7 @@ export class Discovery {
       const release = (await this.releases(target)).find((r) => r.hash === hash);
       const magnet = new URLSearchParams({ xt: `urn:btih:${hash}` });
       if (release) magnet.set("dn", release.title);
-      // Already in the account (added in TorBox itself, not synced yet)? Use it, and don't
+      // Already in the account (added in TorBox itself)? Use it, and don't
       // record it as ours: housekeeping must never remove the user's own torrents.
       const owned = (await client.list("torrents")).find((t) => t.hash?.toLowerCase() === hash);
       if (owned) {

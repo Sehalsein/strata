@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import { KeyGuideButton } from "./key-guides";
 import tmdbLogo from "@/assets/logos/tmdb.svg";
 import torboxLogo from "@/assets/logos/torbox.png";
-import { ChoiceSelect, minutesLabel, type SetFn } from "./fields";
+import { ChoiceSelect, type SetFn } from "./fields";
 
 interface Provider {
   key: SecretKey;
@@ -52,7 +52,7 @@ const PROVIDERS: Provider[] = [
     name: "TorBox",
     // TorBox's app icon (torbox.app).
     mark: { logo: torboxLogo, text: "TorBox", className: "bg-white" },
-    what: "Plays your TorBox library straight from TorBox, and finds releases of titles you don't have. Saving a key starts a library sync.",
+    what: "Finds releases of what you play and plays them straight from TorBox, adding them to your account as you press Play.",
   },
   {
     key: "omdbApiKey",
@@ -72,7 +72,7 @@ export function Connections({ secrets, draft, set }: { secrets: SettingsResponse
     <div className="flex flex-col gap-3">
       {PROVIDERS.map((p) => (
         <ProviderCard key={p.key} provider={p} configured={!!secrets[p.key]}>
-          {p.key === "torboxApiKey" && <TorboxSync draft={draft} set={set} />}
+          {p.key === "torboxApiKey" && <TorboxCleanup draft={draft} set={set} />}
         </ProviderCard>
       ))}
       <p className="text-muted-foreground pt-2 text-xs">Keys are checked with each service before they're saved, then stored encrypted. They're never shown again.</p>
@@ -226,20 +226,13 @@ function ProviderCard({ provider: p, configured, children }: { provider: Provide
 }
 
 /**
- * How Strata keeps the household's TorBox library in step: picking up what's new, and
- * clearing out what it added that nobody plays. Saved with the page's Save bar.
+ * Clearing out of TorBox what Strata added that nobody plays (it adds a title's release
+ * when it's played). Saved with the page's Save bar.
  */
-function TorboxSync({ draft, set }: { draft: Settings; set: SetFn }) {
+function TorboxCleanup({ draft, set }: { draft: Settings; set: SetFn }) {
   return (
     <div className="divide-y border-t">
-      <SyncRow
-        id="torbox-sync"
-        label="Sync every"
-        hint={draft.torboxSyncMinutes === 0 ? "Off: new TorBox items show up only when you add them here." : "Picks up what's new in your TorBox account."}
-      >
-        <ChoiceSelect id="torbox-sync" className="sm:w-full" value={draft.torboxSyncMinutes} options={SYNC_INTERVALS} describe={minutesLabel} onChange={(v) => set("torboxSyncMinutes", v)} />
-      </SyncRow>
-      <SyncRow
+      <SettingRow
         id="torbox-cleanup"
         label="Clean up after"
         hint={
@@ -249,12 +242,12 @@ function TorboxSync({ draft, set }: { draft: Settings; set: SetFn }) {
         }
       >
         <ChoiceSelect id="torbox-cleanup" className="sm:w-full" value={draft.torboxCleanupDays} options={CLEANUP_DAYS} describe={(d) => `After ${d} days`} onChange={(v) => set("torboxCleanupDays", v)} />
-      </SyncRow>
+      </SettingRow>
     </div>
   );
 }
 
-function SyncRow({ id, label, hint, children }: { id: string; label: string; hint: string; children: React.ReactNode }) {
+function SettingRow({ id, label, hint, children }: { id: string; label: string; hint: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:pl-[4.75rem]">
       <div className="min-w-0 space-y-0.5">
@@ -280,8 +273,5 @@ function TorboxAccountLine() {
   const planName = typeof plan === "number" ? (["Free", "Essential", "Pro", "Standard"][plan] ?? `Plan ${plan}`) : plan;
   return <p className="text-sm pt-1">{[email, planName && `${planName} plan`, until && `until ${until}`].filter(Boolean).join(" · ")}</p>;
 }
-
-// The scheduled sync runs every 15 minutes, so nothing shorter is offered.
-const SYNC_INTERVALS = [{ value: 0, label: "Off" }, ...[15, 30, 60, 180, 360, 720, 1440].map((m) => ({ value: m, label: minutesLabel(m) }))];
 
 const CLEANUP_DAYS = [{ value: 0, label: "Never" }, ...[3, 7, 14, 30, 60, 90, 180, 365].map((d) => ({ value: d, label: `After ${d} days` }))];

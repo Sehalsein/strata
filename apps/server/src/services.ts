@@ -196,8 +196,6 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     if (!needs || profile[needs]) jobs.register(name, fn);
   };
   register("scanLocal", () => eachHousehold("Scanning folders", (h) => h.scanFolders()));
-  // Each household with a key, at most every `torboxSyncMinutes` (the job itself runs every 15).
-  register("syncTorbox", () => eachHousehold("TorBox sync", (h) => h.syncTorboxIfDue()));
   register("matchPending", () => eachHousehold("Matching", (h) => h.library.matchPending()));
   register("refreshAnimeIds", async () => {
     await anime.ids.refresh();

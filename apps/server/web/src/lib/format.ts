@@ -43,7 +43,6 @@ export function formatTime(iso: string): string {
 
 const JOB_LABELS: Record<string, string> = {
   scanLocal: "Scan local folders",
-  syncTorbox: "Sync TorBox library",
   matchPending: "Match pending files",
   detectFfmpeg: "Detect ffmpeg",
   installFfmpeg: "Set up ffmpeg",

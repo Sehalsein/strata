@@ -262,12 +262,11 @@ export const adminRoutes = new Hono<Env>()
     return c.json({ email: me.email ?? null, plan: me.plan ?? null, premiumExpiresAt: me.premium_expires_at ?? null });
   })
 
-  // This household's sync and matching; anything else runs server-wide (server admin).
+  // This household's matching; anything else runs server-wide (server admin).
   .post("/jobs/:name/run", (c) => {
     const name = c.req.param("name");
     const h = c.var.household;
-    if (name === "syncTorbox") runtime.background(h.syncTorbox());
-    else if (name === "matchPending") runtime.background(h.library.matchPending());
+    if (name === "matchPending") runtime.background(h.library.matchPending());
     else {
       assertServerAdmin(c);
       if (!c.var.services.jobs.status().some((j) => j.name === name)) throw new HTTPException(404, { message: "No such job" });

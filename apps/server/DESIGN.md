@@ -52,7 +52,7 @@ Apple apps ──HTTP/JSON──► Strata Server
                            ├─ catalog/      TMDB/OMDb + cache, anime ids, shelves, search, viewer, content ratings
                            ├─ sources/
                            │   ├─ local/    folder scan
-                           │   ├─ torbox/   client, library sync, cleanup
+                           │   ├─ torbox/   client, bringing in a played release, cleanup
                            │   ├─ discovery scrapers + TorBox search, cache check, add
                            │   └─ resolver  candidates and ranking
                            ├─ media/        filename parse (anitomy), ffprobe
@@ -70,8 +70,8 @@ Everything the Apple apps see is keyed by TMDB id. Where a file lives is a serve
 
 **Households.** `Household` (`src/household.ts`) is one household's Strata over its own
 settings and TorBox key: `Library`, catalog, calendar, content filter, discovery, TorBox
-housekeeping, playback and its plays, plus upkeep (`syncTorbox`, `cleanTorbox`,
-`scanFolders`, `setSecret`). Everything reaches the database through household-scoped
+housekeeping, playback and its plays, plus upkeep (`cleanTorbox`, `scanFolders`,
+`setSecret`). Everything reaches the database through household-scoped
 stores, so one household never sees another's data. `Viewer` (`src/catalog/viewer.ts`) is
 one person's view of it, with their content limit applied: nothing above the limit leaves
 it, so a route can't forget to check.
@@ -381,10 +381,17 @@ of these.
 numbers it), then `prepare()` turns a candidate into a playback plan.
 
 1. **Local**: matched local files. Instant, free, preferred by default.
-2. **TorBox library**: files already in the household's TorBox account. Instant.
+2. **TorBox library**: releases Strata added for a title when it was played (or that were
+   already in the account then), brought in and matched to that title as they turn ready.
+   Instant. The account itself isn't mirrored: what's added in TorBox by hand plays when a
+   search offers it, and a release removed in TorBox is found when its link fails, marked
+   gone, and added back by its hash the next time it plays.
 3. **TorBox cached**: scraper results whose info-hash is cached on TorBox. Playing adds the
    torrent and requests a download link.
-4. **TorBox uncached**: shown as "Download", never auto-played.
+4. **TorBox uncached**: playing adds the torrent too; the app shows it getting ready.
+
+A title page offers Play when any of these turns up a source; with none, it says
+"Unavailable".
 
 Ranking comes from household settings: source priority, max resolution, max release size,
 whether to show uncached releases. The next episode is pre-warmed during playback.
@@ -631,7 +638,6 @@ the database, since any instance may run it.
 | Job | Runs on |
 |---|---|
 | `scanLocal` | home, every `scanIntervalMinutes` |
-| `syncTorbox` | every 15 min (each household at most every `torboxSyncMinutes`) |
 | `checkUpdates` | self-updating servers, every 6 h |
 | `backupDatabase` | home, daily |
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds`, `syncGenres` | daily |
