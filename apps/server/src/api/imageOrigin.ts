@@ -13,7 +13,8 @@ export function absoluteImages(): MiddlewareHandler {
   return async (c, next) => {
     await next();
     const res = c.res;
-    if (!res.body || c.req.path.startsWith("/api/admin/") || !res.headers.get("Content-Type")?.includes("application/json")) return;
+    // `body` last: read on a file's byte range (stream.ts), it streams the whole file.
+    if (c.req.path.startsWith("/api/admin/") || !res.headers.get("Content-Type")?.includes("application/json") || !res.body) return;
     const origin = originOf(c);
     if (!origin) return;
     const text = await res.text();
