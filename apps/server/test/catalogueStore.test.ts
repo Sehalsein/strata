@@ -9,6 +9,7 @@ import { AnimeIds, type RawEntry } from "../src/catalog/anime/ids";
 import type { Kitsu, KitsuDetails, KitsuEpisode } from "../src/catalog/anime/kitsu";
 import { CatalogueImporter } from "../src/catalog/store/importer";
 import { CatalogueEditor } from "../src/catalog/store/editor";
+import { linkedIds } from "../src/catalog/store/links";
 import { bestFit, fitScore, type ArtworkCandidate } from "../src/catalog/store/artwork";
 import { ImageCopies, storageKey } from "../src/images/copies";
 import { MemoryImages } from "../src/images/store";
@@ -517,6 +518,24 @@ describe("artwork", () => {
     expect(store.files.size).toBe(others); // the anime's are still there
     expect(await db.select().from(titles).where(eq(titles.id, id))).toEqual([]);
   });
+});
+
+test("a refresh keeps an anime's seasons as they were placed: the anime id list is read only for something new to place", async () => {
+  const asked: number[] = [];
+  const show = ids.show.bind(ids);
+  ids.show = (tmdbId: number) => (asked.push(tmdbId), show(tmdbId));
+  try {
+    // Brought in (again: a test above let it go), placed by the list.
+    await importer.fromTmdb(tmdb, "show", 209867);
+    expect(asked).toEqual([209867]);
+    // Refreshed with the season TMDB had: kept as placed, the list not read.
+    await importer.fromTmdb(tmdb, "show", 209867);
+    expect(asked).toEqual([209867]);
+    const id = (await linkedIds(db, "tmdb_show", [209867], "title")).get("209867")!;
+    expect((await db.select({ source: titleLinks.source }).from(titleLinks).where(eq(titleLinks.titleId, id))).map((l) => l.source)).toEqual(expect.arrayContaining(["anilist", "kitsu", "mal"]));
+  } finally {
+    ids.show = show;
+  }
 });
 
 test("TMDB's catalogue answers aren't kept in api_cache: the tables are the copy", async () => {

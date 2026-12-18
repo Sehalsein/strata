@@ -251,7 +251,20 @@ asks of those sites at request time is kept by the importer and the jobs instead
 The importer and jobs ask AniList and Kitsu uncached for v1 too. With nothing cached, a
 failed AniList request leaves AniList alone for a minute, so queued requests don't each
 wait their turn only to fail; a 429 makes the lane wait as AniList says, then retry. Still
-in `api_cache`: the anime id list (`cachedAnimeIdStore`), and everything v1 asks.
+in `api_cache`: everything v1 asks. The anime id list is a file of its own: in the data
+folder at home, in the R2 bucket on the cloud (`bucketAnimeIdStore`, which reads the copy
+`api_cache` kept until the bucket has one).
+
+**The anime id list** (Fribb/anime-lists) is the only place AniList's, Kitsu's and MAL's
+entries are joined to TMDB's shows, seasons and episode offsets: neither side knows the
+other's ids. It's used when an anime has to be placed: an animated title (TMDB's Animation
+genre) brought in for the first time, or one TMDB has a season of its kept layout hasn't;
+and an AniList, Kitsu or MAL id not linked yet. A title already placed is refreshed as it's
+kept, without reading the list; one that isn't animated never reads it. A newer copy is
+fetched only when one of those lookups misses and the copy kept is a day old
+(`AnimeIds.wantNewer`, which wakes `refreshAnimeIds`); the job then places again the
+titles whose entries changed (`CatalogueImporter.placeAnimeAgain`), unless their seasons
+were grouped by hand or as TMDB has them.
 
 ### Catalogue sources
 
@@ -649,7 +662,8 @@ the database, since any instance may run it.
 | `scanLocal` | home, every `scanIntervalMinutes` |
 | `checkUpdates` | self-updating servers, every 6 h |
 | `backupDatabase` | home, daily |
-| `pruneCatalogCache`, `refreshAnimeIds` | daily, with the 00:41 rails run (the database is awake for it anyway). `pruneCatalogCache` goes next release, with `api_cache`; its pruning of v2's lists and searches needs another home first |
+| `pruneCatalogCache` | daily, with the 00:41 rails run (the database is awake for it anyway). Goes next release, with `api_cache`; its pruning of v2's lists and searches needs another home first |
+| `refreshAnimeIds` | woken, never scheduled: when an anime lookup misses and the anime id list kept is a day old (see "The anime id list") |
 | `cleanTorbox` | after a household adds something to TorBox (once a day at most), and when asked (backoffice) |
 | `copyImages` | when asked (backoffice): copies every picture waiting (a picture is copied as its title is fetched, and tried again when next asked for) |
 | `catalogueSimilar` | woken, never scheduled: fills 15 queued similar titles, then up to 10 related anime, and again a minute on while more is due (see below) |
@@ -663,7 +677,7 @@ job (`src/catalog/store/similar.ts`) fills the queue with the first household's 
 level 1 first, then oldest, 15 a run and none started after 90 s; each title filled at
 level 1 has its own stubs queued at level 2, and level 2 goes no further.
 
-The job has no schedule: it's woken (`WOKEN_JOBS`) when a fetch or refresh queues
+`catalogueSimilar` has no schedule: it's woken (`WOKEN_JOBS`) when a fetch or refresh queues
 something, or something queued is due (a retry, a related anime), and when `buildRails`
 queues the rails' titles. A run that got somewhere asks for another a minute on while more
 is due; one that got nowhere (TMDB down) waits to be woken again. So nothing runs while

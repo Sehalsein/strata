@@ -25,7 +25,7 @@ import { KeepAwake } from "./platform/keepAwake";
 import { ProgressStore } from "./progress";
 import { Anilist, anilistRelayFromEnv } from "./catalog/anime/anilist";
 import { Kitsu } from "./catalog/anime/kitsu";
-import { AnimeIds, cachedAnimeIdStore, fileAnimeIdStore } from "./catalog/anime/ids";
+import { AnimeIds, bucketAnimeIdStore, cachedAnimeIdStore, fileAnimeIdStore } from "./catalog/anime/ids";
 import { SecretBox } from "./secrets";
 import { serverSettingsSchema, SERVER_SECRET_KEYS, SettingsStore, type ServerSettingsStore } from "./settings";
 import { SubtitleService } from "./playback/subtitles";
@@ -141,7 +141,11 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   const ffmpeg = () => ffmpegInfo;
 
   const anime = {
-    ids: new AnimeIds(profile.localState ? fileAnimeIdStore(join(paths.root, "cache")) : cachedAnimeIdStore(cache), fetchImpl, profile.runtime === "bun"),
+    ids: new AnimeIds(
+      profile.localState ? fileAnimeIdStore(join(paths.root, "cache")) : imageStore ? bucketAnimeIdStore(imageStore, cachedAnimeIdStore(cache)) : cachedAnimeIdStore(cache),
+      fetchImpl,
+      profile.runtime === "bun",
+    ),
     anilist: new Anilist(cache, fetchImpl, anilistRelayFromEnv()),
     kitsu: new Kitsu(cache, fetchImpl),
   };
@@ -217,6 +221,8 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   const wake: Wake =
     overrides.wake ??
     (profile.scheduler === "timers" ? (job, afterMs) => (jobsRun ? jobs.wake(job, afterMs) : undefined) : (job) => runtime.background(jobs.run(job)));
+  // An anime lookup the copy kept can't answer, when it's a day old: the job fetches a newer one.
+  anime.ids.onStale = () => wake("refreshAnimeIds");
   // Local folders, the bundled database, ffmpeg and self-updates are a home server's only:
   // a scheduled job registers only where JOB_SCHEDULE says it can run.
   const register = (name: string, fn: Parameters<Jobs["register"]>[1]) => {
@@ -225,9 +231,12 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   };
   register("scanLocal", () => eachHousehold("Scanning folders", (h) => h.scanFolders()));
   register("matchPending", () => eachHousehold("Matching", (h) => h.library.matchPending()));
+  // The anime id list, fetched anew only when a lookup misses and the copy kept is a day old
+  // (AnimeIds.wantNewer wakes this); titles placed with the copy before are placed again.
   register("refreshAnimeIds", async () => {
-    await anime.ids.refresh();
-    return { entries: anime.ids.size };
+    const changes = await anime.ids.refresh();
+    if (!changes) return { entries: anime.ids.size, skipped: "the copy kept is less than a day old" };
+    return { entries: anime.ids.size, placedAgain: await importer.placeAnimeAgain(changes) };
   });
   // Run after a household adds something to TorBox (Household.cleanTorbox); here for the back office.
   register("cleanTorbox", () => eachHousehold("TorBox cleanup", (h) => h.cleanTorbox()));

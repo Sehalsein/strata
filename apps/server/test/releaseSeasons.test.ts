@@ -298,7 +298,7 @@ describe("an anime whose release seasons are TMDB's", () => {
 });
 
 describe("a show already here in TMDB's seasons", () => {
-  test("moves to its release seasons on its next refresh, each episode keeping its id", async () => {
+  test("a refresh keeps it as it is; a newer anime id list placing it moves it, each episode keeping its id", async () => {
     // Brought in before the id list knew its release seasons: one season of 40.
     const show = await importer.fromTmdb(tmdb, "show", 802, { seasons: "all" });
     expect((await seasonsOf(show)).find((s) => s[0] === 1)).toEqual([1, "Season 1", 40]);
@@ -306,26 +306,19 @@ describe("a show already here in TMDB's seasons", () => {
     // A file the library matched to its episode 30 then.
     await db.insert(organization).values({ id: "home", name: "Home", slug: "home", createdAt: new Date() });
     const [file] = await db.insert(files).values({ organizationId: "home", provider: "local", ref: "/f/30.mkv", name: "30.mkv", size: 1, mediaType: "episode", titleId: show, season: 1, episode: 30, matchStatus: "matched" }).returning({ id: files.id });
+    const fileAt = async () => (await db.select({ season: files.season, episode: files.episode }).from(files).where(eq(files.id, file!.id)))[0];
 
     anime.index([...frieren(800, 1000), ...walls, ...frieren(802, 5000)]);
+    // A refresh alone keeps it where it is: the list isn't read for a title already placed.
     await importer.fromTmdb(tmdb, "show", 802, { seasons: "none" });
-    expect((await db.select({ season: files.season, episode: files.episode }).from(files).where(eq(files.id, file!.id)))[0]).toEqual({ season: 2, episode: 2 });
-    // Season 1 holds all 40 until it's filled again.
-    expect(await seasonsOf(show)).toEqual([
-      [0, "Specials", 1],
-      [1, "Season 1", 40],
-      [2, "Season 2", 10],
-      [3, "Season 3", 2],
-    ]);
-    // Seasons filled in the old layout are due again; the next fill moves their episodes.
-    const second = await tmdb.seasonOf(show, 2);
-    for (let i = 0; i < 100 && (await db.select().from(episodes).where(eq(episodes.id, thirtieth!)))[0]?.episodeNumber !== 2; i++) await Bun.sleep(20);
+    expect(await fileAt()).toEqual({ season: 1, episode: 30 });
+    // The newer list placed it differently (refreshAnimeIds): it moves at once.
+    expect(await importer.placeAnimeAgain({ shows: [802], movies: [] })).toBe(1);
+    expect(await fileAt()).toEqual({ season: 2, episode: 2 });
     const [moved] = await db.select({ n: episodes.episodeNumber, season: seasons.seasonNumber }).from(episodes).innerJoin(seasons, eq(seasons.id, episodes.seasonId)).where(eq(episodes.id, thirtieth!));
     expect(moved).toEqual({ n: 2, season: 2 });
-    expect(second.season_number).toBe(2);
-    expect((await tmdb.seasonOf(show, 1)).episodes).toHaveLength(28);
-    expect((await seasonsOf(show)).find((s) => s[0] === 1)).toEqual([1, "Season 1", 28]);
     expect(await linkOf("anilist", 5002)).toEqual({ season: 2, offset: 0 });
+    expect((await tmdb.seasonOf(show, 1)).episodes).toHaveLength(28);
   });
 });
 

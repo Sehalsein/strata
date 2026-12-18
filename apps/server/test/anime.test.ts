@@ -278,7 +278,7 @@ test("an unreadable anime id list is thrown away and retried later, not reread o
   expect(downloads).toBe(1); // one try for a fresh copy, then a pause before the next
 });
 
-test("on Workers lookups never download the list; only the daily refresh does", async () => {
+test("on Workers lookups never download the list; only the refreshAnimeIds job does", async () => {
   const { mkdtempSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");

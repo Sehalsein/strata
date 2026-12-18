@@ -7,7 +7,11 @@ import { globalFetch } from "../../net";
 
 const log = logger("anime");
 
-/** Fribb/anime-lists: AniList/Kitsu/MAL/AniDB ids mapped to TMDB, refreshed daily. */
+/**
+ * Fribb/anime-lists: AniList/Kitsu/MAL/AniDB ids mapped to TMDB (which season, from which
+ * episode): the only place the two sides are joined. A newer copy is fetched only when a
+ * lookup misses and the one kept is a day old (`wantNewer`, the refreshAnimeIds job).
+ */
 export const ANIME_LIST_URL = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json";
 const MAX_AGE_MS = 24 * 60 * 60_000;
 const RETRY_MS = 15 * 60_000;
@@ -52,19 +56,24 @@ export class AnimeIds {
   /** A show's seasons (AniList ids, first first), by any of them. See `seasons`. */
   private seasonsByAnilist = new Map<number, number[]>();
   private loadedAt = 0;
+  /** When the copy in use was downloaded (0: none yet). */
+  private savedAt = 0;
+  private askedNewerAt = 0;
   private loading = new SharedWork<"list", void>();
+  /** Told when something needs a newer copy than the one kept (services: wakes refreshAnimeIds). */
+  onStale: () => void = () => {};
 
   /**
-   * `store` keeps the downloaded list: a file in the data folder (home server), or the
-   * shared cache in the database (cloud server, which has no disk to keep it on).
+   * `store` keeps the downloaded list: a file in the data folder (home server), or one in
+   * the R2 bucket (cloud server, which has no disk to keep it on).
    */
   constructor(
     private readonly store: AnimeIdStore,
     private readonly fetchImpl: typeof fetch = globalFetch,
     /**
-     * Whether a lookup may download the list itself when the stored copy is old. Not on
-     * Workers: the 10+ MB download is too much for a request, so only the daily job
-     * (`refresh`) fetches it there, and lookups use whatever copy is stored.
+     * Whether a lookup may download the list itself when there's no copy at all (a home
+     * server's first start). Not on Workers: the 10+ MB download is too much for a request,
+     * so only the refreshAnimeIds job (`refresh`) fetches it there.
      */
     private readonly downloadOnLookup = true,
   ) {}
@@ -73,18 +82,55 @@ export class AnimeIds {
     return this.byAnilist.size + this.byKitsu.size;
   }
 
-  /** Loads the cached list (downloading it when missing or older than a day, where allowed). */
+  /**
+   * Loads the copy kept (read again once a day, for one another instance fetched), however
+   * old: a newer one is fetched only when a lookup needs it (`wantNewer`).
+   */
   ready(): Promise<void> {
     if (this.loadedAt && Date.now() - this.loadedAt < MAX_AGE_MS) return Promise.resolve();
     return this.loading.get("list", () => this.load(this.downloadOnLookup));
   }
 
   /**
-   * The daily job: downloads the list when the stored copy (not this instance's) is a day
-   * old or missing, then loads it.
+   * A lookup found nothing for what it asked (a new anime, a season the copy doesn't have):
+   * when the copy is a day old, or there's none, the refreshAnimeIds job is asked for a
+   * newer one (`onStale`). Once in 15 minutes at most.
    */
-  refresh(): Promise<void> {
-    return this.loading.get("list", () => this.load(true));
+  wantNewer() {
+    if (this.savedAt && Date.now() - this.savedAt < MAX_AGE_MS) return;
+    if (Date.now() - this.askedNewerAt < RETRY_MS) return;
+    this.askedNewerAt = Date.now();
+    this.onStale();
+  }
+
+  /**
+   * The refreshAnimeIds job: downloads the list when the copy kept is a day old (or there's
+   * none), keeps it and loads it. What changed since the copy before: the TMDB shows and
+   * films whose entries differ, so titles placed with that copy can be placed again; "all"
+   * when there was none to compare with; null when nothing was downloaded.
+   */
+  async refresh(): Promise<AnimeChanges | null> {
+    await this.ready().catch(() => {});
+    if (this.savedAt && Date.now() - this.savedAt < MAX_AGE_MS) return null;
+    const before = this.savedAt ? this.signatures() : null;
+    const raw = await this.download();
+    await this.store.write(raw);
+    this.index(raw);
+    this.savedAt = Date.now();
+    log.info(`Anime id list refreshed: ${this.byAnilist.size} AniList / ${this.byTv.size} TMDB shows`);
+    if (!before) return "all";
+    const after = this.signatures();
+    const changed = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
+    const of = (kind: string) => changed.filter((k) => k.startsWith(`${kind}:`)).map((k) => Number(k.slice(kind.length + 1)));
+    return { shows: of("tv"), movies: of("movie") };
+  }
+
+  /** Each TMDB show's and film's entries, as text to compare copies by. */
+  private signatures(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const [id, entries] of this.byTv) out.set(`tv:${id}`, JSON.stringify(entries));
+    for (const [id, entry] of this.byMovie) out.set(`movie:${id}`, JSON.stringify(entry));
+    return out;
   }
 
   anilist(id: number) {
@@ -186,28 +232,25 @@ export class AnimeIds {
     this.loadedAt = Date.now();
   }
 
-  private async load(download: boolean) {
+  private async load(downloadIfMissing: boolean) {
     let stored = await this.store.read().catch(() => null);
-    if (download && (!stored || Date.now() - stored.savedAt >= MAX_AGE_MS)) {
+    if (!stored && downloadIfMissing) {
       try {
         const raw = await this.download();
         await this.store.write(raw);
         stored = { savedAt: Date.now(), raw };
       } catch (err) {
-        // Keep working from an older copy when GitHub is unreachable; without one, try
-        // again in 15 minutes rather than on every lookup.
-        log.warn("Couldn't refresh the anime id list", err);
-        if (!stored) {
-          this.loadedAt = Date.now() - MAX_AGE_MS + RETRY_MS;
-          return;
-        }
+        log.warn("Couldn't download the anime id list", err);
       }
     }
-    // Nothing stored yet and not ours to download (Workers): the daily job brings it.
+    // Nothing kept yet (and not ours to download, or GitHub unreachable): the
+    // refreshAnimeIds job is asked for it; lookups try the store again in 15 minutes.
     if (!stored) {
       this.loadedAt = Date.now() - MAX_AGE_MS + RETRY_MS;
+      this.wantNewer();
       return;
     }
+    this.savedAt = stored.savedAt;
     this.index(stored.raw);
     log.info(`Anime id list: ${this.byAnilist.size} AniList / ${this.byTv.size} TMDB shows`);
   }
@@ -239,6 +282,9 @@ function isTvSeason(e: AnimeEntry): boolean {
   return !!e.anilistId && !!e.tmdbTv && e.tmdbSeason !== 0 && (e.type === undefined || SEASON_TYPES.has(e.type));
 }
 
+/** What a newer copy changed: TMDB's shows and films whose entries differ, or "all" (no copy before). */
+export type AnimeChanges = { shows: number[]; movies: number[] } | "all";
+
 /** Where the downloaded anime id list is kept between starts. */
 export interface AnimeIdStore {
   read(): Promise<{ savedAt: number; raw: RawEntry[] } | null>;
@@ -266,7 +312,31 @@ export function fileAnimeIdStore(cacheDir: string): AnimeIdStore {
   };
 }
 
-/** The shared cache in the database (cloud server). */
+/** What the R2 bucket's key-value side needs (images/store.ts's ImageStore). */
+interface FileStore {
+  put(key: string, bytes: Uint8Array, contentType: string): Promise<void>;
+  get(key: string): Promise<{ body: ReadableStream | Uint8Array } | null>;
+}
+
+/**
+ * One file in the R2 bucket (cloud server), with when it was downloaded. Until one is
+ * there, the copy the database's cache kept before is read (`before`).
+ * TODO(next release): drop `before`, with api_cache.
+ */
+export function bucketAnimeIdStore(files: FileStore, before?: AnimeIdStore): AnimeIdStore {
+  const key = "data/anime-ids.json";
+  return {
+    async read() {
+      const file = await files.get(key);
+      if (!file) return (await before?.read()) ?? null;
+      const kept = JSON.parse(await new Response(file.body).text()) as { savedAt?: number; raw?: RawEntry[] };
+      return Array.isArray(kept.raw) && typeof kept.savedAt === "number" ? { savedAt: kept.savedAt, raw: kept.raw } : null;
+    },
+    write: (raw) => files.put(key, new TextEncoder().encode(JSON.stringify({ savedAt: Date.now(), raw })), "application/json"),
+  };
+}
+
+/** The shared cache in the database (cloud server, before the R2 bucket). */
 export function cachedAnimeIdStore(cache: ApiCache): AnimeIdStore {
   const key = "anime-ids:list";
   return {

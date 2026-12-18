@@ -28,22 +28,23 @@ export const JOB_SCHEDULE: Record<string, JobSchedule> = {
   // The bundled database has no autovacuum: without fresh statistics its planner guesses
   // row counts, and the catalogue's reads take the wrong index (Neon analyzes on its own).
   analyzeDatabase: { needs: "localState", everyMs: 60 * MINUTE, firstAfterMs: 5_000 },
-  // The daily ones run with a rails run (00:41), while the database is awake for it anyway.
+  // The daily one runs with a rails run (00:41), while the database is awake for it anyway.
   // TODO(next release): remove pruneCatalogCache with api_cache (v1's TMDB answers). It also
   // drops v2's lists and searches two weeks unused (CatalogueReader.prune): give that a
   // home first (when a list or search is kept, say).
   pruneCatalogCache: { everyMs: DAY, firstAfterMs: 15 * MINUTE, cron: "41 0 * * *" },
   // Every 6 hours: everyone's rails for each region, and each person's recommendations.
   buildRails: { everyMs: 6 * 60 * MINUTE, firstAfterMs: 20_000, cron: "41 */6 * * *" },
-  refreshAnimeIds: { everyMs: DAY, firstAfterMs: 30_000, cron: "41 0 * * *" },
 };
 
 /**
  * Jobs woken by what needs them, not run on a schedule: catalogueSimilar, when fetching or
- * refreshing a title (or building the rails) queues titles for it. On Bun they run in
- * process; on Workers in the WokenJobs object (src/worker.ts), with an alarm's own time.
+ * refreshing a title (or building the rails) queues titles for it; refreshAnimeIds, when an
+ * anime lookup misses and the anime id list kept is a day old. On Bun they run in process;
+ * on Workers in the WokenJobs object (src/worker.ts), with an alarm's own time (the list is
+ * a 10+ MB download).
  */
-export const WOKEN_JOBS = ["catalogueSimilar"];
+export const WOKEN_JOBS = ["catalogueSimilar", "refreshAnimeIds"];
 
 /** Which jobs each Cron Trigger runs (src/worker.ts). */
 export const CRON_JOBS: Record<string, string[]> = {};

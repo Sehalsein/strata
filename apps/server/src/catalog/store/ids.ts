@@ -354,6 +354,9 @@ export class CatalogueIds {
   private async animeEntry<T>(pick: (ids: AnimeIds) => T | undefined): Promise<T | undefined> {
     if (!this.anime) return undefined;
     await this.anime.ready().catch((err) => log.warn("The anime id list isn't available", err));
-    return pick(this.anime);
+    const found = pick(this.anime);
+    // Not in the copy kept: a newer one may have it (a new anime), fetched if this one's a day old.
+    if (found === undefined) this.anime.wantNewer();
+    return found;
   }
 }

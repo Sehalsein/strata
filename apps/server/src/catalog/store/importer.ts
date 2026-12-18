@@ -1,5 +1,5 @@
 import { and, asc, count as count_, eq, gt, inArray, isNull, lte, notInArray, or, sql } from "drizzle-orm";
-import type { Db } from "../../db";
+import { rowsOf, type Db } from "../../db";
 import {
   animeEntries,
   animeRelations,
@@ -42,7 +42,7 @@ import { uuidv7 } from "../../db/uuid7";
 import { storedSize, type ImageCopies } from "../../images/copies";
 import { logger } from "../../log";
 import type { Anilist, AnilistDate, AnilistTitle } from "../anime/anilist";
-import type { AnimeEntry, AnimeIds } from "../anime/ids";
+import type { AnimeChanges, AnimeEntry, AnimeIds } from "../anime/ids";
 import type { Kitsu, KitsuDetails, KitsuEpisode } from "../anime/kitsu";
 import { OmdbLimitError, type Omdb, type Ratings } from "../omdb";
 import type { Tmdb, TmdbCredits, TmdbListItem, TmdbPersonCredit } from "../tmdb";
@@ -278,9 +278,9 @@ export class CatalogueImporter {
     const all = (opts.seasons ?? "all") === "all";
     // All or nothing: a season missing would look like its episodes had gone.
     const seasonList = kind === "show" && all ? await Promise.all((detail.seasons ?? []).map((s) => tmdb.catalogueSeason<TmdbCatalogueSeason>(tmdbId, s.season_number))) : [];
-    // Which anime entries are its seasons, to link them.
-    await this.anime?.ids.ready().catch((err) => log.warn("The anime id list isn't available", err));
-    const id = await this.retryOnce(() => this.db.transaction((tx) => this.writeTmdb(tx, kind, detail, seasonList, all)));
+    // Which anime entries are its seasons, to link them (an animated title's, when that's still to work out).
+    const entries = await this.animeEntriesFor(kind, detail);
+    const id = await this.retryOnce(() => this.db.transaction((tx) => this.writeTmdb(tx, kind, detail, seasonList, all, entries)));
     await this.keepTitleScores(id, await scores);
     if (kind === "show" && all && imdbId) await this.keepSeasonScores(id, imdbId, detail.seasons?.map((s) => s.season_number) ?? []);
     await this.copyArtwork(id);
@@ -396,11 +396,72 @@ export class CatalogueImporter {
   // MARK: - Season grouping
 
   /** Where a show's TMDB episodes go here, by how its seasons are grouped (see LayoutMode). */
-  private async layoutFor(tx: Tx, titleId: string, tmdbSeasons: number[], entries: AnimeEntry[]): Promise<SeasonLayout> {
+  /** Where a show's TMDB seasons go; with no `entries` (undefined), as they're kept. */
+  private async layoutFor(tx: Tx, titleId: string, tmdbSeasons: number[], entries: AnimeEntry[] | undefined): Promise<SeasonLayout> {
     const [row] = await tx.select({ mode: titles.seasonLayout }).from(titles).where(eq(titles.id, titleId));
-    if (row?.mode === "manual") return withEvery((await storedLayout(tx, titleId)) ?? tmdbLayout([]), tmdbSeasons);
+    if (row?.mode === "manual" || (row?.mode !== "tmdb" && !entries)) return withEvery((await storedLayout(tx, titleId)) ?? tmdbLayout([]), tmdbSeasons);
     if (row?.mode === "tmdb") return tmdbLayout(tmdbSeasons);
-    return withEvery(releaseLayout(entries, tmdbSeasons) ?? tmdbLayout([]), tmdbSeasons);
+    return withEvery(releaseLayout(entries ?? [], tmdbSeasons) ?? tmdbLayout([]), tmdbSeasons);
+  }
+
+  /**
+   * An animated TMDB title's anime entries (AniList's, Kitsu's…), from the anime id list,
+   * when where they go has to be worked out: the title is new here, or TMDB has a season its
+   * kept layout hasn't. Undefined otherwise: what's kept stands, and the list isn't loaded
+   * (a newer list's changes are applied by refreshAnimeIds, `placeAnimeAgain`). A title
+   * that isn't animated has none, and never loads it.
+   */
+  private async animeEntriesFor(kind: TitleKind, d: TmdbCatalogueTitle): Promise<AnimeEntry[] | undefined> {
+    const ids = this.anime?.ids;
+    if (!ids || !(d.genres ?? []).some((g) => g.id === 16)) return [];
+    const tmdbSeasons = (d.seasons ?? []).map((s) => s.season_number);
+    const titleId = (await linkedIds(this.db, kind === "movie" ? "tmdb_movie" : "tmdb_show", [d.id], "title")).get(String(d.id));
+    if (titleId) {
+      if (kind === "movie") return undefined;
+      const kept = await storedLayout(this.db, titleId);
+      if (kept && tmdbSeasons.every((n) => kept.parts.some((p) => p.tmdbSeason === n))) return undefined;
+    }
+    await ids.ready().catch((err) => log.warn("The anime id list isn't available", err));
+    const entries = kind === "show" ? ids.show(d.id) : [ids.movie(d.id)].filter((e) => !!e);
+    // A Japanese one the list hasn't, or a season of one it doesn't place: a newer list may have it.
+    const placesAll = entries.some((e) => e.tmdbSeason === undefined);
+    const unplaced = kind === "show" && entries.length && !placesAll && tmdbSeasons.some((n) => n > 0 && !entries.some((e) => e.tmdbSeason === n));
+    if ((!entries.length && d.original_language === "ja") || unplaced) ids.wantNewer();
+    return entries;
+  }
+
+  /**
+   * Titles placed with an older anime id list, placed again with the one just fetched
+   * (refreshAnimeIds): TMDB's shows and films whose entries changed (or every anime one,
+   * for "all"). A show grouped by hand, or as TMDB has it, keeps its grouping. How many.
+   */
+  async placeAnimeAgain(changes: AnimeChanges): Promise<number> {
+    const ids = this.anime?.ids;
+    if (!ids) return 0;
+    const of = (source: string, wanted: number[]) =>
+      changes === "all"
+        ? this.db.execute(sql`SELECT l.title_id, l.source_id FROM title_links l JOIN titles t ON t.id = l.title_id WHERE l.source = ${source} AND t.is_anime`)
+        : wanted.length
+          ? this.db.execute(sql`SELECT title_id, source_id FROM title_links WHERE source = ${source} AND title_id IS NOT NULL AND source_id IN (${sql.join(wanted.map((n) => sql`${String(n)}`), sql`, `)})`)
+          : Promise.resolve([]);
+    const [shows, films] = await Promise.all([of("tmdb_show", changes === "all" ? [] : changes.shows), of("tmdb_movie", changes === "all" ? [] : changes.movies)]);
+    let placed = 0;
+    for (const row of rowsOf<{ title_id: string; source_id: string }>(shows)) {
+      try {
+        const [title] = await this.db.select({ mode: titles.seasonLayout }).from(titles).where(eq(titles.id, row.title_id));
+        if (title?.mode) continue;
+        await this.setSeasonGrouping(row.title_id, "auto");
+        placed++;
+      } catch (err) {
+        log.warn(`Couldn't place ${row.title_id} again with the new anime id list`, err);
+      }
+    }
+    for (const row of rowsOf<{ title_id: string; source_id: string }>(films)) {
+      const entry = ids.movie(Number(row.source_id));
+      if (!entry) continue;
+      await this.db.transaction((tx) => this.linkEntries(tx, row.title_id, "movie", [entry])).then(() => placed++, (err) => log.warn(`Couldn't link ${row.title_id}'s anime entry`, err));
+    }
+    return placed;
   }
 
   /**
@@ -1257,7 +1318,8 @@ export class CatalogueImporter {
     }
   }
 
-  private async writeTmdb(tx: Tx, kind: TitleKind, d: TmdbCatalogueTitle, seasonList: TmdbCatalogueSeason[], allSeasons: boolean): Promise<string> {
+  /** `entries`: the title's anime entries (animeEntriesFor); undefined keeps where its seasons go, and its links, as they are. */
+  private async writeTmdb(tx: Tx, kind: TitleKind, d: TmdbCatalogueTitle, seasonList: TmdbCatalogueSeason[], allSeasons: boolean, entries: AnimeEntry[] | undefined): Promise<string> {
     const provider = kind === "movie" ? "tmdb_movie" : "tmdb_show";
     const collectionId = d.belongs_to_collection ? await this.upsertCollection(tx, d.belongs_to_collection) : null;
     const fields: TitleRow = {
@@ -1330,8 +1392,6 @@ export class CatalogueImporter {
 
     await this.setRecommendations(tx, titleId, kind, d.recommendations?.results ?? []);
 
-    const ids = this.anime?.ids;
-    const entries = !ids ? [] : kind === "show" ? ids.show(d.id) : [ids.movie(d.id)].filter((e) => !!e);
     if (kind === "show") {
       // Where TMDB's episodes go: as the back office grouped them, or TMDB does, or (an
       // anime's) as the id list says they were released. Kept as its tmdb_season links.
@@ -1342,7 +1402,7 @@ export class CatalogueImporter {
       if ((await keepLayout(tx, titleId, d.id, layout)) && !allSeasons) await tx.update(seasons).set({ refreshAfter: 0 }).where(eq(seasons.titleId, titleId));
     }
     // Its anime entries (AniList's, Kitsu's…), each linked to the season it is.
-    await this.linkEntries(tx, titleId, kind, entries);
+    if (entries) await this.linkEntries(tx, titleId, kind, entries);
     await consolidate(tx, titleId);
     return titleId;
   }
