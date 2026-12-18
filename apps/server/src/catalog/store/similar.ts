@@ -55,8 +55,8 @@ export interface SimilarRun {
  * already isn't fetched again, but its own similar titles are queued as if it had been.
  *
  * A fill is everything a title page shows: its details, credits, pictures, videos,
- * ratings, translations and outside ids; a show's every season and episode; an anime's
- * AniList and Kitsu entries; and the own pages (biography, other credits) of the people
+ * ratings, translations and outside ids; a show's every season and episode (an anime's
+ * AniList and Kitsu entries are queued for the anime job, animeSeasons.ts); and the own pages (biography, other credits) of the people
  * it shows, the top-billed cast and the makers, those not filled yet. Fills are quiet:
  * skip times wait until someone opens or plays the title (they come from free,
  * crowd-sourced sites, not asked about titles nobody watches), and nothing is queued by
@@ -71,7 +71,7 @@ export interface SimilarRun {
 export class SimilarTitles {
   constructor(
     private readonly db: Db,
-    private readonly importer: Pick<CatalogueImporter, "fromTmdb" | "refresh" | "fromTmdbPerson" | "fromAnilist" | "anilistTitles">,
+    private readonly importer: Pick<CatalogueImporter, "fromTmdb" | "fromTmdbPerson" | "fromAnilist" | "anilistTitles">,
     private readonly leases: LeaseStore,
   ) {}
 
@@ -140,10 +140,8 @@ export class SimilarTitles {
 
   /** Brings a title in whole: TMDB's details with every season, its other sites, and the people it shows. */
   private async fill(tmdb: Tmdb, titleId: string, kind: "movie" | "show", tmdbId: number) {
+    // An anime's AniList and Kitsu entries are the anime job's: the import queued it.
     await this.importer.fromTmdb(tmdb, kind, tmdbId, { seasons: kind === "show" ? "all" : "none", quiet: true });
-    // TMDB's details linked its other sites (an anime's AniList and Kitsu entries): they're due, so fetched now.
-    const { failed } = await this.importer.refresh(titleId, tmdb, { quiet: true });
-    for (const f of failed) log.debug(`Couldn't fill ${f.link} of a similar title: ${f.message}`);
     // One being fetched for someone right now is left to that fetch.
     for (const personTmdbId of await this.peopleToFill(titleId)) {
       await this.holding([`person:${personTmdbId}`], () => this.importer.fromTmdbPerson(tmdb, personTmdbId)).catch((err) => log.debug(`Couldn't fill person ${personTmdbId}`, err));

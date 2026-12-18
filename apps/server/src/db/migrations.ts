@@ -1085,4 +1085,15 @@ export const migrations: string[] = [
     fetched_at BIGINT NOT NULL
   );
   `,
+  // 24: the anime job's queue (catalog/store/animeSeasons.ts): TMDB titles whose anime
+  // entries are to be grouped in release seasons and fetched, many titles a run.
+  `
+  CREATE TABLE catalogue_anime_queue (
+    title_id UUID PRIMARY KEY REFERENCES titles(id) ON DELETE CASCADE,
+    queued_at BIGINT NOT NULL,
+    attempts SMALLINT NOT NULL DEFAULT 0,
+    next_try_at BIGINT NOT NULL DEFAULT 0
+  );
+  CREATE INDEX catalogue_anime_queue_next ON catalogue_anime_queue(next_try_at, queued_at);
+  `,
 ];

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
-import { episodes, files, organization, seasons, titleLinks } from "../src/db/schema";
+import { catalogueAnimeQueue, episodes, files, organization, seasons, titleLinks } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
 import type { TmdbShow } from "../src/catalog/tmdb";
 import { AnimeIds, fileAnimeIdStore, type RawEntry } from "../src/catalog/anime/ids";
@@ -227,6 +227,23 @@ describe("an anime numbered by its release seasons", () => {
   let show: string;
   beforeAll(async () => {
     show = await importer.fromTmdb(tmdb, "show", 800, { seasons: "none" });
+  });
+
+  test("brought in, its seasons are TMDB's, its entries linked where they are on TMDB, and it's queued for the anime job", async () => {
+    expect((await seasonsOf(show)).map(([n, , count]) => [n, count])).toEqual([
+      [0, 1],
+      [1, 40],
+    ]);
+    expect(await seasonLinks(show)).toEqual([
+      ["800:0", 0, 0],
+      ["800:1", 1, 0],
+    ]);
+    expect(await linkOf("anilist", 1002)).toEqual({ season: 1, offset: 28 });
+    expect((await db.select({ id: catalogueAnimeQueue.titleId }).from(catalogueAnimeQueue)).map((r) => r.id)).toEqual([show]);
+    // The job groups it in its release seasons (AniList and Kitsu, stubs here, fail and wait an hour).
+    expect(await importer.placeAnime([show], tmdb)).toMatchObject({ grouped: 1, failed: [] });
+    // Grouped as it is already: nothing moves.
+    expect(await importer.placeAnime([show], tmdb)).toMatchObject({ grouped: 0, failed: [] });
   });
 
   test("its seasons are the release seasons, under one title", async () => {

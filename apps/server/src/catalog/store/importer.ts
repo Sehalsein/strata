@@ -35,6 +35,7 @@ import {
   type TitleDataSource,
   type TitleKind,
   skipLookups,
+  catalogueAnimeQueue,
   seasonScores,
   titleScores,
 } from "../../db/schema";
@@ -202,6 +203,8 @@ const MAX_PREQUELS = 8;
 const KITSU_MAX_EPISODES = 100;
 /** A link whose fetch failed is tried again after this long. */
 const FAILED_RETRY = 60 * 60_000;
+/** The anime sites a title's fetched from; a TMDB title's, by the anime job. */
+const ANIME_SITES = ["anilist", "kitsu"];
 
 /** A title just brought in or refreshed, and the seasons filled with it (none named: the title as a whole). */
 export interface Filled {
@@ -221,6 +224,8 @@ export class CatalogueImporter {
   private readonly listeners: ((filled: Filled) => void)[] = [];
   /** Titles being refreshed (how many times over): what's filled along the way is told once, at the end. */
   private readonly refreshing = new Map<string, number>();
+  /** Told when a title is queued for the anime job (services.ts wakes it). */
+  onAnimeQueued?: () => void;
 
   constructor(
     private readonly db: Db,
@@ -281,6 +286,8 @@ export class CatalogueImporter {
     // Which anime entries are its seasons, to link them (an animated title's, when that's still to work out).
     const entries = await this.animeEntriesFor(kind, detail);
     const id = await this.retryOnce(() => this.db.transaction((tx) => this.writeTmdb(tx, kind, detail, seasonList, all, entries)));
+    // Its seasons are TMDB's for now: the anime job groups them, and fetches its entries, with other titles'.
+    if (entries?.length) await this.queueAnime(id);
     await this.keepTitleScores(id, await scores);
     if (kind === "show" && all && imdbId) await this.keepSeasonScores(id, imdbId, detail.seasons?.map((s) => s.season_number) ?? []);
     await this.copyArtwork(id);
@@ -395,21 +402,25 @@ export class CatalogueImporter {
 
   // MARK: - Season grouping
 
-  /** Where a show's TMDB episodes go here, by how its seasons are grouped (see LayoutMode). */
-  /** Where a show's TMDB seasons go; with no `entries` (undefined), as they're kept. */
-  private async layoutFor(tx: Tx, titleId: string, tmdbSeasons: number[], entries: AnimeEntry[] | undefined): Promise<SeasonLayout> {
+  /**
+   * Where a show's TMDB seasons go as TMDB's details are written: as they're kept (a season
+   * TMDB adds is its own, after them), or TMDB's for a show that's new here or grouped as
+   * TMDB has it. An anime's release seasons are the anime job's to work out (`placeAnime`).
+   */
+  private async layoutFor(tx: Tx, titleId: string, tmdbSeasons: number[]): Promise<SeasonLayout> {
     const [row] = await tx.select({ mode: titles.seasonLayout }).from(titles).where(eq(titles.id, titleId));
-    if (row?.mode === "manual" || (row?.mode !== "tmdb" && !entries)) return withEvery((await storedLayout(tx, titleId)) ?? tmdbLayout([]), tmdbSeasons);
     if (row?.mode === "tmdb") return tmdbLayout(tmdbSeasons);
-    return withEvery(releaseLayout(entries ?? [], tmdbSeasons) ?? tmdbLayout([]), tmdbSeasons);
+    return withEvery((await storedLayout(tx, titleId)) ?? tmdbLayout([]), tmdbSeasons);
   }
 
   /**
    * An animated TMDB title's anime entries (AniList's, Kitsu's…), from the anime id list,
    * when where they go has to be worked out: the title is new here, or TMDB has a season its
-   * kept layout hasn't. Undefined otherwise: what's kept stands, and the list isn't loaded
-   * (a newer list's changes are applied by refreshAnimeIds, `placeAnimeAgain`). A title
-   * that isn't animated has none, and never loads it.
+   * kept layout hasn't. They're linked where its seasons are (TMDB's, for now), so the
+   * Anime tab finds the title by them, and the title is queued for the anime job, which
+   * groups it. Undefined otherwise: what's kept stands, and the list isn't loaded (a newer
+   * list's changes are applied by refreshAnimeIds, `placeAnimeAgain`). A title that isn't
+   * animated has none, and never loads it.
    */
   private async animeEntriesFor(kind: TitleKind, d: TmdbCatalogueTitle): Promise<AnimeEntry[] | undefined> {
     const ids = this.anime?.ids;
@@ -641,13 +652,20 @@ export class CatalogueImporter {
    * hour; the rest still count. `tmdb` is the household's client: without one, TMDB's
    * details wait for the next refresh that has one. The links fetched, and those that failed.
    * A `quiet` refresh isn't told to `whenFilled`'s listeners.
+   *
+   * A TMDB title's AniList and Kitsu entries aren't fetched here: when any is due, the
+   * title is queued for the anime job, which asks AniList about many titles' entries at
+   * once (`placeAnime`). A title that's only an anime site's is fetched from it here.
    */
   async refresh(titleId: string, tmdb: Tmdb | undefined, opts: { force?: boolean; seasons?: "all" | "none"; quiet?: boolean } = {}): Promise<{ fetched: string[]; failed: { link: string; message: string }[] }> {
     const now = Date.now();
     const [title] = await this.db.select({ kind: titles.kind }).from(titles).where(eq(titles.id, titleId));
     if (!title) throw new CatalogueError("There's no such title.", 404);
-    const links = (await this.db.select().from(titleLinks).where(eq(titleLinks.titleId, titleId)))
-      .filter((l) => FETCHED_LINKS[l.source] && (opts.force || (l.refreshAfter ?? 0) <= now))
+    const all = await this.db.select().from(titleLinks).where(eq(titleLinks.titleId, titleId));
+    const due = (l: (typeof all)[number]) => FETCHED_LINKS[l.source] && (opts.force || (l.refreshAfter ?? 0) <= now);
+    const toJob = all.some((l) => l.source === "tmdb_show" || l.source === "tmdb_movie") ? all.filter((l) => ANIME_SITES.includes(l.source) && due(l)) : [];
+    const links = all
+      .filter((l) => due(l) && !toJob.includes(l))
       .sort((a, b) => SOURCE_ORDER.indexOf(FETCHED_LINKS[a.source]!) - SOURCE_ORDER.indexOf(FETCHED_LINKS[b.source]!));
     const fetched: string[] = [];
     const failed: { link: string; message: string }[] = [];
@@ -658,6 +676,11 @@ export class CatalogueImporter {
       const left = (this.refreshing.get(titleId) ?? 1) - 1;
       if (left) this.refreshing.set(titleId, left);
       else this.refreshing.delete(titleId);
+    }
+    if (toJob.length) {
+      // Forced: fetched by the job whenever they were last.
+      if (opts.force) await this.db.update(titleLinks).set({ refreshAfter: 0 }).where(and(eq(titleLinks.titleId, titleId), inArray(titleLinks.source, ANIME_SITES)));
+      await this.queueAnime(titleId);
     }
     // The title is due when its soonest link is (none fetched: it may have been marked due by hand).
     if (failed.length || !fetched.length) await this.db.transaction((tx) => consolidate(tx, titleId, { titleOnly: true }));
@@ -691,6 +714,103 @@ export class CatalogueImporter {
           .where(and(eq(titleLinks.source, link.source), eq(titleLinks.sourceId, link.sourceId)));
       }
     }
+  }
+
+  // MARK: - The anime job
+
+  /** Queues a title for the anime job (AnimeSeasons), and says so (services.ts wakes the job). */
+  private async queueAnime(titleId: string) {
+    await this.db
+      .insert(catalogueAnimeQueue)
+      .values({ titleId, queuedAt: Date.now() })
+      .onConflictDoUpdate({ target: catalogueAnimeQueue.titleId, set: { queuedAt: sql`excluded.queued_at` } });
+    this.onAnimeQueued?.();
+  }
+
+  /**
+   * The anime job's work for these titles (AnimeSeasons): each TMDB show grouped in its
+   * release seasons, as the anime id list has them (`groupAnime`), and their AniList and
+   * Kitsu entries that are due fetched: AniList's for all of them together, 50 a request,
+   * where asking for each title's would be one request each, and AniList takes one every
+   * two seconds. An entry that fails is tried again in an hour, at the title's next
+   * refresh. The titles that couldn't be grouped, to be tried again.
+   */
+  async placeAnime(titleIds: string[], tmdb: Tmdb | undefined): Promise<{ grouped: number; fetched: number; failed: string[] }> {
+    const out = { grouped: 0, fetched: 0, failed: [] as string[] };
+    if (!titleIds.length || !this.anime) return out;
+    // Without the list a show would be grouped as TMDB has it: they wait for it instead.
+    await this.anime.ids.ready();
+    const moved = new Set<string>();
+    for (const titleId of titleIds) {
+      try {
+        if (await this.groupAnime(titleId, tmdb)) moved.add(titleId);
+      } catch (err) {
+        log.warn(`Couldn't group ${titleId}'s anime seasons`, err);
+        out.failed.push(titleId);
+      }
+    }
+    const ok = titleIds.filter((id) => !out.failed.includes(id));
+    const now = Date.now();
+    const links = ok.length
+      ? await this.db
+          .select({ titleId: titleLinks.titleId, source: titleLinks.source, sourceId: titleLinks.sourceId })
+          .from(titleLinks)
+          .where(and(inArray(titleLinks.titleId, ok), inArray(titleLinks.source, ANIME_SITES), or(isNull(titleLinks.refreshAfter), lte(titleLinks.refreshAfter, now))))
+      : [];
+    // AniList down, say: each is asked on its own below, and noted if that fails too.
+    const asked = await this.anilistTitles(links.filter((l) => l.source === "anilist").map((l) => Number(l.sourceId))).catch((err) => {
+      log.warn("Couldn't ask AniList about the anime job's entries together", err);
+      return new Map<number, AnilistTitle>();
+    });
+    for (const titleId of ok) {
+      let changed = moved.has(titleId);
+      this.refreshing.set(titleId, (this.refreshing.get(titleId) ?? 0) + 1);
+      try {
+        for (const link of links.filter((l) => l.titleId === titleId)) {
+          const id = Number(link.sourceId);
+          try {
+            if (link.source === "anilist") await this.fromAnilist(id, tmdb, 0, asked.get(id));
+            else await this.fromKitsu(id, tmdb);
+            out.fetched++;
+            changed = true;
+          } catch (err) {
+            log.debug(`Couldn't fetch ${link.source}:${link.sourceId}`, err);
+            await this.db
+              .update(titleLinks)
+              .set({ refreshAfter: Date.now() + FAILED_RETRY })
+              .where(and(eq(titleLinks.source, link.source), eq(titleLinks.sourceId, link.sourceId)));
+          }
+        }
+      } finally {
+        const left = (this.refreshing.get(titleId) ?? 1) - 1;
+        if (left) this.refreshing.set(titleId, left);
+        else this.refreshing.delete(titleId);
+      }
+      // Its episodes are numbered anew: their skip times are asked again.
+      if (moved.has(titleId)) await this.db.update(skipLookups).set({ refreshAfter: 0 }).where(eq(skipLookups.titleId, titleId));
+      if (changed) this.filled(titleId);
+    }
+    out.grouped = moved.size;
+    return out;
+  }
+
+  /**
+   * Groups a TMDB show in its release seasons, as the anime id list has them, if they
+   * aren't already (a show grouped by hand, or as TMDB has it, stays); then fetches TMDB's
+   * names and counts for its seasons as they now are. Whether its episodes moved.
+   */
+  private async groupAnime(titleId: string, tmdb: Tmdb | undefined): Promise<boolean> {
+    const [title] = await this.db.select({ kind: titles.kind, mode: titles.seasonLayout }).from(titles).where(eq(titles.id, titleId));
+    if (title?.kind !== "show" || title.mode) return false;
+    const showId = await this.tmdbShowOf(this.db, titleId);
+    if (!showId) return false;
+    const before = await storedLayout(this.db, titleId);
+    const known = [...(await this.tmdbSeasonCounts(this.db, titleId, before)).keys()];
+    const after = withEvery(releaseLayout(this.anime!.ids.show(showId), known) ?? tmdbLayout([]), known);
+    if (after.same(before)) return false;
+    await this.setSeasonGrouping(titleId, "auto");
+    if (tmdb) await this.fromTmdb(tmdb, "show", showId, { seasons: "none", quiet: true });
+    return true;
   }
 
   // MARK: - AniList
@@ -1406,9 +1526,9 @@ export class CatalogueImporter {
     await this.setRecommendations(tx, titleId, kind, d.recommendations?.results ?? []);
 
     if (kind === "show") {
-      // Where TMDB's episodes go: as the back office grouped them, or TMDB does, or (an
-      // anime's) as the id list says they were released. Kept as its tmdb_season links.
-      const layout = await this.layoutFor(tx, titleId, (d.seasons ?? []).map((s) => s.season_number), entries);
+      // Where TMDB's episodes go: as they're kept (the back office's grouping, or the anime
+      // job's), else as TMDB has them. Kept as its tmdb_season links.
+      const layout = await this.layoutFor(tx, titleId, (d.seasons ?? []).map((s) => s.season_number));
       if (allSeasons) await this.writeSeasons(tx, titleId, d, seasonList, layout);
       else await this.writeSeasonList(tx, titleId, d, layout);
       // Seasons filled in another layout are filled again when next opened.

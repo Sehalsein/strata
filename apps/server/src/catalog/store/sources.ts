@@ -128,7 +128,7 @@ const CHUNK = 500;
 /**
  * Merges a title's sources into its rows: the title's fields, its seasons' and its
  * episodes' (only those of `seasonId`, with it; none with `titleOnly`), and when it's
- * next due (its links' soonest). Rows with no source are left as they are, and only rows that change are
+ * next due (its links' soonest; a TMDB title's TMDB link's). Rows with no source are left as they are, and only rows that change are
  * written. Run in the transaction that changed the sources.
  */
 export async function consolidate(tx: Tx, titleId: string, scope: { seasonId?: string; titleOnly?: boolean } = {}) {
@@ -143,7 +143,10 @@ export async function consolidate(tx: Tx, titleId: string, scope: { seasonId?: s
 
   if (!scope.seasonId && sources.length) {
     const merged = mergeTitle(sources, links.some((l) => ANIME_LINKS.has(l.source)));
-    const fetched = links.filter((l) => FETCHED_LINKS[l.source]);
+    // A TMDB title is due when TMDB is: its anime sites' entries are fetched by the anime
+    // job, which a refresh queues it for (importer.ts, `refresh`).
+    const fromTmdb = links.filter((l) => l.source === "tmdb_show" || l.source === "tmdb_movie");
+    const fetched = fromTmdb.length ? fromTmdb : links.filter((l) => FETCHED_LINKS[l.source]);
     const { title: name, originalTitle, ...rest } = merged;
     await tx
       .update(titles)

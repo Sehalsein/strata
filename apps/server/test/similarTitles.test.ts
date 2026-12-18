@@ -55,7 +55,6 @@ async function setup() {
   for (const letter of ["A", "D", "X"]) await stub(letter);
   for (const letter of FILLED) await listSimilar(letter);
   const fills: { letter: string; quiet?: boolean; seasons?: string }[] = [];
-  const refreshes: string[] = [];
   const persons: number[] = [];
   let xFailures = 0;
   const letterOf = (id: string) => [...ids].find(([, v]) => v === id)![0];
@@ -78,11 +77,6 @@ async function setup() {
       }
       return ids.get(letter)!;
     },
-    // Its other sites (none here), quietly.
-    refresh: async (titleId: string, _tmdb: Tmdb, opts: { quiet?: boolean } = {}) => {
-      refreshes.push(`${letterOf(titleId)}${opts.quiet ? " quietly" : ""}`);
-      return { fetched: [], failed: [] };
-    },
     fromTmdbPerson: async (_tmdb: Tmdb, tmdbId: number) => {
       persons.push(tmdbId);
       return "";
@@ -92,12 +86,12 @@ async function setup() {
   const similar = new SimilarTitles(db, importer as never, leases);
   const queued = async () =>
     (await db.select({ id: catalogueSimilarQueue.titleId, level: catalogueSimilarQueue.level }).from(catalogueSimilarQueue).orderBy(asc(catalogueSimilarQueue.level), asc(catalogueSimilarQueue.titleId))).map((r) => `${[...ids].find(([, id]) => id === r.id)![0]}${r.level}`).sort();
-  return { db, ids, similar, fills, queued, refreshes, persons, leases };
+  return { db, ids, similar, fills, queued, persons, leases };
 }
 const tmdb = {} as Tmdb;
 
 test("a title someone opened: its similar titles are filled, then theirs, and no further", async () => {
-  const { ids, similar, fills, queued, refreshes, persons } = await setup();
+  const { ids, similar, fills, queued, persons } = await setup();
   // A's stubs one step out; D is filled already, so its stub G is two.
   expect(await similar.queueFrom(ids.get("A")!)).toBe(3);
   expect(await queued()).toEqual(["B1", "C1", "G2"]);
@@ -110,8 +104,7 @@ test("a title someone opened: its similar titles are filled, then theirs, and no
     { letter: "B", quiet: true, seasons: "none" },
     { letter: "G", quiet: true, seasons: "all" },
   ]);
-  // Each one's other sites, and B's top-billed cast and director not filled yet.
-  expect(refreshes).toEqual(["B quietly", "G quietly"]);
+  // B's top-billed cast and director not filled yet (an anime's other sites are the anime job's, queued by the import).
   expect(persons.sort()).toEqual([501, 504]);
   expect(first).toEqual({ filled: 2, failed: 0, dropped: 1, left: 2 });
   expect(await queued()).toEqual(["E2", "F2"]);

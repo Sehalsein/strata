@@ -39,12 +39,14 @@ export const JOB_SCHEDULE: Record<string, JobSchedule> = {
 
 /**
  * Jobs woken by what needs them, not run on a schedule: catalogueSimilar, when fetching or
- * refreshing a title (or building the rails) queues titles for it; refreshAnimeIds, when an
- * anime lookup misses and the anime id list kept is a day old. On Bun they run in process;
+ * refreshing a title (or building the rails) queues titles for it; animeSeasons, when an
+ * anime title is brought in or refreshed (grouped in release seasons, and its AniList and
+ * Kitsu entries fetched, many titles a run); refreshAnimeIds, when an anime lookup misses
+ * and the anime id list kept is a day old. On Bun they run in process;
  * on Workers in the WokenJobs object (src/worker.ts), with an alarm's own time (the list is
  * a 10+ MB download).
  */
-export const WOKEN_JOBS = ["catalogueSimilar", "refreshAnimeIds"];
+export const WOKEN_JOBS = ["catalogueSimilar", "animeSeasons", "refreshAnimeIds"];
 
 /** Which jobs each Cron Trigger runs (src/worker.ts). */
 export const CRON_JOBS: Record<string, string[]> = {};
