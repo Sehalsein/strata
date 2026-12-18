@@ -7,8 +7,17 @@ import type { TitleCard } from "./service";
 const log = logger("rails");
 const HOUR = 60 * 60_000;
 
-/** How long a rail stands before the job puts it together again. */
+/** How long a rail stands before the job puts it together again (the job runs this often). */
 export const RAIL_EVERY_MS = 6 * HOUR;
+
+/**
+ * Rails built by this time are due at a run at `now`. A run comes every RAIL_EVERY_MS, so
+ * one built a little into the last run is due at this one, not a run later.
+ */
+export const railsDueIfBuiltBy = (now: number) => now - RAIL_EVERY_MS + HOUR;
+
+/** Whether a rail built at `builtAt` is due at a run at `now`. */
+export const railDue = (builtAt: number | undefined, now: number) => builtAt === undefined || builtAt <= railsDueIfBuiltBy(now);
 
 /**
  * Everyone's rails, by type: each built once (with the region where TMDB's answer depends

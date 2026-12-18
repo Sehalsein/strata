@@ -1,6 +1,7 @@
 import type { ProgressRow } from "../progress";
 import { topGenres, watchStats } from "./watchStats";
 import { logger } from "../log";
+import { SharedWork } from "../inFlight";
 import { applyLayout, PAGE_IDS } from "./pageLayouts";
 import { GENERAL_RAILS, railKey, userRailPrefix, type BuiltRail, type GeneralRail } from "./rails";
 import {
@@ -62,6 +63,13 @@ const MOVIES_ROWS: [string, GeneralRail, string][] = [
  * aired, the next episode for Up Next). A person's rails (Continue Watching, Up Next, My
  * List) come with their cards. The answers are v1's.
  */
+/** Rails a page put together because they weren't built yet: shared while being built (inFlight.ts). */
+const missingRails = new SharedWork<string, boolean>();
+/** When a rail a page asked for last failed to be put together (its source down, or a person's with nothing in it yet), by key. */
+const railFailedAt = new Map<string, number>();
+/** How long before a page tries again to put together a rail that failed. */
+const RAIL_RETRY_MS = 10 * 60_000;
+
 export class CatalogServiceV2 extends CatalogService {
   protected override readonly catalogueIds: boolean = true;
   private get fastTmdb(): CatalogueTmdbV2 {
@@ -196,6 +204,53 @@ export class CatalogServiceV2 extends CatalogService {
     ];
   }
 
+  /**
+   * Kept rails (CatalogueTmdbV2's `rails`), with any never built put together now, kept, and
+   * read with the rest: a page never goes without a rail because the job hasn't come round
+   * to it yet (a new region's, a new person's). One built before is shown as it is, however
+   * old: the job brings it up to date. Pages asking at once share the work, and a rail
+   * whose source failed isn't tried again on every page for a while.
+   */
+  private async kept(keys: string[], owner?: string): Promise<Map<string, FastRail>> {
+    const read = await this.fastTmdb.rails(keys, owner);
+    const now = Date.now();
+    const due = (key: string) => !read.has(key) && !(now - (railFailedAt.get(key) ?? 0) < RAIL_RETRY_MS);
+    const known = new Set(CatalogServiceV2.generalRailKeys(this.settings().region));
+    const general = keys.filter((k) => known.has(k) && due(k)).sort();
+    const people = new Set(keys.filter((k) => k.startsWith("user:") && due(k)).map((k) => k.split(":")[1]!));
+    if (owner && due(`${userRailPrefix(owner)}forYou`)) people.add(owner);
+    if (!general.length && !people.size) return read;
+    const builds = [
+      ...(general.length ? [missingRails.get(`general:${general.join(",")}`, () => this.buildMissing(general, () => this.buildGeneralRails((k) => general.includes(k))))] : []),
+      ...[...people].map((userId) => missingRails.get(`user:${userId}`, () => this.buildMissing([`${userRailPrefix(userId)}forYou`], () => this.buildUserRails(userId), userId))),
+    ];
+    const kept = await Promise.all(builds);
+    return kept.some(Boolean) ? this.fastTmdb.rails(keys, owner) : read;
+  }
+
+  /**
+   * Puts rails together and keeps them; false when none could be (each failure noted, so
+   * pages don't keep trying). A person's that came out empty (nothing watched or listed
+   * yet) aren't kept: kept, they'd stand empty until the job, after the first thing they watch.
+   */
+  private async buildMissing(keys: string[], build: () => Promise<BuiltRail[]>, userId?: string): Promise<boolean> {
+    try {
+      const built = await build();
+      if (userId && !built.some((r) => r.items?.length)) {
+        for (const key of keys) railFailedAt.set(key, Date.now());
+        return false;
+      }
+      const { kept, failed } = await this.fastTmdb.keepRails(built, userId);
+      // Failed, or not a rail there is (nothing came back for it).
+      for (const key of [...failed, ...keys.filter((k) => !built.some((b) => b.key === k))]) railFailedAt.set(key, Date.now());
+      return kept > 0;
+    } catch (err) {
+      log.warn(`Couldn't put together ${keys.join(", ")} for a page`, err);
+      for (const key of keys) railFailedAt.set(key, Date.now());
+      return false;
+    }
+  }
+
   /** Kept rails as cards (in the reader's language, with their badges), by key. */
   private async railCards(kept: Map<string, FastRail>): Promise<Map<string, { rail: FastRail; items: TitleCard[] }>> {
     const out = await Promise.all(
@@ -265,10 +320,10 @@ export class CatalogServiceV2 extends CatalogService {
     return applyLayout(shelves, this.layout("home"), { cut: !opts.full });
   }
 
-  /** Home in one read of its rails: everyone's and this person's, as the job built them (one not built yet isn't shown). */
+  /** Home in one read of its rails: everyone's and this person's, as the job built them (one not built yet, built now). */
   override async home(userId: string): Promise<Shelf[]> {
     const keys = HOME_RAILS.map((r) => railKey(r, this.settings().region));
-    const read = this.fastTmdb.rails(keys, userId).then((kept) => this.railCards(kept));
+    const read = this.kept(keys, userId).then((kept) => this.railCards(kept));
     const general = await read;
     const [catalog, mine] = await Promise.all([this.catalogFrom(general, {}), this.profileFrom(userId, read, {})]);
     return [...catalog.filter((s) => s.id === "featured"), ...mine, ...catalog.filter((s) => s.id !== "featured")];
@@ -276,11 +331,11 @@ export class CatalogServiceV2 extends CatalogService {
 
   override async homeCatalog(opts: PageOpts = {}): Promise<Shelf[]> {
     const keys = HOME_RAILS.map((r) => railKey(r, this.settings().region));
-    return this.catalogFrom(await this.railCards(await this.fastTmdb.rails(keys)), opts);
+    return this.catalogFrom(await this.railCards(await this.kept(keys)), opts);
   }
 
   override async homeProfile(userId: string, opts: PageOpts = {}): Promise<Shelf[]> {
-    return this.profileFrom(userId, this.fastTmdb.rails([], userId).then((kept) => this.railCards(kept)), opts);
+    return this.profileFrom(userId, this.kept([], userId).then((kept) => this.railCards(kept)), opts);
   }
 
   /** A tab: its hero, its rails, this person's picks after Trending, then the household's add-on rows, laid out. */
@@ -290,7 +345,7 @@ export class CatalogServiceV2 extends CatalogService {
     const rows = page === "shows" ? SHOWS_ROWS : MOVIES_ROWS;
     const picksKey = userId ? `${userRailPrefix(userId)}forYou:${type}` : null;
     const keys = rows.map(([, rail]) => railKey(rail, region));
-    const [kept, addons] = await Promise.all([this.fastTmdb.rails([...keys, ...(picksKey ? [picksKey] : [])]).then((k) => this.railCards(k)), this.pageAddonRows(page, opts)]);
+    const [kept, addons] = await Promise.all([this.kept([...keys, ...(picksKey ? [picksKey] : [])]).then((k) => this.railCards(k)), this.pageAddonRows(page, opts)]);
     const of = (rail: GeneralRail) => kept.get(railKey(rail, region))?.items ?? [];
     const label = page === "shows" ? "Shows" : "Movies";
     const picks = picksKey ? kept.get(picksKey)?.items ?? [] : [];
@@ -317,7 +372,7 @@ export class CatalogServiceV2 extends CatalogService {
   override async animePage(category?: string, opts: PageOpts = {}): Promise<Shelf[]> {
     if (category) return super.animePage(category, opts);
     const keys = ["anime:trending", ...ANIME_LISTS.map((l) => `anime:${l.id}`)];
-    const [kept, addons] = await Promise.all([this.fastTmdb.rails(keys).then((k) => this.railCards(k)), this.pageAddonRows("anime", opts)]);
+    const [kept, addons] = await Promise.all([this.kept(keys).then((k) => this.railCards(k)), this.pageAddonRows("anime", opts)]);
     const trending = kept.get("anime:trending")?.items ?? [];
     const shelves: Shelf[] = [
       { ...(await this.spotlight(trending, "Anime", "backdrop")), id: "anime-spotlight" },
@@ -422,7 +477,7 @@ export class CatalogServiceV2 extends CatalogService {
         return titles("My List", await this.watchlist(userId));
     }
     if (key.startsWith("me:")) {
-      const mine = await this.railCards(await this.fastTmdb.rails([], userId));
+      const mine = await this.railCards(await this.kept([], userId));
       const name = key.slice("me:".length);
       if (name.startsWith("because:")) {
         const seedId = name.slice("because:".length);
@@ -446,7 +501,7 @@ export class CatalogServiceV2 extends CatalogService {
     }
     const general = (GENERAL_RAILS as Record<string, unknown>)[key] !== undefined || ANIME_LISTS.some((l) => `anime:${l.id}` === key);
     if (!general) return null;
-    const kept = (await this.railCards(await this.fastTmdb.rails([railKey(key, this.settings().region)]))).values().next().value;
+    const kept = (await this.railCards(await this.kept([railKey(key, this.settings().region)]))).values().next().value;
     return kept ? titles(kept.rail.title, kept.items) : null;
   }
 

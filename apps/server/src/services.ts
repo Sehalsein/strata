@@ -12,7 +12,7 @@ import { Throttle } from "./throttle";
 import { announceSetupCode } from "./setupCode";
 import { defaultProfile, type DeploymentProfile } from "./profile";
 import { Jobs, type Wake } from "./jobs";
-import { builtAt, dropRegions, keepRails, keepUserRails, RAIL_EVERY_MS } from "./catalog/rails";
+import { builtAt, dropRegions, keepRails, keepUserRails, railDue, railsDueIfBuiltBy } from "./catalog/rails";
 import { CatalogServiceV2 } from "./catalog/serviceV2";
 import type { Library } from "./library";
 import { CatalogueTmdbV2 } from "./catalog/store/catalogueTmdbV2";
@@ -53,8 +53,13 @@ import { TrackingAdoption, type AdoptionLeft, type AdoptionRun } from "./adoptTr
 const log = logger("server");
 /** How long after a catalogueSimilar run that got somewhere the next starts, while more is due. */
 const SIMILAR_AGAIN_MS = 60_000;
-/** People whose recommendation rails the buildRails job puts together in one run (it runs every 15 minutes). */
-const USER_RAILS_PER_RUN = 25;
+/**
+ * People whose recommendation rails the buildRails job puts together in one run, at most (it
+ * runs every 6 hours, within a Worker's 30 seconds of CPU); the rest go first at the next.
+ */
+const USER_RAILS_PER_RUN = 100;
+/** A buildRails run starts no person's rails after this long: the rest wait for the next. */
+const USER_RAILS_BUDGET_MS = 5 * 60_000;
 const MINUTE = 60_000;
 
 export interface Services {
@@ -255,9 +260,9 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     return { ms: Date.now() - started };
   });
   // Rails, put together ahead of time and kept (rails.ts), for v2's pages to read as they
-  // are: everyone's every 6 hours for each region a household is in, and each person's
-  // recommendations every 6 hours, or within a run of their watching, listing or rating
-  // something. TMDB is asked with the households' keys in turn, a call each.
+  // are: the job runs every 6 hours, and puts together everyone's for each region a household
+  // is in, and each person's recommendations (those who've watched, listed or rated
+  // something since first). TMDB is asked with the households' keys in turn, a call each.
   let keyTurn = 0;
   register("buildRails", async () => {
     const all = await Promise.all((await householdIds()).map((id) => households.get(id)));
@@ -274,7 +279,6 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
       return new CatalogServiceV2(tmdb, catalogue.ids, noLibrary, progress, () => settings, animeUncached, undefined, []);
     };
     const now = Date.now();
-    const stale = (at: number | undefined) => at === undefined || now - at >= RAIL_EVERY_MS;
 
     const regions = [...new Set(all.map((h) => h.settings().region))];
     await dropRegions(db, regions);
@@ -282,7 +286,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     for (const region of regions) {
       const keys = CatalogServiceV2.generalRailKeys(region);
       const at = await builtAt(db, keys);
-      const want = new Set(keys.filter((k) => stale(at.get(k))));
+      const want = new Set(keys.filter((k) => railDue(at.get(k), now)));
       if (!want.size) continue;
       const built = await serviceIn(region).buildGeneralRails((k) => want.has(k));
       general[region] = await keepRails(db, built);
@@ -293,7 +297,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     }
 
     // People: those who've watched, listed or rated anything; each built again once 6 hours
-    // old, or once they've done something since. A few a run, longest waiting first.
+    // old, or once they've done something since. Longest waiting first, until the run's time is up.
     const people = await db.execute(sql`
       SELECT a.user_id, a.last_at, r.built_at FROM (
         SELECT user_id, max(at) AS last_at FROM (
@@ -304,11 +308,12 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
       ) a
       JOIN "user" u ON u.id = a.user_id
       LEFT JOIN rails r ON r.key = 'user:' || a.user_id || ':forYou'
-      WHERE r.built_at IS NULL OR r.built_at < ${now - RAIL_EVERY_MS} OR a.last_at > r.built_at
+      WHERE r.built_at IS NULL OR r.built_at <= ${railsDueIfBuiltBy(now)} OR a.last_at > r.built_at
       ORDER BY r.built_at NULLS FIRST LIMIT ${USER_RAILS_PER_RUN}`);
     const builder = serviceIn(regions[0] ?? "US");
     const personal: Record<string, unknown> = {};
     for (const row of rowsOf<{ user_id: string }>(people)) {
+      if (Date.now() - now > USER_RAILS_BUDGET_MS) break;
       try {
         personal[row.user_id] = await keepUserRails(db, row.user_id, await builder.buildUserRails(row.user_id));
       } catch (err) {

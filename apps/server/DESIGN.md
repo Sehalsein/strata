@@ -199,14 +199,20 @@ household's own key. A household's `Tmdb` is a `CatalogueTmdb`
   (`movie:popular`, `show:trending`, `anime:season`; regional ones end in the region,
   `movie:new:US`). A person's recommendations ("Top picks for you", "Because you
   watched…") are keyed `user:<id>:…` and owned by them. The `buildRails` job
-  (`src/catalog/rails.ts`, every 15 minutes) rebuilds everyone's every 6 hours per region
-  and a person's when they're 6 hours old or they've watched, listed or rated since,
-  asking TMDB with the households' keys in turn. A rail whose source failed keeps what it
-  had. Each build queues its titles for the two-level crawl (`similar.queueFromRails`), so
-  the catalogue keeps growing. A page reads its rails in one statement with each title's
-  card, logo and backdrop: nothing is fetched, ranked or looked up for a request, and a rail
-  not built yet isn't shown. Continue Watching, Up Next and My List aren't kept: they're
-  read as they are, a statement each.
+  (`src/catalog/rails.ts`, every 6 hours) rebuilds everyone's per region, and a person's
+  when they're 6 hours old or they've watched, listed or rated since (so "For you" catches
+  up with what someone watched at the next run), asking TMDB with the households' keys in
+  turn. A rail whose source failed keeps what it had. Each build queues its titles for the
+  two-level crawl (`similar.queueFromRails`), so the catalogue keeps growing. A page reads
+  its rails in one statement with each title's card, logo and backdrop: a rail built
+  before is shown as it is, however old (the job brings it up to date), and nothing is
+  fetched for it. A rail never built (a new region's, a new person's For you) is built for
+  the page that asks, kept, and read with the rest, so a page is never missing one for
+  want of the job: pages asking at once share the build, and one that fails (its source
+  down) isn't tried again by pages for 10 minutes. A person's that comes out empty (they
+  haven't watched or listed anything) isn't kept, so their first title shows up in For you
+  at their next page rather than the next run. Continue Watching, Up Next and My List
+  aren't kept: they're read as they are, a statement each.
 - **What's read** is the catalogue's own: backoffice edits, the picture picked (or the
   best fit) for each place, translations in the household's language. Episode names and
   genre names in languages other than English still come from TMDB's cached answers.
@@ -645,7 +651,7 @@ the database, since any instance may run it.
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds`, `syncGenres` | daily |
 | `copyImages` | when asked (backoffice): copies every picture waiting (a picture is copied as its title is fetched, and tried again when next asked for) |
 | `catalogueSimilar` | woken, never scheduled: fills 15 queued similar titles, then up to 10 related anime, and again a minute on while more is due (see below) |
-| `buildRails` | every 15 min: rails 6 hours old (see "Rails") |
+| `buildRails` | every 6 hours (see "Rails") |
 
 The catalogue grows from what people open. Each time a title is brought in or refreshed
 (`CatalogueImporter.whenFilled`, not for one season of it), `SimilarTitles.queueFrom`

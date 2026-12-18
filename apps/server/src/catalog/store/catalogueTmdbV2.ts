@@ -5,6 +5,7 @@ import { TmdbError, type PageInfo, type SearchInfo, type TmdbPage, type TmdbPers
 import { FastReader, type FastItem, type FastList, type FastTitle, type FastTitlePage, type GenreList, type GenreType } from "./fastReader";
 import { assembleSeason, assembleTitle, CatalogueTmdb, type CatalogueReader, type CatalogueTitle, type TitleGlimpse } from "./reader";
 import type { TmdbFound } from "./importer";
+import type { BuiltRail } from "../rails";
 
 const log = logger("catalogue");
 const english = (language: string) => language === "en-US";
@@ -132,6 +133,11 @@ export class CatalogueTmdbV2 extends CatalogueTmdb {
   /** Rails the buildRails job kept: these, and a person's own (FastReader's `rails`). */
   rails(keys: string[], owner?: string) {
     return this.fast.rails(keys, this.language, this.organizationId, owner);
+  }
+
+  /** Keeps rails a page had put together (FastReader's): a person's with `userId`, else everyone's. */
+  keepRails(built: BuiltRail[], userId?: string) {
+    return userId ? this.fast.keepUserRails(userId, built) : this.fast.keepRails(built);
   }
 
   /**

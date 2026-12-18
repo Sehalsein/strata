@@ -10,6 +10,7 @@ import { assembleItem, type ItemRows, type ListItem, type SeasonRows, type Title
 import { FETCHED_LINKS } from "./sources";
 import { ANIME_RELATIONS } from "./importer";
 import { RESUME_FLOOR_MS, RESUME_MIN_MS, RESUME_MIN_RATIO, type ProgressRow, type TrackedTitle } from "../../progress";
+import { keepRails, keepUserRails, type BuiltRail } from "../rails";
 
 /**
  * The catalogue's reads for the v2 API, each in one statement: what CatalogueReader reads
@@ -305,6 +306,16 @@ export class FastReader {
       if (row.fetchedAt) out.set(row.key, { fresh: (row.expiresAt ?? 0) > Date.now(), items: row.items.map(itemOf) });
     }
     return out;
+  }
+
+  /** Keeps everyone's rails put together for a page (one the job hadn't built yet), as the job keeps them. */
+  keepRails(built: BuiltRail[]) {
+    return keepRails(this.db, built);
+  }
+
+  /** Keeps a person's rails put together for a page (theirs weren't built yet), as the job keeps them. */
+  keepUserRails(userId: string, built: BuiltRail[]) {
+    return keepUserRails(this.db, userId, built);
   }
 
   /**

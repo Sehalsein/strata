@@ -29,7 +29,7 @@ Then create the server admin:
 | Video | Never through here: the apps play TorBox links directly |
 | Database | Neon, connected directly per request (Neon's serverless driver) |
 | Dashboard | Static assets served by Cloudflare (`apps/server/web/dist`) |
-| Jobs | Cron Triggers: Home rails every 15 min, cleanup daily; the similar-titles crawl in a Durable Object (`WokenJobs`), woken when titles are opened |
+| Jobs | Cron Triggers: Home rails every 6 hours, cleanup daily; the similar-titles crawl in a Durable Object (`WokenJobs`), woken when titles are opened |
 | Accounts | Better Auth: invite-only households, TV sign-in by code |
 | Cost | Workers Paid ($5/month) + Neon's free tier for a household |
 

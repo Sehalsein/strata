@@ -30,8 +30,8 @@ export const JOB_SCHEDULE: Record<string, JobSchedule> = {
   analyzeDatabase: { needs: "localState", everyMs: 60 * MINUTE, firstAfterMs: 5_000 },
   cleanTorbox: { everyMs: DAY, firstAfterMs: 10 * MINUTE, cron: "17 4 * * *" },
   pruneCatalogCache: { everyMs: DAY, firstAfterMs: 15 * MINUTE, cron: "17 4 * * *" },
-  // Looks every 15 minutes; a region's Home rails are put together again once they're 6 hours old.
-  buildRails: { everyMs: 15 * MINUTE, firstAfterMs: 20_000, cron: "*/15 * * * *" },
+  // Every 6 hours: everyone's rails for each region, and each person's recommendations.
+  buildRails: { everyMs: 6 * 60 * MINUTE, firstAfterMs: 20_000, cron: "41 */6 * * *" },
   refreshAnimeIds: { everyMs: DAY, firstAfterMs: 30_000, cron: "17 4 * * *" },
   // TMDB's genre lists (two small calls a language): requests only read what this keeps.
   syncGenres: { everyMs: DAY, firstAfterMs: 10_000, cron: "17 4 * * *" },
@@ -48,13 +48,25 @@ export const WOKEN_JOBS = ["catalogueSimilar"];
 export const CRON_JOBS: Record<string, string[]> = {};
 for (const [name, { cron }] of Object.entries(JOB_SCHEDULE)) if (cron) (CRON_JOBS[cron] ??= []).push(name);
 
-/** The next time `cron` fires after `now`: the two forms above, "*\/N * * * *" and "M H * * *". */
+/** The next time `cron` fires after `now`: the forms above, "*\/N * * * *", "M *\/N * * *" and "M H * * *". */
 export function nextCronRun(cron: string, now = Date.now()): number | undefined {
   const [min, hour] = cron.split(" ");
   const every = /^\*\/(\d+)$/.exec(min ?? "");
   if (every && hour === "*") {
     const step = Number(every[1]) * 60_000;
     return Math.floor(now / step) * step + step;
+  }
+  const everyHours = /^\*\/(\d+)$/.exec(hour ?? "");
+  if (/^\d+$/.test(min ?? "") && everyHours) {
+    // Hours 0, N, 2N… of each day (UTC), today's or tomorrow's.
+    const d = new Date(now);
+    for (let day = 0; day < 2; day++) {
+      for (let h = 0; h < 24; h += Number(everyHours[1])) {
+        const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + day, h, Number(min));
+        if (t > now) return t;
+      }
+    }
+    return undefined;
   }
   if (/^\d+$/.test(min ?? "") && /^\d+$/.test(hour ?? "")) {
     const d = new Date(now);

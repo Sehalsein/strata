@@ -35,7 +35,7 @@
   // Runs the jobs woken by what needs them (catalogueSimilar), one run at a time, with an alarm's time.
   "durable_objects": { "bindings": [{ "name": "WOKEN_JOBS", "class_name": "WokenJobs" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WokenJobs"] }],
-  "triggers": { "crons": ["*/15 * * * *", "17 4 * * *"] },
+  "triggers": { "crons": ["41 */6 * * *", "17 4 * * *"] },
   "limits": { "cpu_ms": 30000 },
   // Logs and traces (traces show each request's database round trips). Query strings are
   // left out of them: sign-in and reset links carry their tokens there.
