@@ -30,14 +30,19 @@ export const JOB_SCHEDULE: Record<string, JobSchedule> = {
   analyzeDatabase: { needs: "localState", everyMs: 60 * MINUTE, firstAfterMs: 5_000 },
   cleanTorbox: { everyMs: DAY, firstAfterMs: 10 * MINUTE, cron: "17 4 * * *" },
   pruneCatalogCache: { everyMs: DAY, firstAfterMs: 15 * MINUTE, cron: "17 4 * * *" },
-  copyImages: { everyMs: 15 * MINUTE, firstAfterMs: 3 * MINUTE, cron: "*/15 * * * *" },
-  catalogueSimilar: { everyMs: 15 * MINUTE, firstAfterMs: 4 * MINUTE, cron: "*/15 * * * *" },
   // Looks every 15 minutes; a region's Home rails are put together again once they're 6 hours old.
   buildRails: { everyMs: 15 * MINUTE, firstAfterMs: 20_000, cron: "*/15 * * * *" },
   refreshAnimeIds: { everyMs: DAY, firstAfterMs: 30_000, cron: "17 4 * * *" },
   // TMDB's genre lists (two small calls a language): requests only read what this keeps.
   syncGenres: { everyMs: DAY, firstAfterMs: 10_000, cron: "17 4 * * *" },
 };
+
+/**
+ * Jobs woken by what needs them, not run on a schedule: catalogueSimilar, when fetching or
+ * refreshing a title (or building the rails) queues titles for it. On Bun they run in
+ * process; on Workers in the WokenJobs object (src/worker.ts), with an alarm's own time.
+ */
+export const WOKEN_JOBS = ["catalogueSimilar"];
 
 /** Which jobs each Cron Trigger runs (src/worker.ts). */
 export const CRON_JOBS: Record<string, string[]> = {};

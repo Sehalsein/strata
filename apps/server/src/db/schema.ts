@@ -1105,7 +1105,7 @@ export const images = pgTable(
 /**
  * Copies of a picture kept by this server (images/), one per size: TMDB's size names
  * ("w342", "original"); "original" alone for one that has no others. A row with no
- * `storageKey` is waiting to be copied (the `copyImages` job, or the first request for it).
+ * `storageKey` is waiting to be copied (the first request for it, or the `copyImages` job).
  */
 export const imageFiles = pgTable(
   "image_files",

@@ -14,6 +14,7 @@ import { imageUrl, yearOf } from "../../catalog/tmdb";
 import { formatLegacyRef, targetRef } from "../../catalog/ref";
 import { titleOf, tmdbTitle } from "../legacyRefs";
 import { API_VERSION, VERSION } from "../../version";
+import { WOKEN_JOBS } from "../../cloudSchedule";
 import { member, session as authSession, user } from "../../db/schema";
 import { and, desc, eq, gt } from "drizzle-orm";
 import { homeNetworkMacs, isPrivateMac } from "../deviceInfo";
@@ -270,7 +271,9 @@ export const adminRoutes = new Hono<Env>()
     else {
       assertServerAdmin(c);
       if (!c.var.services.jobs.status().some((j) => j.name === name)) throw new HTTPException(404, { message: "No such job" });
-      runtime.background(c.var.services.jobs.run(name));
+      // On Workers a woken job runs where it's woken, with more time than this request has.
+      if (WOKEN_JOBS.includes(name) && c.var.services.profile.scheduler === "cron") c.var.services.wake(name);
+      else runtime.background(c.var.services.jobs.run(name));
     }
     return c.json({ ok: true }, 202);
   })

@@ -11,7 +11,7 @@ import { ApiCache } from "./catalog/apiCache";
 import { Throttle } from "./throttle";
 import { announceSetupCode } from "./setupCode";
 import { defaultProfile, type DeploymentProfile } from "./profile";
-import { Jobs } from "./jobs";
+import { Jobs, type Wake } from "./jobs";
 import { builtAt, dropRegions, keepRails, keepUserRails, RAIL_EVERY_MS } from "./catalog/rails";
 import { CatalogServiceV2 } from "./catalog/serviceV2";
 import type { Library } from "./library";
@@ -35,7 +35,7 @@ import { API_VERSION, VERSION } from "./version";
 import { Households, type Household } from "./household";
 import { runtime } from "#runtime";
 import { globalFetch } from "./net";
-import { JOB_SCHEDULE, nextScheduledRun } from "./cloudSchedule";
+import { JOB_SCHEDULE, WOKEN_JOBS, nextScheduledRun } from "./cloudSchedule";
 import { PostgresLeases } from "./leases";
 import { FetchOnce } from "./fetchOnce";
 import { ImageCopies } from "./images/copies";
@@ -51,6 +51,8 @@ import { TheIntroDb } from "./playback/skipSources/theIntroDb";
 import { TrackingAdoption, type AdoptionLeft, type AdoptionRun } from "./adoptTracking";
 
 const log = logger("server");
+/** How long after a catalogueSimilar run that got somewhere the next starts, while more is due. */
+const SIMILAR_AGAIN_MS = 60_000;
 /** People whose recommendation rails the buildRails job puts together in one run (it runs every 15 minutes). */
 const USER_RAILS_PER_RUN = 25;
 const MINUTE = 60_000;
@@ -80,6 +82,8 @@ export interface Services {
   sessions: SessionManager;
   subtitles: SubtitleService;
   jobs: Jobs;
+  /** Starts a woken job (WOKEN_JOBS) where it runs: in process, or the Worker's WokenJobs object. */
+  wake: Wake;
   /** Stable per-install id (advertised over Bonjour, returned by /api/info). */
   serverId: string;
   bonjour: Bonjour;
@@ -102,6 +106,8 @@ export interface ServiceOverrides {
   ffmpeg?: FfmpegInfo | null;
   /** Where pictures are kept: the Worker's R2 bucket; on Bun, `<data dir>/images` on a home server. */
   imageStore?: ImageStore | null;
+  /** How woken jobs (WOKEN_JOBS) are started: on Workers, through the WokenJobs object. In process otherwise. */
+  wake?: Wake;
 }
 
 export async function createServices(config: RuntimeConfig, overrides: ServiceOverrides = {}): Promise<Services> {
@@ -148,12 +154,22 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   // Skip times, best source first: AniSkip's are timed on a release of the file's length,
   // so they win for the kinds they have. Another source is one more SkipSource here.
   const skipTimes = new SkipTimes(db, catalogue.ids, [new AniSkip(fetchImpl), new TheIntroDb(fetchImpl)]);
-  // The catalogue grows from what people open: a title's similar titles, and theirs, are queued for the catalogueSimilar job.
+  // The catalogue grows from what people open: a title's similar titles, and theirs, are
+  // queued, and the catalogueSimilar job woken to fill them when there's something to do.
   const similar = new SimilarTitles(db, importer, leases);
   importer.whenFilled(({ titleId, seasonIds }) => {
     // Its skip times, fetched as it's brought in or refreshed, so its first play reads them from the database.
     runtime.background(skipTimes.warm(titleId, seasonIds));
-    if (!seasonIds) runtime.background(similar.queueFrom(titleId).catch((err) => log.warn("Couldn't queue similar titles", err)));
+    if (!seasonIds) {
+      runtime.background(
+        similar
+          .queueFrom(titleId)
+          .then(async (queued) => {
+            if (queued || (await similar.due())) wake("catalogueSimilar");
+          })
+          .catch((err) => log.warn("Couldn't queue similar titles", err)),
+      );
+    }
   });
   const households = new Households({ db, box, serverSettings: settings, cache, catalogue: catalogue.reader, ids: catalogue.ids, throttle, anime, progress, picks, sessions, ffmpeg, fetch: fetchImpl, skipTimes });
   // Scores are asked whenever a title or season is fetched, with the households' OMDb keys in turn.
@@ -186,9 +202,16 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
             },
           },
           ...(profile.scheduler === "cron" ? { nextRun: (name: string) => nextScheduledRun(name) } : {}),
+          wakeAgain: profile.scheduler === "timers",
         }
-      : {},
+      : { wakeAgain: profile.scheduler === "timers" },
   );
+  // Woken jobs run in this process on Bun (none in tests: they run them themselves); on
+  // Workers in the WokenJobs object, else (no such object) in what's left of the request.
+  const jobsRun = profile.scheduler === "timers" && process.env.STRATA_NO_JOBS !== "1";
+  const wake: Wake =
+    overrides.wake ??
+    (profile.scheduler === "timers" ? (job, afterMs) => (jobsRun ? jobs.wake(job, afterMs) : undefined) : (job) => runtime.background(jobs.run(job)));
   // Local folders, the bundled database, ffmpeg and self-updates are a home server's only:
   // a scheduled job registers only where JOB_SCHEDULE says it can run.
   const register = (name: string, fn: Parameters<Jobs["register"]>[1]) => {
@@ -266,6 +289,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
       // The catalogue grows from the rails too: their titles start the similar-titles crawl (two steps out).
       const queued = await similar.queueFromRails(built.flatMap((r) => (r.items ?? []).map((c) => c.ref))).catch((err) => (log.warn("Couldn't queue the rails' similar titles", err), 0));
       general[`${region}:similarQueued`] = queued;
+      if (queued) wake("catalogueSimilar");
     }
 
     // People: those who've watched, listed or rated anything; each built again once 6 hours
@@ -293,11 +317,16 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
     }
     return { general, people: Object.keys(personal).length };
   });
-  // Similar titles queued as titles are opened (two steps out), a batch a run, with the first household's TMDB key.
+  // Similar titles queued as titles are opened (two steps out), a batch a run, with the
+  // first household's TMDB key. Woken, not scheduled: while a run gets somewhere and more
+  // is due, it asks for another a minute on; otherwise it waits to be woken again.
   register("catalogueSimilar", async (progress) => {
     for (const id of await householdIds()) {
       const h = await households.get(id);
-      if (h.tmdb.configured) return similar.run(h.tmdb, { progress });
+      if (!h.tmdb.configured) continue;
+      const run = await similar.run(h.tmdb, { progress });
+      const progressed = run.filled + run.dropped + (run.related ?? 0) > 0;
+      return progressed && (await similar.due()) ? { ...run, again: SIMILAR_AGAIN_MS } : run;
     }
     return { filled: 0, left: await similar.left(), waiting: "No household has a TMDB key" };
   });
@@ -393,7 +422,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   log.info(`Running as a ${profile.mode} server`);
 
   return {
-    config, profile, paths, db, settings, auth, households, throttle, cache, once, images: imageCopies, catalogue, adoption, progress, sessions, subtitles, jobs, serverId, bonjour, updater, ffmpeg,
+    config, profile, paths, db, settings, auth, households, throttle, cache, once, images: imageCopies, catalogue, adoption, progress, sessions, subtitles, jobs, wake, serverId, bonjour, updater, ffmpeg,
     ffmpegSetup: () => ffmpegSetup, hasAccounts, householdIds, startedAt: Date.now(), shutdown,
   };
 }

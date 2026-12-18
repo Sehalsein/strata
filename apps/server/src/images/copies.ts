@@ -83,8 +83,8 @@ export class ImageError extends Error {
  * The server's own copies of the catalogue's pictures, kept in an `ImageStore`. The
  * pictures a title shows are copied as it's fetched from TMDB or AniList, and again on each
  * refresh that changes them (`copyNow`); any other picture the first time it's asked for at
- * a size (the asker is sent to the source meanwhile). The `copyImages` job retries what
- * failed. Without a store (a cloud server with no bucket) pictures come straight from
+ * a size (the asker is sent to the source meanwhile). What failed is tried again, with
+ * backoff, when it's next asked for or its title refreshed; nothing runs on a schedule. Without a store (a cloud server with no bucket) pictures come straight from
  * their source.
  */
 export class ImageCopies {
@@ -120,7 +120,7 @@ export class ImageCopies {
     return new Response(null, { status: 302, headers: { Location: url, "Cache-Control": "public, max-age=600" } });
   }
 
-  /** Marks sizes of a picture to be copied (by the `copyImages` job), unless they are already. */
+  /** Marks sizes of a picture to be copied, unless they are already. */
   async want(imageId: string, sizes: string[]) {
     if (!this.store || !sizes.length) return;
     await this.db
@@ -132,7 +132,7 @@ export class ImageCopies {
   /**
    * Copies sizes of a picture now: started as the title is fetched or refreshed (or a pick is
    * made), and finished in the background so the answer isn't held up. Sizes already copied
-   * aren't fetched again. What fails stays waiting, for the `copyImages` job to try again.
+   * aren't fetched again. What fails stays waiting, tried again when it's next asked for.
    */
   async copyNow(imageId: string, sizes: string[]) {
     if (!this.store || !sizes.length) return;
@@ -151,7 +151,7 @@ export class ImageCopies {
     });
   }
 
-  /** Copies the pictures waiting, oldest first, a few at a time. For the `copyImages` job. */
+  /** Copies the pictures waiting, oldest first, a few at a time. For the `copyImages` job (run from the backoffice). */
   async copyWaiting(limit = 60): Promise<{ copied: number; failed: number; waiting: number }> {
     if (!this.store) return { copied: 0, failed: 0, waiting: 0 };
     const due = await this.db

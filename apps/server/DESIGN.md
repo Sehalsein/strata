@@ -358,7 +358,9 @@ or a redirect to TMDB or AniList while one is made in the background. What a tit
 TMDB or AniList, the first time and on every refresh: started then, and finished in the
 background so the answer isn't held up. A backoffice pick is copied as it's made. Any other
 picture is copied the first time something asks for it (a big title has hundreds of
-pictures on TMDB). The `copyImages` job retries what failed, with backoff. Where copies go
+pictures on TMDB). A copy that failed is tried again, with backoff, the next time the picture
+is asked for or its title refreshed: nothing runs on a schedule for pictures nobody asks for
+(the backoffice's `copyImages` job copies everything waiting at once). Where copies go
 (`src/images/store.ts`):
 
 - **Home**: the data folder's `images/`.
@@ -641,8 +643,8 @@ the database, since any instance may run it.
 | `checkUpdates` | self-updating servers, every 6 h |
 | `backupDatabase` | home, daily |
 | `pruneAuth`, `cleanTorbox`, `pruneCatalogCache`, `refreshAnimeIds`, `syncGenres` | daily |
-| `copyImages` | every 15 min: retries copies that failed (nothing to do where no pictures are kept) |
-| `catalogueSimilar` | every 15 min: fills 15 queued similar titles, then up to 10 related anime (see below) |
+| `copyImages` | when asked (backoffice): copies every picture waiting (a picture is copied as its title is fetched, and tried again when next asked for) |
+| `catalogueSimilar` | woken, never scheduled: fills 15 queued similar titles, then up to 10 related anime, and again a minute on while more is due (see below) |
 | `buildRails` | every 15 min: rails 6 hours old (see "Rails") |
 
 The catalogue grows from what people open. Each time a title is brought in or refreshed
@@ -652,6 +654,15 @@ those not filled yet at level 1, and, for those filled already, theirs at level 
 job (`src/catalog/store/similar.ts`) fills the queue with the first household's TMDB key,
 level 1 first, then oldest, 15 a run and none started after 90 s; each title filled at
 level 1 has its own stubs queued at level 2, and level 2 goes no further.
+
+The job has no schedule: it's woken (`WOKEN_JOBS`) when a fetch or refresh queues
+something, or something queued is due (a retry, a related anime), and when `buildRails`
+queues the rails' titles. A run that got somewhere asks for another a minute on while more
+is due; one that got nowhere (TMDB down) waits to be woken again. So nothing runs while
+nobody opens anything, and Neon can sleep. On Bun the job runs in process (`Jobs.wake`).
+On Workers it runs in one Durable Object, `WokenJobs` (`src/worker.ts`): wakes from every
+request set its alarm, so they fold into one run at a time, and the run has an alarm's 15
+minutes rather than the 30 seconds a request has once it has answered.
 
 A fill is all a title page shows: TMDB's details, credits, pictures, videos, ratings,
 translations and outside ids; a show's every season and episode; an anime's AniList and

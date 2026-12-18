@@ -47,9 +47,10 @@ export interface SimilarRun {
 
 /**
  * Grows the catalogue from what people open. A title brought in or refreshed has its
- * similar titles (TMDB's recommendations, kept as stubs by the importer) queued; the
- * `catalogueSimilar` job fills them, a batch a run, and queues theirs: two steps from the
- * title someone opened (`level` 1, then 2), and no further. A similar title that's filled
+ * similar titles (TMDB's recommendations, kept as stubs by the importer) queued, and the
+ * `catalogueSimilar` job woken (no schedule: nothing queued, nothing runs). It fills them, a
+ * batch a run and another batch a minute on while more is due, and queues theirs: two
+ * steps from the title someone opened (`level` 1, then 2), and no further. A similar title that's filled
  * already isn't fetched again, but its own similar titles are queued as if it had been.
  *
  * A fill is everything a title page shows: its details, credits, pictures, videos,
@@ -157,6 +158,20 @@ export class SimilarTitles {
       .innerJoin(titleLinks, and(eq(titleLinks.personId, people.id), eq(titleLinks.source, "tmdb_person")))
       .where(and(eq(credits.titleId, titleId), isNull(people.detailsAt), or(and(eq(credits.role, "cast"), lt(credits.ord, CAST_SHOWN)), and(eq(credits.role, "crew"), inArray(credits.job, CREW_SHOWN)))));
     return rows.map((r) => Number(r.tmdbId));
+  }
+
+  /**
+   * Whether anything is due now: a queued title not waiting to be tried again (nor taken by
+   * a run), or a related anime to bring in.
+   */
+  async due(): Promise<boolean> {
+    const now = Date.now();
+    const [row] = rowsOf<{ due: boolean }>(
+      await this.db.execute(sql`
+        SELECT EXISTS (SELECT 1 FROM catalogue_similar_queue WHERE next_try_at <= ${now})
+          OR EXISTS (SELECT 1 FROM anime_relations WHERE related_title_id IS NULL AND tries < ${MAX_ATTEMPTS} AND next_try_at <= ${now}) AS due`),
+    );
+    return !!row?.due;
   }
 
   /** How many titles are queued. */

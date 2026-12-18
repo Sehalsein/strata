@@ -165,13 +165,16 @@ test("a fill that fails is tried again later, an hour, then two", async () => {
   const [waiting] = await db.select().from(catalogueSimilarQueue);
   expect(waiting!.attempts).toBe(1);
   expect(waiting!.nextTryAt - Date.now()).toBeGreaterThan(59 * 60_000);
-  // Not tried again before then.
+  // Not tried again before then, nor due (nothing wakes the job for it).
+  expect(await similar.due()).toBe(false);
   expect(await similar.run(tmdb)).toEqual({ filled: 0, failed: 0, dropped: 0, left: 1 });
   await db.update(catalogueSimilarQueue).set({ nextTryAt: 0 });
+  expect(await similar.due()).toBe(true);
   await similar.run(tmdb);
   const [again] = await db.select().from(catalogueSimilarQueue);
   expect(again!.nextTryAt - Date.now()).toBeGreaterThan(119 * 60_000);
   await db.update(catalogueSimilarQueue).set({ nextTryAt: 0 });
   expect(await similar.run(tmdb)).toEqual({ filled: 1, failed: 0, dropped: 0, left: 0 });
   expect(fills.map((f) => f.letter)).toEqual(["X"]);
+  expect(await similar.due()).toBe(false);
 });

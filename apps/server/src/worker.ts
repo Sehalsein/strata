@@ -6,12 +6,13 @@
 // runtime/workers.ts). The services are built once per Worker instance, on its first
 // request; their caches are per instance and everything lasting is in the database.
 import { createApp } from "./api/app";
-import { closeScope, drainScope, requestScope, type RequestScope } from "./runtime/workers";
-import { CRON_JOBS } from "./cloudSchedule";
+import { closeScope, drainScope, requestScope, runtime, type RequestScope } from "./runtime/workers";
+import { CRON_JOBS, WOKEN_JOBS } from "./cloudSchedule";
+import { againAfter, type Wake } from "./jobs";
 import type { Services } from "./services";
 import { R2Images, type R2BucketLike } from "./images/store";
 
-import type { ExecutionContext, RateLimit, ScheduledController } from "@cloudflare/workers-types/index";
+import type { DurableObjectNamespace, DurableObjectState, ExecutionContext, RateLimit, ScheduledController } from "@cloudflare/workers-types/index";
 
 /**
  * The Worker's vars (deploy/cloudflare/wrangler.jsonc) and secrets. Written out here rather
@@ -50,6 +51,8 @@ interface Env {
   EDGE_LIMIT?: RateLimit;
   /** Where the catalogue's pictures are kept (wrangler.jsonc `r2_buckets`). None: they come from TMDB and AniList. */
   IMAGES?: R2BucketLike;
+  /** The WokenJobs object (wrangler.jsonc `durable_objects`). None: a woken job runs in what's left of the request. */
+  WOKEN_JOBS?: DurableObjectNamespace;
 }
 
 type Booted = { services: Services; app: ReturnType<typeof createApp> };
@@ -74,9 +77,17 @@ async function boot(env: Env): Promise<Booted> {
   const { createServices } = await import("./services");
   const { parseArgs } = await import("./config");
   const { config } = parseArgs([]);
-  const services = await createServices(config, { ffmpeg: null, imageStore: env.IMAGES ? new R2Images(env.IMAGES) : null });
+  const services = await createServices(config, { ffmpeg: null, imageStore: env.IMAGES ? new R2Images(env.IMAGES) : null, wake: env.WOKEN_JOBS ? wakeThrough(env.WOKEN_JOBS) : undefined });
   booted ??= { services, app: createApp(services) };
   return booted;
+}
+
+/** Wakes a job in the one WokenJobs object, after the response. */
+function wakeThrough(objects: DurableObjectNamespace): Wake {
+  return (job, afterMs = 0) => {
+    const stub = objects.get(objects.idFromName("jobs"));
+    runtime.background(stub.fetch(`https://jobs/${encodeURIComponent(job)}?after=${Math.max(0, Math.round(afterMs))}`, { method: "POST" }).then((res) => res.body?.cancel()));
+  };
 }
 
 /** Runs `fn` with a database connection of its own, closed once the work is done. */
@@ -115,3 +126,77 @@ export default {
     });
   },
 };
+
+/**
+ * Runs the jobs woken by what needs them rather than on a schedule (WOKEN_JOBS): one object
+ * for the whole deployment, so wakes from every request fold into one run at a time, and
+ * each run has an alarm's time (up to 15 minutes) where a request has 30 seconds once it has
+ * answered. A run whose result asks for `again` is set to run again that long after; a wake
+ * during a run is one more run after it.
+ */
+export class WokenJobs {
+  constructor(
+    private readonly state: DurableObjectState,
+    private readonly env: Env,
+  ) {}
+
+  /** POST /<job>?after=<ms>: the job runs then, or sooner if it's due sooner already. */
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const job = decodeURIComponent(url.pathname.slice(1));
+    if (request.method !== "POST" || !WOKEN_JOBS.includes(job)) return new Response("Not found", { status: 404 });
+    await this.dueAt(job, Date.now() + Math.max(0, Number(url.searchParams.get("after")) || 0));
+    return new Response(null, { status: 204 });
+  }
+
+  async alarm(): Promise<void> {
+    const due = await this.due();
+    const now = Date.now();
+    // Taken off before they run, so a wake while they run is one more run after.
+    const ready = Object.keys(due).filter((job) => due[job]! <= now);
+    for (const job of ready) delete due[job];
+    await this.state.storage.put("due", due);
+    await this.setAlarm(due);
+    const scope: RequestScope = { connectionString: this.env.DATABASE_URL };
+    const ran = new Set<string>();
+    try {
+      await requestScope.run(scope, async () => {
+        const { services } = await boot(this.env);
+        await services.settings.reloadIfOlderThan(0);
+        for (const job of ready) {
+          await services.jobs.run(job);
+          ran.add(job);
+          const again = againAfter(services.jobs.lastResult(job));
+          if (again !== undefined) await this.dueAt(job, Date.now() + again);
+        }
+      });
+    } catch (err) {
+      // The server couldn't start (the database unreachable, say): what didn't run is tried in a minute.
+      console.error("Woken jobs couldn't run", err);
+      for (const job of ready) if (!ran.has(job)) await this.dueAt(job, Date.now() + 60_000);
+    } finally {
+      await drainScope(scope).finally(() => closeScope(scope));
+    }
+  }
+
+  private async due(): Promise<Record<string, number>> {
+    return (await this.state.storage.get<Record<string, number>>("due")) ?? {};
+  }
+
+  private async dueAt(job: string, at: number) {
+    const due = await this.due();
+    if (due[job] === undefined || at < due[job]!) {
+      due[job] = at;
+      await this.state.storage.put("due", due);
+    }
+    await this.setAlarm(due);
+  }
+
+  /** The alarm at the soonest job due, unless one is set sooner. */
+  private async setAlarm(due: Record<string, number>) {
+    const next = Math.min(...Object.values(due));
+    if (!Number.isFinite(next)) return;
+    const alarm = await this.state.storage.getAlarm();
+    if (alarm === null || alarm > next) await this.state.storage.setAlarm(next);
+  }
+}
