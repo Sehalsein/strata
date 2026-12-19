@@ -122,7 +122,7 @@ const FOR_YOU_MIN_VOTES = 150;
  * How long Home waits for new anime to be brought into the catalogue (AniList answers one
  * title every couple of seconds); the rest carry on and are there next time.
  */
-const HOME_ANIME_WAIT_MS = 1_500;
+export const HOME_ANIME_WAIT_MS = 1_500;
 /** "Because you watched" rows at most: one each for the strongest taste signals. */
 const BECAUSE_ROWS = 3;
 
@@ -1363,12 +1363,22 @@ export class CatalogService {
     return await this.cards(dedupe(pages.flat().filter(keep)).slice(0, 20), type);
   }
 
-  /** New anime: this season's series as Kitsu ranks them, with recent anime films mixed in; `waitMs` as in `placeInOrder`. */
+  /** New anime: this season's series as Kitsu ranks them, with recent anime films mixed in. With `waitMs`, the series that aren't here by then (Kitsu's list included) are left out, and carry on in the background. */
   protected async newAnime(waitMs?: number): Promise<TitleCard[]> {
     const kitsu = this.anime?.kitsu;
     const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
+    const ofSeason = async (): Promise<TitleCard[]> => {
+      if (!kitsu) return [];
+      const list = kitsu.rail("series", "season");
+      if (waitMs === undefined) return this.kitsuCards(await list, 20);
+      const started = Date.now();
+      const ranked = await Promise.race([list, runtime.sleep(waitMs).then(() => null)]);
+      if (ranked) return this.kitsuCards(ranked, 20, Math.max(0, waitMs - (Date.now() - started)));
+      runtime.background(list.then((late) => this.kitsuCards(late, 20)).catch((err) => log.debug("Couldn't bring in new anime", err)));
+      return [];
+    };
     const [series, films] = await Promise.all([
-      kitsu ? kitsu.rail("series", "season").then((ranked) => this.kitsuCards(ranked, 20, waitMs)) : Promise.resolve([] as TitleCard[]),
+      ofSeason(),
       this.tmdb
         .discover("movie", { ...ANIME_DISCOVER, sort_by: "popularity.desc", "release_date.gte": day(120), "release_date.lte": day(0), with_release_type: "4|5" })
         .then((p) => this.cards(p.results, "movie"))

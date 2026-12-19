@@ -2,6 +2,7 @@ import type { FileRow } from "../library";
 import type { ProgressRow } from "../progress";
 import { topGenres, watchStats } from "./watchStats";
 import { logger } from "../log";
+import { runtime } from "#runtime";
 import { SharedWork } from "../inFlight";
 import { applyLayout, PAGE_IDS } from "./pageLayouts";
 import { GENERAL_RAILS, railKey, userRailPrefix, type BuiltRail, type GeneralRail } from "./rails";
@@ -13,6 +14,7 @@ import {
   continueCardsFrom,
   dedupe,
   FULL_PAGES,
+  HOME_ANIME_WAIT_MS,
   isOut,
   nextUpCardsFrom,
   parseBecauseRowId,
@@ -125,11 +127,13 @@ export class CatalogServiceV2 extends CatalogService {
   /**
    * Everyone's rails (GENERAL_RAILS and the Anime tab's AniList lists) for the job, in the
    * service's region: the ones `want` asks for, each put together as v1's pages put it
-   * together, in full (See all's longer lists too). One whose source failed is null.
+   * together, in full (See all's longer lists too). One whose source failed is null. Waits
+   * for the anime id list, unless told it's `late`: anime is then told by TMDB's language
+   * and genre alone.
    */
-  async buildGeneralRails(want: (key: string) => boolean): Promise<BuiltRail[]> {
+  async buildGeneralRails(want: (key: string) => boolean, late = false): Promise<BuiltRail[]> {
     const region = this.settings().region;
-    await this.anime?.ids.ready().catch(() => {});
+    if (!late) await this.anime?.ids.ready().catch(() => {});
     const film = (i: TmdbListItem) => !this.isAnimeItem("movie", i);
     const show = (i: TmdbListItem) => !this.isAnimeItem("show", i);
     const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
@@ -211,8 +215,13 @@ export class CatalogServiceV2 extends CatalogService {
    * to it yet (a new region's, a new person's). One built before is shown as it is, however
    * old: the job brings it up to date. Pages asking at once share the work, and a rail
    * whose source failed isn't tried again on every page for a while.
+   *
+   * With `animeWaitMs` (Home), anime rails not built by then are left out this time: each
+   * title new to the catalogue waits its turn at AniList. They're still put together in
+   * full, in the background, and kept for next time. The other rails don't wait longer than
+   * that for the anime id list either (`buildBeforeAnimeList`).
    */
-  private async kept(keys: string[], owner?: string): Promise<Map<string, FastRail>> {
+  private async kept(keys: string[], owner?: string, animeWaitMs?: number): Promise<Map<string, FastRail>> {
     const read = await this.fastTmdb.rails(keys, owner);
     const now = Date.now();
     const due = (key: string) => !read.has(key) && !(now - (railFailedAt.get(key) ?? 0) < RAIL_RETRY_MS);
@@ -221,12 +230,43 @@ export class CatalogServiceV2 extends CatalogService {
     const people = new Set(keys.filter((k) => k.startsWith("user:") && due(k)).map((k) => k.split(":")[1]!));
     if (owner && due(`${userRailPrefix(owner)}forYou`)) people.add(owner);
     if (!general.length && !people.size) return read;
+    const inFull = (rails: string[]) => this.buildMissing(rails, () => this.buildGeneralRails((k) => rails.includes(k)));
+    const build = (rails: string[], how = inFull) => (rails.length ? [missingRails.get(`general:${rails.join(",")}`, () => how(rails))] : []);
+    const isAnime = (key: string) => key.startsWith("anime:");
     const builds = [
-      ...(general.length ? [missingRails.get(`general:${general.join(",")}`, () => this.buildMissing(general, () => this.buildGeneralRails((k) => general.includes(k))))] : []),
+      ...(animeWaitMs === undefined
+        ? build(general)
+        : [
+            ...build(general.filter((k) => !isAnime(k)), (rails) => this.buildBeforeAnimeList(rails, animeWaitMs)),
+            ...build(general.filter(isAnime)).map((work) => {
+              runtime.background(work);
+              return Promise.race([work, runtime.sleep(animeWaitMs).then(() => false)]);
+            }),
+          ]),
       ...[...people].map((userId) => missingRails.get(`user:${userId}`, () => this.buildMissing([`${userRailPrefix(userId)}forYou`], () => this.buildUserRails(userId), userId))),
     ];
     const kept = await Promise.all(builds);
     return kept.some(Boolean) ? this.fastTmdb.rails(keys, owner) : read;
+  }
+
+  /**
+   * Home's rails that aren't anime: the anime id list only says what to leave out of them,
+   * so they wait `waitMs` for it at most. Put together without it, they're put together
+   * again in the background once it's in, rather than standing as they are until the job.
+   */
+  private async buildBeforeAnimeList(rails: string[], waitMs: number): Promise<boolean> {
+    const ids = this.anime?.ids;
+    const late = !!ids && !(await ids.readyWithin(waitMs));
+    const want = (key: string) => rails.includes(key);
+    const kept = await this.buildMissing(rails, () => this.buildGeneralRails(want, late));
+    if (ids && late) {
+      const again = async () => {
+        await ids.ready().catch(() => {});
+        if (ids.size) await this.buildMissing(rails, () => this.buildGeneralRails(want));
+      };
+      runtime.background(again());
+    }
+    return kept;
   }
 
   /**
@@ -324,7 +364,7 @@ export class CatalogServiceV2 extends CatalogService {
   /** Home in one read of its rails: everyone's and this person's, as the job built them (one not built yet, built now). */
   override async home(userId: string): Promise<Shelf[]> {
     const keys = HOME_RAILS.map((r) => railKey(r, this.settings().region));
-    const read = this.kept(keys, userId).then((kept) => this.railCards(kept));
+    const read = this.kept(keys, userId, HOME_ANIME_WAIT_MS).then((kept) => this.railCards(kept));
     const general = await read;
     const [catalog, mine] = await Promise.all([this.catalogFrom(general, {}), this.profileFrom(userId, read, {})]);
     return [...catalog.filter((s) => s.id === "featured"), ...mine, ...catalog.filter((s) => s.id !== "featured")];
@@ -332,7 +372,7 @@ export class CatalogServiceV2 extends CatalogService {
 
   override async homeCatalog(opts: PageOpts = {}): Promise<Shelf[]> {
     const keys = HOME_RAILS.map((r) => railKey(r, this.settings().region));
-    return this.catalogFrom(await this.railCards(await this.kept(keys)), opts);
+    return this.catalogFrom(await this.railCards(await this.kept(keys, undefined, HOME_ANIME_WAIT_MS)), opts);
   }
 
   override async homeProfile(userId: string, opts: PageOpts = {}): Promise<Shelf[]> {

@@ -186,15 +186,15 @@ public final class AppServices {
     }
 
     #if os(tvOS)
-    /// The page of the cover highlighted last, and whose it is: opened, it's drawn filled in
-    /// from its first frame instead of over a placeholder.
-    @ObservationIgnored private var readyPage: (ref: TitleRef, signIn: String?, page: TitlePage)?
+    /// The page of the cover highlighted last, and the client it came through: opened, it's
+    /// drawn filled in from its first frame instead of over a placeholder. Another person or
+    /// household has another client, so it's never shown to them.
+    @ObservationIgnored private var readyPage: (ref: TitleRef, client: StrataClient, page: TitlePage)?
 
     /// Gets a title's page ready while its cover is highlighted.
     func preload(_ ref: TitleRef) async {
-        let signIn = store.active?.id
-        guard let page = await client?.preload(ref), !Task.isCancelled, signIn == store.active?.id else { return }
-        readyPage = (ref, signIn, page)
+        guard let client, let page = await client.preload(ref), !Task.isCancelled, client === self.client else { return }
+        readyPage = (ref, client, page)
     }
     #endif
 
@@ -202,7 +202,7 @@ public final class AppServices {
     /// old: the page still loads as usual, and swaps in what's new.
     func readyPage(_ ref: TitleRef) -> TitlePage? {
         #if os(tvOS)
-        guard let ready = readyPage, ready.ref == ref, ready.signIn == store.active?.id else { return nil }
+        guard let ready = readyPage, ready.ref == ref, ready.client === client else { return nil }
         return ready.page
         #else
         return nil

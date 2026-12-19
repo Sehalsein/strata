@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { logger } from "../../log";
 import { SharedWork } from "../../inFlight";
 import { globalFetch } from "../../net";
+import { runtime } from "#runtime";
 
 const log = logger("anime");
 
@@ -60,6 +61,8 @@ export class AnimeIds {
   private savedAt = 0;
   private askedNewerAt = 0;
   private loading = new SharedWork<"list", void>();
+  /** When the load under way began. */
+  private loadingSince?: number;
   /** Told when something needs a newer copy than the one kept (services: wakes refreshAnimeIds). */
   onStale: () => void = () => {};
 
@@ -88,7 +91,20 @@ export class AnimeIds {
    */
   ready(): Promise<void> {
     if (this.loadedAt && Date.now() - this.loadedAt < MAX_AGE_MS) return Promise.resolve();
-    return this.loading.get("list", () => this.load(this.downloadOnLookup));
+    this.loadingSince ??= Date.now();
+    return this.loading.get("list", () => this.load(this.downloadOnLookup)).finally(() => (this.loadingSince = undefined));
+  }
+
+  /**
+   * `ready`, for a page: whether the list is in within `ms` of when it began to load (so a
+   * page that asks at every step waits once, not at each). A load that takes longer (a home
+   * server's first download) carries on in the background.
+   */
+  readyWithin(ms: number): Promise<boolean> {
+    const list = this.ready().then(() => true, () => true);
+    runtime.background(list);
+    const left = (this.loadingSince ?? Date.now()) + ms - Date.now();
+    return Promise.race([list, runtime.sleep(Math.max(0, left)).then(() => false)]);
   }
 
   /**

@@ -213,6 +213,16 @@ final class LegacyRefClientTests: XCTestCase {
         ])
     }
 
+    /// Play Next from an old download: the show keeps its old ref, the episode is the server's.
+    func testAnEpisodesOwnIdIsKeptWithAnOldRef() async throws {
+        stub()
+        try await client().reportProgress(.episode(show: old, season: 2, episode: 9, id: PlaybackTarget.secondID), positionMs: 1, durationMs: 2)
+        XCTAssertEqual(requests, [
+            "GET /api/v2/lookup?ref=tmdb:show:9001",
+            "PUT /api/v2/me/progress/\(PlaybackTarget.secondID)",
+        ])
+    }
+
     func testAnEpisodeTheCatalogueHasntGot() async throws {
         stub()
         do {
