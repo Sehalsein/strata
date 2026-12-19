@@ -512,7 +512,13 @@ export class CatalogueImporter {
     await ids.ready();
     const entries = kind === "show" ? ids.show(tmdbId) : [ids.movie(tmdbId)].filter((e) => !!e);
     if (!entries.length) return;
-    await this.retryOnce(() => this.db.transaction((tx) => this.linkEntries(tx, titleId, kind, entries)));
+    await this.retryOnce(() =>
+      this.db.transaction(async (tx) => {
+        await this.linkEntries(tx, titleId, kind, entries);
+        // Its entries are what make it anime, where TMDB doesn't have it as Japanese.
+        await consolidate(tx, titleId);
+      }),
+    );
     await this.queueAnime(titleId, kind === "show");
   }
 

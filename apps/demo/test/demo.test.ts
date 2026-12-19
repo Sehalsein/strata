@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import data from "../data/catalogue.json" with { type: "json" };
-import { createDemo, DEMO_ACCOUNT } from "../src/app";
+import { createDemo, DEMO_ACCOUNT, MAX_BODY_BYTES } from "../src/app";
 import { SPARE_SECONDS, videoLink } from "../src/links";
 import { MemoryStore } from "../src/store";
 import type { Catalogue } from "../src/types";
@@ -42,6 +42,14 @@ describe("signing in", () => {
     expect(good.headers.get("set-auth-token")).toBe(good.body.token);
     expect((await call("/api/auth/sign-in/username", { json: { username: "demo", password: "nope" }, token: null })).status).toBe(401);
     expect((await call("/api/me")).body).toMatchObject({ user: { username: "demo", isServerAdmin: false }, viewerOnly: true, household: { role: "member" } });
+  });
+
+  test("a body bigger than any app sends is refused, whether or not it says its size", async () => {
+    const big = JSON.stringify({ ...DEMO_ACCOUNT, more: "x".repeat(MAX_BODY_BYTES) });
+    const send = (body: BodyInit, headers = {}) => demo.request("/api/auth/sign-in/username", { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body });
+    expect((await send(big, { "Content-Length": String(big.length) })).status).toBe(413);
+    expect((await send(new Blob([big]).stream())).status).toBe(413);
+    expect((await send(new Blob([JSON.stringify(DEMO_ACCOUNT)]).stream())).status).toBe(200);
   });
 
   test("everything else needs it, until signing out", async () => {
@@ -227,6 +235,11 @@ describe("playing", () => {
     expect(link.searchParams.get("X-Amz-Expires")).toBe(String(60 + SPARE_SECONDS));
     expect(link.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
     expect(link.href).not.toContain("secret");
+    // Its name in the bucket as it is, a "%" and all.
+    for (const [source, path] of [["films/100% fun.mp4", "/demo/films/100%25%20fun.mp4"], ["films/literal%20name.mp4", "/demo/films/literal%2520name.mp4"]] as const)
+      expect(new URL(await videoLink({ ...hosted, source }, { url: "https://account.r2.cloudflarestorage.com/demo", keyId: "key", secret: "secret" })).pathname).toBe(path);
+    // A public address is one already.
+    expect(await videoLink({ ...hosted, source: "https://example.com/a%20b/c[1]%2Fd.mp4?x=1" }, null)).toBe("https://example.com/a%20b/c%5B1%5D%2Fd.mp4?x=1");
     expect(videoLink(hosted, null)).rejects.toThrow("isn't set up to play videos from its bucket");
   });
 });

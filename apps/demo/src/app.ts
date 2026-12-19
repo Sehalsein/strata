@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { watchStats } from "../../server/src/catalog/watchStats";
 import server from "../../server/package.json" with { type: "json" };
@@ -34,6 +35,8 @@ const DAY = 24 * 3600;
 const SIGNED_IN_SECONDS = 30 * DAY;
 const CODE_SECONDS = 10 * 60;
 const CATALOG_SECONDS = DAY;
+/** Far more than the apps ever send here; a bigger body is refused before it's read. */
+export const MAX_BODY_BYTES = 16 * 1024;
 
 export interface DemoOptions {
   store: Store;
@@ -254,6 +257,7 @@ export function createDemo({ store, bucket, home = false }: DemoOptions) {
     .route("/v2", v2);
 
   const app = new Hono<Env>();
+  app.use(bodyLimit({ maxSize: MAX_BODY_BYTES, onError: (c) => c.json({ error: "Request too large" }, 413) }));
 
   // MARK: - Before signing in
 

@@ -111,6 +111,8 @@ test("Home doesn't wait for the anime id list's first download, and is put right
     // In the background: the show leaves the rails that aren't anime's, and is linked to its AniList entry.
     while ((await inRail("show:trending")) || (await inRail("show:latestEpisodes")) || !(await links())) await Bun.sleep(20);
     expect(await inRail("movie:trending")).toBe(1);
+    // It's anime from the moment it's linked.
+    expect(rowsOf(await fresh.services.db.execute(sql`SELECT t.is_anime FROM titles t JOIN title_links l ON l.title_id = t.id WHERE l.source = 'anilist' AND l.source_id = '120377'`))).toEqual([{ is_anime: true }]);
   } finally {
     download();
     await fresh.services.shutdown();

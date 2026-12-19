@@ -23,19 +23,21 @@ export class NoBucketError extends Error {
 }
 
 /**
- * A path with everything encoded that an address may not hold as it is. `new URL()` leaves
- * square brackets, and Apple's URL then encodes the whole address a second time.
+ * A path of these names, with everything encoded that an address may not hold as it is.
+ * `new URL()` leaves square brackets, and Apple's URL then encodes the whole address a
+ * second time.
  */
-const encodedPath = (path: string) => path.split("/").map((part) => encodeURIComponent(decodeURIComponent(part))).join("/");
+const pathOf = (names: string[]) => names.map((name) => encodeURIComponent(name)).join("/");
 
 /** Where to play a video from: its own public address, or a signed link into the bucket that runs out. */
 export async function videoLink(video: { source: string; durationMs: number }, bucket: Bucket | null): Promise<string> {
   if (video.source.startsWith("https://")) {
     const { origin, pathname, search } = new URL(video.source);
-    return origin + encodedPath(pathname) + search;
+    return origin + pathOf(pathname.split("/").map(decodeURIComponent)) + search;
   }
   if (!bucket) throw new NoBucketError();
-  const url = new URL(`${bucket.url.replace(/\/+$/, "")}/${encodedPath(video.source)}`);
+  // A file's name in the bucket, not an address: a "%" in it is a "%".
+  const url = new URL(`${bucket.url.replace(/\/+$/, "")}/${pathOf(video.source.split("/"))}`);
   url.searchParams.set("X-Amz-Expires", String(Math.ceil(video.durationMs / 1000) + SPARE_SECONDS));
   const client = new AwsClient({ accessKeyId: bucket.keyId, secretAccessKey: bucket.secret, service: "s3", region: "auto" });
   return (await client.sign(url, { aws: { signQuery: true } })).url;
