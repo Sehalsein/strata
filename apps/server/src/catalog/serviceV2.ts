@@ -1,3 +1,4 @@
+import type { FileRow } from "../library";
 import type { ProgressRow } from "../progress";
 import { topGenres, watchStats } from "./watchStats";
 import { logger } from "../log";
@@ -425,6 +426,14 @@ export class CatalogServiceV2 extends CatalogService {
     const [related, upNext, cards] = await Promise.all([this.relatedCards(page), this.showUpNext(ref, s, watched, available), recommendations]);
     const { anime, scores: ratings } = page;
     return { available, anime, related, ratings, upNext, mine: { listed: page.listed, reminded: page.reminded, rating: page.rating, progress: undefined }, recommendations: cards };
+  }
+
+  /** With the episode's catalogue id, so the apps needn't look it up; without one only for an episode the catalogue hasn't got yet. */
+  protected override async showUpNext(ref: TitleRef, show: ShowTitle, watched: ProgressRow[], known?: FileRow[]) {
+    const next = await super.showUpNext(ref, show, watched, known);
+    if (!next || "id" in next) return next;
+    const id = (await this.progress.episodeIds(ref.id, next.season, [next.episode]).catch(() => null))?.get(next.episode);
+    return id ? { id, ...next } : next;
   }
 
   /** The page's related anime as cards, each labelled with how it's related ("Sequel"…). */

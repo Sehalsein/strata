@@ -31,11 +31,12 @@ import { serverSettingsSchema, SERVER_SECRET_KEYS, SettingsStore, type ServerSet
 import { SubtitleService } from "./playback/subtitles";
 import { Bonjour } from "./platform/bonjour";
 import { createUpdater, deployedUpdates, type SelfUpdate } from "./update";
-import { API_VERSION, VERSION } from "./version";
+import { API_VERSION, API_VERSIONS, VERSION } from "./version";
 import { Households, type Household } from "./household";
 import { runtime } from "#runtime";
 import { globalFetch } from "./net";
 import { JOB_SCHEDULE, WOKEN_JOBS, nextScheduledRun } from "./cloudSchedule";
+import { analyzeChanged } from "./db/statistics";
 import { PostgresLeases } from "./leases";
 import { FetchOnce } from "./fetchOnce";
 import { ImageCopies } from "./images/copies";
@@ -268,8 +269,8 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   // Table statistics for the bundled database's planner (see JOB_SCHEDULE).
   register("analyzeDatabase", async () => {
     const started = Date.now();
-    await db.execute(sql`ANALYZE`);
-    return { ms: Date.now() - started };
+    const tables = await analyzeChanged(db);
+    return { tables, ms: Date.now() - started };
   });
   // Rails, put together ahead of time and kept (rails.ts), for v2's pages to read as they
   // are: the job runs every 6 hours, and puts together everyone's for each region a household
@@ -426,7 +427,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   // Started by main.ts once the HTTP server is listening; refreshed when the name/toggle changes.
   const bonjour = new Bonjour(() => {
     const s = settings.get();
-    return s.bonjourEnabled && profile.bonjour ? { name: s.serverName, port: config.port, txt: { version: VERSION, api: String(API_VERSION), id: serverId } } : null;
+    return s.bonjourEnabled && profile.bonjour ? { name: s.serverName, port: config.port, txt: { version: VERSION, api: String(API_VERSION), apis: API_VERSIONS.join(","), id: serverId } } : null;
   });
   settings.onChange(() => bonjour.refresh());
 

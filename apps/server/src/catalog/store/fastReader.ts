@@ -7,7 +7,7 @@ import type { EntryLink } from "./ids";
 import type { TmdbEpisode } from "../tmdb";
 import { SLOT_RULES, type Slot } from "./artwork";
 import { assembleItem, type ItemRows, type ListItem, type SeasonRows, type TitleRows, type Translation } from "./reader";
-import { FETCHED_LINKS } from "./sources";
+import { awaitsTmdb, FETCHED_LINKS } from "./sources";
 import { ANIME_RELATIONS } from "./importer";
 import { RESUME_FLOOR_MS, RESUME_MIN_MS, RESUME_MIN_RATIO, type ProgressRow, type TrackedTitle } from "../../progress";
 import { keepRails, keepUserRails, type BuiltRail } from "../rails";
@@ -251,6 +251,8 @@ export interface FastTitle {
   rows: Omit<TitleRows, "seasonNames">;
   tmdbId: number;
   freshness: Freshness;
+  /** Only an anime site's details are here: TMDB is still to be asked (`awaitsTmdb`). */
+  partial: boolean;
 }
 
 /** A season's rows, with its show's TMDB id and whether TMDB's episodes of it are here and fresh. */
@@ -858,7 +860,7 @@ function titleDoc(language: string): SQL {
   const own = sql`t.id`;
   return sql`json_build_object(
         't', to_json(t),
-        'links', (SELECT coalesce(json_agg(json_build_object('source', l.source, 'sourceId', l.source_id, 'fetchedAt', l.fetched_at) ORDER BY l.ctid), '[]'::json) FROM title_links l WHERE l.title_id = t.id),
+        'links', (SELECT coalesce(json_agg(json_build_object('source', l.source, 'sourceId', l.source_id, 'fetchedAt', l.fetched_at, 'refreshAfter', l.refresh_after) ORDER BY l.ctid), '[]'::json) FROM title_links l WHERE l.title_id = t.id),
         'genres', (SELECT coalesce(json_agg(json_build_object('id', gl.source_id, 'name', g.name) ORDER BY tg.ctid), '[]'::json)
           FROM title_genres tg JOIN genres g ON g.id = tg.genre_id LEFT JOIN title_links gl ON gl.genre_id = g.id AND gl.source = 'tmdb_genre'
           WHERE tg.title_id = t.id AND tg.provider = ${genreProvider(own)}),
@@ -885,7 +887,7 @@ function titleDoc(language: string): SQL {
 function titleOf(raw: unknown): FastTitle {
     const d = raw as {
       t: Record<string, unknown>;
-      links: { source: string; sourceId: string; fetchedAt: number | null }[];
+      links: { source: string; sourceId: string; fetchedAt: number | null; refreshAfter: number | null }[];
       genres: TitleRows["genreRows"];
       credits: TitleRows["creditRows"];
       videos: Record<string, unknown>[];
@@ -911,6 +913,7 @@ function titleOf(raw: unknown): FastTitle {
     return {
       tmdbId: Number.isFinite(tmdbId) ? tmdbId : 0,
       freshness: freshness(d.links, t.refreshAfter),
+      partial: d.links.some(awaitsTmdb),
       rows: {
         t,
         links: d.links,

@@ -11,6 +11,13 @@ export const VERSION: string = typeof STRATA_BUILD_VERSION === "string" ? STRATA
 export const API_VERSION = 1;
 
 /**
+ * Every API this server speaks: 1 is `/api` (routes/catalog.ts, deprecated: it stays for
+ * apps before 0.8), 2 is `/api/v2`. Apps from 0.8 look for the 2 here; `API_VERSION` stays 1
+ * while v1 is served, as older apps refuse a server whose number isn't exactly theirs.
+ */
+export const API_VERSIONS = [1, 2];
+
+/**
  * The update feed this binary was built for. Either a template naming the channel, e.g.
  * `https://github.com/<owner>/<repo>/releases/download/server-{channel}`, or a base like
  * `https://updates.example.com/server` (stable) / `…/server/nightly` (nightly). Empty in dev

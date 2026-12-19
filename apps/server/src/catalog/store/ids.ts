@@ -138,6 +138,11 @@ export class CatalogueIds {
       );
       if (viaTmdb) return viaTmdb;
     }
+    // TMDB's title isn't here and can't be fetched without a key, so there's nowhere to put
+    // the entry: don't spend one of AniList's slow turns finding that out, on every visit.
+    if (onTmdb && tmdb && !tmdb.configured && !(await this.linked(onTmdb[0] === "movie" ? "tmdb_movie" : "tmdb_show", String(onTmdb[1])))) {
+      throw new Error(`AniList ${anilistId} is TMDB's ${onTmdb[0]} ${onTmdb[1]}, which needs a TMDB key`);
+    }
     await this.importer.fromAnilist(anilistId, tmdb);
     const placed = await this.linked("anilist", String(anilistId));
     if (!placed) throw new Error(`AniList ${anilistId} wasn't placed in the catalogue`);

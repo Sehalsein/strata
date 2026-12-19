@@ -30,6 +30,13 @@ export const SOURCE_ORDER: SourceProvider[] = ["manual", "tmdb", "anilist", "kit
 const ANIME_AIR_DATES: SourceProvider[] = ["manual", "anilist", "tmdb", "kitsu"];
 /** The links details are fetched from, and whose source each one fills. */
 export const FETCHED_LINKS: Record<string, Exclude<SourceProvider, "manual">> = { tmdb_movie: "tmdb", tmdb_show: "tmdb", anilist: "anilist", kitsu: "kitsu" };
+/**
+ * Is TMDB still to be asked about a title for the first time? One brought in from AniList or
+ * Kitsu has only their details until then: no cast, and some of its seasons. False for an
+ * hour after TMDB couldn't answer (the link's `refreshAfter`): what's here is shown.
+ */
+export const awaitsTmdb = (l: { source: string; fetchedAt: number | null; refreshAfter: number | null }) =>
+  FETCHED_LINKS[l.source] === "tmdb" && l.fetchedAt === null && (l.refreshAfter ?? 0) <= Date.now();
 /** Links that make a title anime. */
 const ANIME_LINKS = new Set(["anilist", "kitsu", "mal", "anidb"]);
 

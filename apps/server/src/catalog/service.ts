@@ -118,6 +118,11 @@ const FULL_ADDON_ROW = 100;
 /** "For you" only recommends titles rated at least this well, by this many people. */
 const FOR_YOU_MIN_RATING = 6.3;
 const FOR_YOU_MIN_VOTES = 150;
+/**
+ * How long Home waits for new anime to be brought into the catalogue (AniList answers one
+ * title every couple of seconds); the rest carry on and are there next time.
+ */
+const HOME_ANIME_WAIT_MS = 1_500;
 /** "Because you watched" rows at most: one each for the strongest taste signals. */
 const BECAUSE_ROWS = 3;
 
@@ -217,6 +222,8 @@ export class CatalogService {
    * not at all / by TMDB's (v1's).
    */
   protected readonly catalogueIds: boolean = false;
+  /** Anime sites' entries being brought into the catalogue now, by "site:id" (see `placeInOrder`). */
+  private readonly placing = new SharedWork<string, EntryPlace | null>();
 
   constructor(
     protected readonly tmdb: CatalogueTmdb,
@@ -358,7 +365,7 @@ export class CatalogService {
     const recent = Promise.all([
       safe("recentMovies", () => this.newlyReleased("movie", (i) => !isAnimeFilm(i))).then((c) => c ?? []),
       safe("latestEpisodes", () => this.latestEpisodes((i) => !isAnimeShow(i))).then((c) => c ?? []),
-      safe("recentAnime", () => this.newAnime()).then((c) => c ?? []),
+      safe("recentAnime", () => this.newAnime(HOME_ANIME_WAIT_MS)).then((c) => c ?? []),
     ]);
     const [trendingMovieList, trendingShows, trendingAnimeShows] = await trending;
     const trendingMovies = trendingMovieList ? await this.cards(trendingMovieList.filter((i) => !isAnimeFilm(i)), "movie") : null;
@@ -699,32 +706,42 @@ export class CatalogService {
     return cards.map((c) => (firsts.get(c.ref) ? { ...c, badge: firsts.get(c.ref) } : c));
   }
 
-  /** Cards for Kitsu's entries, in its order, as `anilistCards`. */
-  protected async kitsuCards(kitsuIds: number[], limit: number): Promise<TitleCard[]> {
-    const places = await this.placeInOrder("kitsu", kitsuIds, limit, (id) => this.ids.kitsu(this.tmdb, id));
+  /** Cards for Kitsu's entries, in its order, as `anilistCards`; `waitMs` as in `placeInOrder`. */
+  protected async kitsuCards(kitsuIds: number[], limit: number, waitMs?: number): Promise<TitleCard[]> {
+    const places = await this.placeInOrder("kitsu", kitsuIds, limit, (id) => this.ids.kitsu(this.tmdb, id), waitMs);
     return this.cardsFor([...new Set(places.flatMap((p) => (p ? [p.titleId] : [])))].slice(0, limit));
   }
 
   /**
    * Where each of an anime site's entries is in the catalogue, in order. What's linked
    * already is one look-up for them all; the rest are brought in a few at a time, until
-   * `limit` titles are placed. Ones that can't be (nobody has them) are null.
+   * `limit` titles are placed. Ones that can't be (nobody has them) are null. With `waitMs`,
+   * so are those not placed by then: they carry on in the background, for next time.
    */
-  private async placeInOrder(provider: "anilist" | "kitsu", entries: number[], limit: number, place: (id: number) => Promise<EntryPlace | null>): Promise<(EntryPlace | null)[]> {
+  private async placeInOrder(provider: "anilist" | "kitsu", entries: number[], limit: number, place: (id: number) => Promise<EntryPlace | null>, waitMs?: number): Promise<(EntryPlace | null)[]> {
     const known = await this.ids.linkedAll(provider, entries.map(String));
     const out: (EntryPlace | null)[] = entries.map((id) => known.get(String(id)) ?? null);
-    const titles = new Set<string>();
-    for (let i = 0; i < entries.length; i += 8) {
-      const placed = await Promise.all(
-        entries.slice(i, i + 8).map((id, n) => (out[i + n] ? Promise.resolve(out[i + n]!) : place(id).catch((err) => (log.debug(`Couldn't place ${provider} ${id}`, err), null)))),
-      );
-      placed.forEach((p, n) => {
-        out[i + n] = p;
-        if (p) titles.add(p.titleId);
-      });
-      if (titles.size >= limit) break;
+    const placeRest = async () => {
+      const titles = new Set<string>();
+      for (let i = 0; i < entries.length; i += 8) {
+        await Promise.all(
+          entries.slice(i, i + 8).map(async (id, n) => {
+            // Visits at the same time share the work, rather than each asking again.
+            out[i + n] ??= await this.placing.get(`${provider}:${id}`, () => place(id)).catch((err) => (log.debug(`Couldn't place ${provider} ${id}`, err), null));
+            if (out[i + n]) titles.add(out[i + n]!.titleId);
+          }),
+        );
+        if (titles.size >= limit) break;
+      }
+    };
+    const placing = placeRest();
+    if (waitMs === undefined) {
+      await placing;
+      return out;
     }
-    return out;
+    runtime.background(placing);
+    await Promise.race([placing, runtime.sleep(waitMs)]);
+    return [...out];
   }
 
   /**
@@ -1298,19 +1315,26 @@ export class CatalogService {
   protected async showUpNext(ref: TitleRef, show: ShowTitle, watched: ProgressRow[], known?: FileRow[]) {
     const files = (known ?? (await this.library.filesFor(ref))).filter((f) => f.season !== null && f.episode !== null);
     const has = (season: number, episode: number) => files.some((f) => f.season === season && f.episode === episode);
-    const at = (season: number, episode: number, positionMs = 0) => ({ season, episode, positionMs, available: has(season, episode) });
+    // v2 names the episode by its catalogue id too (CatalogServiceV2 finds the ones not known here).
+    const at = (season: number, episode: number, id: string | null | undefined, positionMs = 0) => ({
+      ...(this.catalogueIds && id ? { id } : {}),
+      season,
+      episode,
+      positionMs,
+      available: has(season, episode),
+    });
     const inProgress = watched.filter(isResumable).sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    if (inProgress) return at(inProgress.season, inProgress.episode, inProgress.positionMs);
+    if (inProgress) return at(inProgress.season, inProgress.episode, inProgress.episodeId, inProgress.positionMs);
     const furthest = watched.filter((w) => w.completed).sort((a, b) => b.season - a.season || b.episode - a.episode)[0];
     if (furthest) {
       const next = await this.episodeAfter(ref.id, furthest.season, furthest.episode).catch(() => null);
-      if (next) return at(next.season, next.episode);
+      if (next) return at(next.season, next.episode, next.id);
     }
     // Nothing watched yet: the first episode the library has, else the show's first.
     const firstOwned = files.filter((f) => f.season! > 0).sort((a, b) => a.season! - b.season! || a.episode! - b.episode!)[0];
-    if (firstOwned) return at(firstOwned.season!, firstOwned.episode!);
+    if (firstOwned) return at(firstOwned.season!, firstOwned.episode!, null);
     const first = show.seasons.filter((s) => s.season_number > 0 && s.episode_count > 0).sort((a, b) => a.season_number - b.season_number)[0];
-    return first ? at(first.season_number, 1) : null;
+    return first ? at(first.season_number, 1, null) : null;
   }
 
   /** The titles on this person's list (My List), newest first. */
@@ -1339,12 +1363,12 @@ export class CatalogService {
     return await this.cards(dedupe(pages.flat().filter(keep)).slice(0, 20), type);
   }
 
-  /** New anime: this season's series as Kitsu ranks them, with recent anime films mixed in. */
-  protected async newAnime(): Promise<TitleCard[]> {
+  /** New anime: this season's series as Kitsu ranks them, with recent anime films mixed in; `waitMs` as in `placeInOrder`. */
+  protected async newAnime(waitMs?: number): Promise<TitleCard[]> {
     const kitsu = this.anime?.kitsu;
     const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
     const [series, films] = await Promise.all([
-      kitsu ? kitsu.rail("series", "season").then((ranked) => this.kitsuCards(ranked, 20)) : Promise.resolve([] as TitleCard[]),
+      kitsu ? kitsu.rail("series", "season").then((ranked) => this.kitsuCards(ranked, 20, waitMs)) : Promise.resolve([] as TitleCard[]),
       this.tmdb
         .discover("movie", { ...ANIME_DISCOVER, sort_by: "popularity.desc", "release_date.gte": day(120), "release_date.lte": day(0), with_release_type: "4|5" })
         .then((p) => this.cards(p.results, "movie"))

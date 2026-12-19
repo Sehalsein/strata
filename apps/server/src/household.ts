@@ -96,6 +96,8 @@ export class Household {
   readonly catalog: CatalogService;
   /** The v2 API's catalog: v1's answers, on one-statement reads (serviceV2.ts). */
   readonly catalogV2: CatalogServiceV2;
+  /** The catalogue as v2 reads it. */
+  readonly tmdbV2: CatalogueTmdbV2;
   readonly calendar: CalendarService;
   /** The v2 API's calendar: v1's, on the v2 catalogue client. */
   readonly calendarV2: CalendarService;
@@ -139,7 +141,7 @@ export class Household {
     this.library = new Library(db, organizationId, tmdb, new Matcher(tmdb, ids, new AnimeMatcher(anime.anilist, anime.ids, tmdb, ids, anime.kitsu)));
     const addonRows = (this.addonRows = new AddonRows(() => this.addons(), (id, type) => ids.external(tmdb, id, type), (titleIds) => this.catalog.titleCards(titleIds), shared.fetch, this.addonHealth));
     this.catalog = new CatalogService(tmdb, ids, this.library, shared.progress, settings, anime, this.omdb, [addonRows]);
-    const tmdbV2 = new CatalogueTmdbV2(shared.catalogue, new FastReader(db), organizationId, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch);
+    const tmdbV2 = (this.tmdbV2 = new CatalogueTmdbV2(shared.catalogue, new FastReader(db), organizationId, () => settingsStore.getSecret("tmdbApiKey"), () => settingsStore.get().language, shared.fetch));
     // v2 asks AniList and Kitsu only for what the catalogue keeps (its jobs), never through api_cache;
     // OMDb's scores are the importer's, asked whenever it fetches a title.
     const animeV2 = { ids: anime.ids, anilist: anime.anilist.uncached(), kitsu: anime.kitsu.uncached() };
@@ -192,13 +194,13 @@ export class Household {
    * The catalogue's movie, or episode by its place in its show, that a play or progress names.
    * A season the catalogue hasn't opened yet is brought in first; null when there's no such episode.
    */
-  async itemOf(target: TitleTarget): Promise<WatchItem | null> {
+  async itemOf(target: TitleTarget, tmdb: CatalogueTmdb = this.tmdb): Promise<WatchItem | null> {
     if (target.mediaType === "movie") return { titleId: target.titleId, episodeId: null };
     if (target.season === undefined || target.episode === undefined) return null;
     const ids = this.shared.ids;
     let episodeId = await ids.episodeAt(target.titleId, target.season, target.episode);
     if (!episodeId) {
-      await this.tmdb.seasonOf(target.titleId, target.season).catch(() => null);
+      await tmdb.seasonOf(target.titleId, target.season).catch(() => null);
       episodeId = await ids.episodeAt(target.titleId, target.season, target.episode);
     }
     return episodeId ? { titleId: target.titleId, episodeId } : null;

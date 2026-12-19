@@ -42,6 +42,7 @@ import {
 import { uuidv7 } from "../../db/uuid7";
 import { storedSize, type ImageCopies } from "../../images/copies";
 import { logger } from "../../log";
+import { runtime } from "#runtime";
 import type { Anilist, AnilistDate, AnilistTitle } from "../anime/anilist";
 import type { AnimeChanges, AnimeEntry, AnimeIds } from "../anime/ids";
 import type { Kitsu, KitsuDetails, KitsuEpisode } from "../anime/kitsu";
@@ -203,6 +204,8 @@ const MAX_PREQUELS = 8;
 const KITSU_MAX_EPISODES = 100;
 /** A link whose fetch failed is tried again after this long. */
 const FAILED_RETRY = 60 * 60_000;
+/** How long a fetch waits for OMDb's scores, from when they're asked: someone may be waiting for the page. */
+const SCORES_WAIT_MS = 1_500;
 /** The anime sites a title's fetched from; a TMDB title's, by the animeEntries job. */
 const ANIME_SITES = ["anilist", "kitsu"];
 
@@ -279,6 +282,7 @@ export class CatalogueImporter {
     const detail = await tmdb.catalogueTitle<TmdbCatalogueTitle>(kind, tmdbId);
     // Its scores asked meanwhile, kept once it's written.
     const imdbId = detail.external_ids?.imdb_id || detail.imdb_id || null;
+    const asked = Date.now();
     const scores = imdbId ? this.askOmdb((omdb) => omdb.fetchRatings(imdbId)) : Promise.resolve(undefined);
     const all = (opts.seasons ?? "all") === "all";
     // All or nothing: a season missing would look like its episodes had gone.
@@ -288,7 +292,7 @@ export class CatalogueImporter {
     const id = await this.retryOnce(() => this.db.transaction((tx) => this.writeTmdb(tx, kind, detail, seasonList, all, entries)));
     // Its seasons are TMDB's for now: the anime jobs group them, then fetch its entries with other titles'.
     if (entries?.length) await this.queueAnime(id, kind === "show");
-    await this.keepTitleScores(id, await scores);
+    await this.keptSoon(asked, scores.then((found) => this.keepTitleScores(id, found)));
     if (kind === "show" && all && imdbId) await this.keepSeasonScores(id, imdbId, detail.seasons?.map((s) => s.season_number) ?? []);
     await this.copyArtwork(id);
     if (!opts.quiet) this.filled(id);
@@ -308,6 +312,7 @@ export class CatalogueImporter {
     const around = layout.around(seasonNumber);
     // Their episodes' scores asked meanwhile, kept once they're written.
     const imdbId = await this.imdbIdOf(titleId);
+    const asked = Date.now();
     const scores = imdbId ? this.seasonScoresOf(imdbId, around.seasons) : Promise.resolve(new Map<number, Map<number, number>>());
     const fetched = await Promise.all(around.tmdbSeasons.map((n) => tmdb.catalogueSeason<TmdbCatalogueSeason>(showId, n)));
     const filled = await this.db.transaction(async (tx) => {
@@ -322,12 +327,19 @@ export class CatalogueImporter {
       if (!seasonId) throw new CatalogueError("That season isn't in the catalog.", 404);
       return { seasonId, seasonIds: [...new Set(written.values())] };
     });
-    await this.writeSeasonScores(titleId, await scores);
+    await this.keptSoon(asked, scores.then((found) => this.writeSeasonScores(titleId, found)));
     this.filled(titleId, filled.seasonIds);
     return filled.seasonId;
   }
 
   // MARK: - Scores
+
+  /** Waits for scores to be kept, but not past `SCORES_WAIT_MS` after they were asked: late ones are kept in the background, there for the next visit. */
+  private async keptSoon(asked: number, kept: Promise<void>) {
+    const done = kept.catch((err) => log.warn("Couldn't keep OMDb's scores", err));
+    runtime.background(done);
+    await Promise.race([done, runtime.sleep(Math.max(0, asked + SCORES_WAIT_MS - Date.now()))]);
+  }
 
   /** A title's IMDb id, as its link says. */
   private async imdbIdOf(titleId: string): Promise<string | null> {

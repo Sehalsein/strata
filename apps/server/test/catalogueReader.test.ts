@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { closeDatabase, openDatabase, type Db } from "../src/db";
 import { episodes, episodeTranslations, images, people, personCredits, seasonTranslations, titleLinks, titles, titleTranslations } from "../src/db/schema";
 import { ApiCache } from "../src/catalog/apiCache";
-import { imageUrl, fullSize, logoUrl } from "../src/catalog/tmdb";
+import { imageUrl, fullSize, logoUrl, Tmdb } from "../src/catalog/tmdb";
 import { crewOf } from "../src/catalog/service";
 import { CatalogueImporter } from "../src/catalog/store/importer";
 import { CatalogueEditor } from "../src/catalog/store/editor";
@@ -404,6 +404,8 @@ describe("other sites' ids lead to the catalogue's", () => {
   anime.index([
     { anilist_id: 9001, type: "TV", themoviedb_id: { tv: 500 }, season: { tmdb: 1 }, episode_offset: { tmdb: 1 } },
     { anilist_id: 9002, type: "MOVIE", themoviedb_id: { movie: 600 } },
+    { anilist_id: 9003, type: "TV", themoviedb_id: { tv: 987654 } },
+    { anilist_id: 9004, type: "MOVIE", themoviedb_id: { movie: 600 } },
   ]);
   const anilistAsked: number[] = [];
   const anilist = {
@@ -453,6 +455,18 @@ describe("other sites' ids lead to the catalogue's", () => {
     // An AniList season isn't the show's own AniList id.
     const show = await titleOf("tmdb_show", 500);
     expect((await ids.links([show])).get(show)?.anilist).toBeUndefined();
+  });
+
+  test("without a TMDB key, an entry TMDB has waits for one, without asking AniList", async () => {
+    const noKey = new Tmdb(new ApiCache(db), () => undefined, () => "en-US", tmdbFetch);
+    const asked = anilistAsked.length;
+    await expect(ids.anilist(noKey, 9003)).rejects.toThrow("needs a TMDB key");
+    expect(anilistAsked).toHaveLength(asked);
+    expect(await ids.linked("anilist", "9003")).toBeNull();
+
+    // One whose TMDB title is here already needs no key.
+    expect((await ids.anilist(noKey, 9004)).titleId).toBe(await titleOf("tmdb_movie", 600));
+    expect(anilistAsked).toHaveLength(asked + 1);
   });
 
   test("an add-on's ids name the catalogue's titles", async () => {

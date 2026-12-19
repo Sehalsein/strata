@@ -121,7 +121,21 @@ const viewer = (c: Context<Env>) => c.var.household.viewer(userOf(c), false, c.v
 // rows), so they're kept only briefly: a change in Pages shows up within minutes.
 const TTL = { catalog: DAY, page: 10 * 60, title: DAY, calendar: 6 * HOUR, search: HOUR } as const;
 
+/** When v1 was deprecated for `/api/v2` (RFC 9745's Deprecation header, in seconds). */
+const DEPRECATED_AT = Date.UTC(2026, 11, 18) / 1000;
+
+/**
+ * The v1 API. Deprecated: apps from 0.8 use `/api/v2` (routes/v2.ts) alone. It stays, as it
+ * is, for the apps already installed; add nothing here. Every answer says so in its headers.
+ */
 export const catalogRoutes = new Hono<Env>()
+  .use(async (c, next) => {
+    await next();
+    // Not on files: their answers go out unwrapped (see serveRange).
+    if (!c.res.headers.get("Content-Type")?.includes("application/json")) return;
+    c.header("Deprecation", `@${DEPRECATED_AT}`);
+    c.header("Link", '</api/v2>; rel="successor-version"');
+  })
   .use(requireAuth, requireHousehold, legacyAnswers())
 
   // Both parts at once, for apps that don't ask for them separately.
