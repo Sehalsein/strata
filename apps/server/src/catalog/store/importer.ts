@@ -208,6 +208,8 @@ const FAILED_RETRY = 60 * 60_000;
 const SCORES_WAIT_MS = 1_500;
 /** How long a title's fetch waits for the anime id list, from when it began to load (a home server's first download takes longer). */
 const ANIME_LIST_WAIT_MS = 1_500;
+/** How long after the last of a title's details came in it still counts as `unsettled`: a page read just before mustn't pass for whole. */
+const SETTLED_AFTER_MS = 5_000;
 /** The anime sites a title's fetched from; a TMDB title's, by the animeEntries job. */
 const ANIME_SITES = ["anilist", "kitsu"];
 
@@ -295,8 +297,8 @@ export class CatalogueImporter {
     const id = await this.retryOnce(() => this.db.transaction((tx) => this.writeTmdb(tx, kind, detail, seasonList, all, entries)));
     // Its seasons are TMDB's for now: the anime jobs group them, then fetch its entries with other titles'.
     if (entries?.length) await this.queueAnime(id, kind === "show");
-    if (found === "late") runtime.background(this.linkOnceListed(id, kind, tmdbId).catch((err) => log.warn(`Couldn't link ${id}'s anime entries`, err)));
-    await this.keptSoon(asked, scores.then((found) => this.keepTitleScores(id, found)));
+    if (found === "late") this.comingLate(id, this.linkOnceListed(id, kind, tmdbId).catch((err) => log.warn(`Couldn't link ${id}'s anime entries`, err)));
+    await this.keptSoon(id, asked, scores.then((found) => this.keepTitleScores(id, found)));
     if (kind === "show" && all && imdbId) await this.keepSeasonScores(id, imdbId, detail.seasons?.map((s) => s.season_number) ?? []);
     await this.copyArtwork(id);
     if (!opts.quiet) this.filled(id);
@@ -331,18 +333,46 @@ export class CatalogueImporter {
       if (!seasonId) throw new CatalogueError("That season isn't in the catalog.", 404);
       return { seasonId, seasonIds: [...new Set(written.values())] };
     });
-    await this.keptSoon(asked, scores.then((found) => this.writeSeasonScores(titleId, found)));
+    await this.keptSoon(titleId, asked, scores.then((found) => this.writeSeasonScores(titleId, found)));
     this.filled(titleId, filled.seasonIds);
     return filled.seasonId;
   }
 
+  // MARK: - Details that come late
+
+  /** Titles whose fetch didn't wait for all of their details: how many are still to come, and when the last came. */
+  private readonly unsettled = new Map<string, { pending: number; until: number }>();
+
+  /**
+   * Is the title's page without details that are on their way (scores, anime entries)? The
+   * apps mustn't keep that page: the next visit has them.
+   */
+  isUnsettled(titleId: string): boolean {
+    const late = this.unsettled.get(titleId);
+    return !!late && (late.pending > 0 || late.until > Date.now());
+  }
+
+  /** Work on a title's details carrying on after its page is answered; it doesn't throw. */
+  private comingLate(titleId: string, work: Promise<unknown>) {
+    for (const [id, l] of this.unsettled) if (!l.pending && l.until <= Date.now()) this.unsettled.delete(id);
+    const late = this.unsettled.get(titleId) ?? { pending: 0, until: 0 };
+    this.unsettled.set(titleId, late);
+    late.pending++;
+    runtime.background(
+      work.then(() => {
+        late.pending--;
+        late.until = Date.now() + SETTLED_AFTER_MS;
+      }),
+    );
+  }
+
   // MARK: - Scores
 
-  /** Waits for scores to be kept, but not past `SCORES_WAIT_MS` after they were asked: late ones are kept in the background, there for the next visit. */
-  private async keptSoon(asked: number, kept: Promise<void>) {
-    const done = kept.catch((err) => log.warn("Couldn't keep OMDb's scores", err));
+  /** Waits for a title's scores to be kept, but not past `SCORES_WAIT_MS` after they were asked: late ones are kept in the background, there for the next visit (`isUnsettled`). */
+  private async keptSoon(titleId: string, asked: number, kept: Promise<void>) {
+    const done = kept.catch((err) => log.warn("Couldn't keep OMDb's scores", err)).then(() => true);
     runtime.background(done);
-    await Promise.race([done, runtime.sleep(Math.max(0, asked + SCORES_WAIT_MS - Date.now()))]);
+    if (!(await Promise.race([done, runtime.sleep(Math.max(0, asked + SCORES_WAIT_MS - Date.now())).then(() => false)]))) this.comingLate(titleId, done);
   }
 
   /** A title's IMDb id, as its link says. */

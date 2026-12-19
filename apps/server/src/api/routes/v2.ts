@@ -41,6 +41,12 @@ async function titleAt(c: Context<Env>, id: string): Promise<TitleRef> {
   return ref;
 }
 
+/** A title's or season's page. One without details still on their way isn't kept for the day: the app asks again next time. */
+function titlePage<T extends object>(c: Context<Env>, ref: TitleRef, page: T) {
+  if (c.var.services.catalogue.importer.isUnsettled(ref.id)) c.header("Cache-Control", "private, no-cache");
+  return c.json(page);
+}
+
 /**
  * What's watched, by its catalogue id: a film (its title's id) or an episode (the
  * episode's). A show isn't watched itself: its episodes are.
@@ -113,8 +119,14 @@ export const v2Routes = new Hono<Env>()
 
   // MARK: - Titles, people, search, calendar
 
-  .get("/titles/:id", cacheFor(TTL.title), async (c) => c.json(await viewer(c).title(await titleAt(c, c.req.param("id")))))
-  .get("/titles/:id/seasons/:n", cacheFor(TTL.title), async (c) => c.json(await viewer(c).titleSeason(await titleAt(c, c.req.param("id")), intParam(c, "n"))))
+  .get("/titles/:id", cacheFor(TTL.title), async (c) => {
+    const ref = await titleAt(c, c.req.param("id"));
+    return titlePage(c, ref, await viewer(c).title(ref));
+  })
+  .get("/titles/:id/seasons/:n", cacheFor(TTL.title), async (c) => {
+    const ref = await titleAt(c, c.req.param("id"));
+    return titlePage(c, ref, await viewer(c).titleSeason(ref, intParam(c, "n")));
+  })
   // The copies to play: the library's (instant); `discover=true` adds releases from the
   // scrapers (a few seconds), `refresh=true` with it searches again. A show's: its episode's.
   .get("/titles/:id/sources", async (c) => {

@@ -1,8 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { setUp, startTestServer, type TestServer } from "./helpers";
-import { ApiCache } from "../src/catalog/apiCache";
+import { ApiCache, NoApiCache } from "../src/catalog/apiCache";
+import { Omdb } from "../src/catalog/omdb";
 import { rowsOf } from "../src/db";
+import { titleScores } from "../src/db/schema";
 
 // The v2 API (/api/v2, routes/v2.ts): resources by catalogue id, the method says what's done.
 let server: TestServer;
@@ -81,6 +83,40 @@ describe("genres", () => {
 });
 
 describe("titles", () => {
+  test("a page that went out before its scores came isn't kept by the apps; a whole one is, for a day", async () => {
+    const { importer } = server.services.catalogue;
+    const kept = async (path: string) => (await send("GET", path)).headers.get("Cache-Control");
+    const aDay = expect.stringContaining("max-age=86400");
+    expect(await kept(`/titles/${show}`)).toEqual(aDay);
+
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    const omdb = new Omdb(new NoApiCache(), () => "key", (async () => {
+      await slow;
+      return Response.json({ Response: "True", imdbRating: "7.3", Ratings: [], Episodes: [] });
+    }) as unknown as typeof fetch);
+    importer.scoresFrom(async () => [omdb]);
+    try {
+      await importer.fromTmdb((await server.household()).tmdb, "show", 9001, { seasons: "none" });
+      expect(await kept(`/titles/${show}`)).toBe("private, no-cache");
+      expect(await kept(`/titles/${show}/seasons/1`)).toBe("private, no-cache");
+      expect(await kept(`/titles/${bunny}`)).toEqual(aDay);
+
+      // They come: the next visit has them. A page read just before they did isn't kept either.
+      answer();
+      for (let i = 0; i < 200 && !(await get(`/titles/${show}`)).ratings?.imdb; i++) await Bun.sleep(10);
+      expect((await get(`/titles/${show}`)).ratings).toEqual({ imdb: 7.3 });
+      expect(await kept(`/titles/${show}`)).toBe("private, no-cache");
+      setSystemTime(Date.now() + 10_000);
+      expect(await kept(`/titles/${show}`)).toEqual(aDay);
+    } finally {
+      setSystemTime();
+      answer();
+      importer.scoresFrom(async () => []);
+      await server.services.db.delete(titleScores);
+    }
+  });
+
   test("by catalogue id only; a season's episodes carry theirs", async () => {
     expect((await get(`/titles/${bunny}`)).title).toBe("Big Buck Bunny");
     expect((await send("GET", "/api/v2/titles/tmdb:movie:10378")).status).toBe(404);
