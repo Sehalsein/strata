@@ -206,6 +206,8 @@ const KITSU_MAX_EPISODES = 100;
 const FAILED_RETRY = 60 * 60_000;
 /** How long a fetch waits for OMDb's scores, from when they're asked: someone may be waiting for the page. */
 const SCORES_WAIT_MS = 1_500;
+/** How long a title's fetch waits for the anime id list, from when it began to load (a home server's first download takes longer). */
+const ANIME_LIST_WAIT_MS = 1_500;
 /** The anime sites a title's fetched from; a TMDB title's, by the animeEntries job. */
 const ANIME_SITES = ["anilist", "kitsu"];
 
@@ -288,10 +290,12 @@ export class CatalogueImporter {
     // All or nothing: a season missing would look like its episodes had gone.
     const seasonList = kind === "show" && all ? await Promise.all((detail.seasons ?? []).map((s) => tmdb.catalogueSeason<TmdbCatalogueSeason>(tmdbId, s.season_number))) : [];
     // Which anime entries are its seasons, to link them (an animated title's, when that's still to work out).
-    const entries = await this.animeEntriesFor(kind, detail);
+    const found = await this.animeEntriesFor(kind, detail);
+    const entries = found === "late" ? [] : found;
     const id = await this.retryOnce(() => this.db.transaction((tx) => this.writeTmdb(tx, kind, detail, seasonList, all, entries)));
     // Its seasons are TMDB's for now: the anime jobs group them, then fetch its entries with other titles'.
     if (entries?.length) await this.queueAnime(id, kind === "show");
+    if (found === "late") runtime.background(this.linkOnceListed(id, kind, tmdbId).catch((err) => log.warn(`Couldn't link ${id}'s anime entries`, err)));
     await this.keptSoon(asked, scores.then((found) => this.keepTitleScores(id, found)));
     if (kind === "show" && all && imdbId) await this.keepSeasonScores(id, imdbId, detail.seasons?.map((s) => s.season_number) ?? []);
     await this.copyArtwork(id);
@@ -432,9 +436,10 @@ export class CatalogueImporter {
    * Anime tab finds the title by them, and the title is queued for the anime jobs, which
    * group it, then fetch its entries. Undefined otherwise: what's kept stands, and the list isn't loaded (a newer
    * list's changes are applied by refreshAnimeIds, `placeAnimeAgain`). A title that isn't
-   * animated has none, and never loads it.
+   * animated has none, and never loads it. "late" when the list takes longer than
+   * ANIME_LIST_WAIT_MS to load: the title doesn't wait for it (`linkOnceListed`).
    */
-  private async animeEntriesFor(kind: TitleKind, d: TmdbCatalogueTitle): Promise<AnimeEntry[] | undefined> {
+  private async animeEntriesFor(kind: TitleKind, d: TmdbCatalogueTitle): Promise<AnimeEntry[] | undefined | "late"> {
     const ids = this.anime?.ids;
     if (!ids || !(d.genres ?? []).some((g) => g.id === 16)) return [];
     const tmdbSeasons = (d.seasons ?? []).map((s) => s.season_number);
@@ -444,13 +449,23 @@ export class CatalogueImporter {
       const kept = await storedLayout(this.db, titleId);
       if (kept && tmdbSeasons.every((n) => kept.parts.some((p) => p.tmdbSeason === n))) return undefined;
     }
-    await ids.ready().catch((err) => log.warn("The anime id list isn't available", err));
+    if (!(await ids.readyWithin(ANIME_LIST_WAIT_MS))) return "late";
     const entries = kind === "show" ? ids.show(d.id) : [ids.movie(d.id)].filter((e) => !!e);
     // A Japanese one the list hasn't, or a season of one it doesn't place: a newer list may have it.
     const placesAll = entries.some((e) => e.tmdbSeason === undefined);
     const unplaced = kind === "show" && entries.length && !placesAll && tmdbSeasons.some((n) => n > 0 && !entries.some((e) => e.tmdbSeason === n));
     if ((!entries.length && d.original_language === "ja") || unplaced) ids.wantNewer();
     return entries;
+  }
+
+  /** Links a title written before the anime id list was in to its entries, once it is, and queues it for the anime jobs. */
+  private async linkOnceListed(titleId: string, kind: TitleKind, tmdbId: number) {
+    const { ids } = this.animeClients();
+    await ids.ready();
+    const entries = kind === "show" ? ids.show(tmdbId) : [ids.movie(tmdbId)].filter((e) => !!e);
+    if (!entries.length) return;
+    await this.retryOnce(() => this.db.transaction((tx) => this.linkEntries(tx, titleId, kind, entries)));
+    await this.queueAnime(titleId, kind === "show");
   }
 
   /**
