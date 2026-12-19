@@ -495,7 +495,7 @@ struct ShowDetailView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if isUpNext(show, episode) { Text("Up Next", bundle: .module).eyebrowStyle(Theme.accentText) }
                     Text(verbatim: "\(episode.episode). \(episode.name)").font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(2)
-                    Text(foot(episode)).font(.system(size: 22)).foregroundStyle(Theme.ink3).lineLimit(1)
+                    Text(foot(episode)).font(.system(size: 22)).foregroundStyle(Theme.ink3, focused: Theme.ink2).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
             }

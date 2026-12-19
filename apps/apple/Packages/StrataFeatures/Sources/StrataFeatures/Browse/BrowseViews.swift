@@ -242,7 +242,6 @@ struct RailListView: View {
     }
 }
 
-/// What the Search tab's scope bar narrows results to.
 /// A genre on Search: its name on a tinted tile, opening the Movies or Shows page with the
 /// genre chosen. The tints take turns, so a row of them reads as separate tiles.
 private struct GenreTile: View {
@@ -282,25 +281,6 @@ private struct GenreTile: View {
     }
 }
 
-enum SearchScope: String, CaseIterable, Identifiable {
-    case all, movies, shows
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .all: String(localized: "All", bundle: .module)
-        case .movies: String(localized: "Movies", bundle: .module)
-        case .shows: String(localized: "Shows", bundle: .module)
-        }
-    }
-    func includes(_ card: TitleCard) -> Bool {
-        switch self {
-        case .all: true
-        case .movies: card.type == .movie
-        case .shows: card.type == .show
-        }
-    }
-}
-
 /// The last searches on this device, newest first, kept per profile.
 struct RecentSearches {
     static let limit = 8
@@ -331,7 +311,6 @@ struct SearchTab: View {
     @Environment(AppServices.self) private var services
     @Environment(\.selectedTab) private var selectedTab
     @State private var query = ""
-    @State private var scope = SearchScope.all
 
     var body: some View {
         tab
@@ -353,15 +332,13 @@ struct SearchTab: View {
     @ViewBuilder private var tab: some View {
         #if os(iOS)
         StackHost(tab: .search) {
-            SearchView(query: $query, scope: scope)
+            SearchView(query: $query)
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Movies and shows", bundle: .module))
-                .searchScopes($scope) { scopeTags }
         }
         #else
         StackHost(tab: .search) {
-            SearchView(query: $query, scope: scope)
+            SearchView(query: $query)
                 .searchable(text: $query, prompt: String(localized: "Movies and shows", bundle: .module))
-                .searchScopes($scope) { scopeTags }
                 #if os(tvOS)
                 // Below the sidebar's "‹ Search" button, which otherwise sits on the typed text.
                 .padding(.top, 72)
@@ -369,16 +346,11 @@ struct SearchTab: View {
         }
         #endif
     }
-
-    @ViewBuilder private var scopeTags: some View {
-        ForEach(SearchScope.allCases) { Text($0.title).tag($0) }
-    }
 }
 
 struct SearchView: View {
     @Environment(AppServices.self) private var services
     @Binding var query: String
-    var scope = SearchScope.all
     @State private var results: Loadable<[TitleCard]>?
     @State private var recents: [String] = []
     @State private var trending: [TitleCard] = []
@@ -398,11 +370,9 @@ struct SearchView: View {
                 SkeletonGrid(inset: Self.gridInset).padding(.vertical, Metrics.space4)
             case .failed(let message)?:
                 MessageView(systemImage: "exclamationmark.triangle", title: String(localized: "Search failed", bundle: .module), message: message)
-            case .loaded(let all)?:
-                let cards = all.filter(scope.includes)
+            case .loaded(let cards)?:
                 if cards.isEmpty {
-                    MessageView(systemImage: "magnifyingglass", title: String(localized: "No results for “\(query)”", bundle: .module),
-                                message: all.isEmpty ? nil : String(localized: "Try the All scope.", bundle: .module)).frame(minHeight: 400)
+                    MessageView(systemImage: "magnifyingglass", title: String(localized: "No results for “\(query)”", bundle: .module)).frame(minHeight: 400)
                 } else {
                     PosterGrid(inset: Self.gridInset) {
                         ForEach(cards) { card in
@@ -459,7 +429,7 @@ struct SearchView: View {
                     HStack(spacing: Metrics.space2) {
                         Button { query = recent } label: {
                             Label(recent, systemImage: "clock.arrow.circlepath")
-                                .font(.stBody).foregroundStyle(Theme.ink)
+                                .font(.stBody).foregroundStyle(Theme.ink, focused: .onFocusedControl)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
@@ -470,7 +440,7 @@ struct SearchView: View {
                             recentStore.remove(recent)
                             recents = recentStore.items
                         } label: {
-                            Image(systemName: "xmark").font(.stCallout).foregroundStyle(Theme.ink3).padding(Metrics.space2)
+                            Image(systemName: "xmark").font(.stCallout).foregroundStyle(Theme.ink3, focused: .onFocusedControl).padding(Metrics.space2)
                         }
                         #if !os(tvOS)
                         .buttonStyle(.plain)
@@ -497,15 +467,14 @@ struct SearchView: View {
                         message: String(localized: "Find any movie or show to watch or add to My List.", bundle: .module))
                 .frame(minHeight: 400)
         }
-        // Genres to browse when there's nothing in mind, as the Movies and Shows pages
-        // have them, for the scope chosen.
-        if scope != .shows, !movieGenres.isEmpty {
+        // Genres to browse when there's nothing in mind, as the Movies and Shows pages have them.
+        if !movieGenres.isEmpty {
             Rail(String(localized: "Movie Genres", bundle: .module)) {
                 ForEach(Array(movieGenres.enumerated()), id: \.element.id) { i, genre in GenreTile(genre: genre, type: .movie, index: i) }
             }
             .padding(.vertical, Metrics.space4)
         }
-        if scope != .movies, !showGenres.isEmpty {
+        if !showGenres.isEmpty {
             Rail(String(localized: "Show Genres", bundle: .module)) {
                 ForEach(Array(showGenres.enumerated()), id: \.element.id) { i, genre in GenreTile(genre: genre, type: .show, index: i) }
             }
@@ -553,7 +522,10 @@ struct MyListView: View {
                 NavigationLink(value: Route.rail(Shelf.Key.trendingMovies, String(localized: "Trending Movies", bundle: .module))) {
                     Label(String(localized: "Browse", bundle: .module), systemImage: "film.stack")
                 }
-                .buttonStyle(.borderedProminent)
+                // Glass with an ink label: a prominent button would put its white label on the
+                // near-white tint of the dark theme.
+                .buttonStyle(.strataGlass)
+                .tint(Theme.ink)
                 .padding(.bottom, Metrics.space8)
             case .loaded(let cards):
                 PosterGrid {

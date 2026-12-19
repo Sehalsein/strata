@@ -248,11 +248,7 @@ struct ShelfRail: View {
                     .contextMenu { actions(for: card) }
                 } else {
                     NavigationLink(value: card.route) {
-                        if ranked && index < 10 {
-                            RankedPosterLabel(card: card, rank: index + 1)
-                        } else {
-                            PosterCardLabel(card: card)
-                        }
+                        PosterCardLabel(card: card, rank: ranked && index < 10 ? index + 1 : nil)
                     }
                     .cardButtonStyle()
                     .zoomSource(card.route)
@@ -301,23 +297,41 @@ struct PosterCardLabel: View {
     let card: TitleCard
     /// Fixed width in rails; `nil` fills the cell in a grid.
     var width: CGFloat? = Metrics.posterWidth
+    /// Its place in a ranked rail, in big numerals on the art's top left, as the TV app's Top 10.
+    var rank: Int?
+
+    private var rankSize: CGFloat { Metrics.posterWidth * 0.34 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.cardCaptionGap) {
-            // No title on the placeholder: the caption below already names it.
-            ArtworkImage(url: card.posterUrl, aspectRatio: 2 / 3, seed: card.id)
-                .overlay(alignment: .bottomLeading) {
-                    // The server's label ("Episode 12"), on the art.
-                    if let badge = card.badge {
-                        Text(badge)
-                            .font(.stFootnote.weight(.semibold))
-                            .foregroundStyle(Theme.onArtwork)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.55), in: Capsule())
-                            .padding(Metrics.space2)
+            // No title on the placeholder: the caption below already names it. What's on the
+            // art is drawn in it, so on Apple TV it grows and tilts with it in focus.
+            ArtworkImage(url: card.posterUrl, aspectRatio: 2 / 3, seed: card.id) {
+                Color.clear
+                    .overlay(alignment: .topLeading) {
+                        if let rank {
+                            Text(rank, format: .number)
+                                .font(.system(size: rankSize, weight: .heavy))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.onArtwork)
+                                .shadow(color: .black.opacity(0.55), radius: rankSize * 0.15, y: rankSize * 0.04)
+                                .padding(.leading, rankSize * 0.2)
+                                .padding(.top, rankSize * 0.06)
+                        }
                     }
-                }
+                    .overlay(alignment: .bottomLeading) {
+                        // The server's label ("Episode 12").
+                        if let badge = card.badge {
+                            Text(badge)
+                                .font(.stFootnote.weight(.semibold))
+                                .foregroundStyle(Theme.onArtwork)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.55), in: Capsule())
+                                .padding(Metrics.space2)
+                        }
+                    }
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                 // On a person's page the role ("Tony Lip", "Director") says more than the year.
@@ -334,33 +348,9 @@ struct PosterCardLabel: View {
         .contentShape(Rectangle())
         // One element: the title, then what the caption and the badge say.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(card.title)
+        .accessibilityLabel(rank.map { Text("Number \($0), \(card.title)", bundle: .module) } ?? Text(card.title))
         .accessibilityValue([card.role, card.yearText, card.badge, card.providerKinds.first.map { String(localized: "on \($0.label)", bundle: .module) }]
             .compactMap { $0 }.joined(separator: ", "))
-    }
-}
-
-/// A poster in a ranked rail: its place in big numerals on the art's top left, as the TV
-/// app's Top 10.
-struct RankedPosterLabel: View {
-    let card: TitleCard
-    let rank: Int
-
-    private var size: CGFloat { Metrics.posterWidth * 0.34 }
-
-    var body: some View {
-        PosterCardLabel(card: card)
-            .overlay(alignment: .topLeading) {
-                Text(rank, format: .number)
-                    .font(.system(size: size, weight: .heavy))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.onArtwork)
-                    .shadow(color: .black.opacity(0.55), radius: size * 0.15, y: size * 0.04)
-                    .padding(.leading, size * 0.2)
-                    .padding(.top, size * 0.06)
-                    .accessibilityHidden(true)
-            }
-            .accessibilityLabel(Text("Number \(rank), \(card.title)", bundle: .module))
     }
 }
 

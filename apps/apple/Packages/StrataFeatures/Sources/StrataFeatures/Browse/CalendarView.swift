@@ -198,7 +198,7 @@ private struct CalendarRow: View {
             Spacer(minLength: Metrics.space2)
             if entry.hasTime {
                 Text(entry.when.formatted(date: .omitted, time: .shortened))
-                    .font(.stCallout.monospacedDigit()).foregroundStyle(Theme.ink3)
+                    .font(.stCallout.monospacedDigit()).foregroundStyle(Theme.ink3, focused: Theme.ink2)
             }
         }
         .padding(inset)

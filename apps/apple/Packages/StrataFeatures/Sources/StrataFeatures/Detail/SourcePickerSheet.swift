@@ -316,7 +316,7 @@ struct SourceRow: View, Equatable {
                 }
                 .foregroundStyle(Theme.ink2)
                 if let detail {
-                    Text(detail).font(.stFootnote).foregroundStyle(Theme.ink3)
+                    Text(detail).font(.stFootnote).foregroundStyle(Theme.ink3, focused: Theme.ink2)
                 }
                 if isCurrent {
                     Label(String(localized: "Playing now", bundle: .module), systemImage: "play.circle.fill")

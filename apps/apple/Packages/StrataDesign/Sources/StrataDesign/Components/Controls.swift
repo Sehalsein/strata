@@ -276,6 +276,36 @@ public extension ActionCaption where Icon == Image {
     }
 }
 
+public extension View {
+    /// `color`, but `focused` while the control it's in has focus on the TV. The system
+    /// lights a focused button or row up (near white; a card, mid grey) and turns its label
+    /// dark, except for a colour set on it: that stays, and can't be read there.
+    func foregroundStyle(_ color: Color, focused: Color) -> some View {
+        modifier(FocusedForeground(color: color, focused: focused))
+    }
+}
+
+public extension Color {
+    /// A label on a control the TV has lit up for focus.
+    static var onFocusedControl: Color { .black.opacity(0.85) }
+}
+
+private struct FocusedForeground: ViewModifier {
+    let color: Color
+    let focused: Color
+    #if os(tvOS)
+    @Environment(\.isFocused) private var isFocused
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(tvOS)
+        content.foregroundStyle(isFocused ? focused : color)
+        #else
+        content.foregroundStyle(color)
+        #endif
+    }
+}
+
 /// The press feedback for a captioned action: it dims, with no glass behind it.
 public struct CaptionButtonStyle: ButtonStyle {
     public init() {}

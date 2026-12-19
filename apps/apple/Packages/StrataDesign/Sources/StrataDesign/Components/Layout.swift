@@ -268,14 +268,15 @@ public struct MessageView: View {
 
     public var body: some View {
         ContentUnavailableView {
-            Label(title, systemImage: systemImage)
+            Label(title, systemImage: systemImage).foregroundStyle(Theme.ink)
         } description: {
-            if let message { Text(message) }
+            if let message { Text(message).foregroundStyle(Theme.ink2) }
         } actions: {
+            // Ink as its tint, not as a style over the whole message: that would hold for the
+            // focused button too, light on its light platter (Apple TV).
             if let actionTitle, let action {
-                Button(actionTitle, action: action).buttonStyle(.strataGlass)
+                Button(actionTitle, action: action).buttonStyle(.strataGlass).tint(Theme.ink)
             }
         }
-        .foregroundStyle(Theme.ink)
     }
 }
