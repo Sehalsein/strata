@@ -7,22 +7,9 @@ import { isBackground } from "../../background";
 import { globalFetch } from "../../net";
 
 const log = logger("anilist");
+/** AniList blocks Cloudflare Workers' addresses: the cloud server's requests go through its relay (net.ts). */
 const ENDPOINT = "https://graphql.anilist.co";
 
-/**
- * AniList blocks Cloudflare Workers' addresses ("manually blocked"), so the cloud server
- * reaches it through a relay elsewhere (deploy/anilist-relay) when one is set.
- */
-export interface AnilistRelay {
-  url: string;
-  secret: string;
-}
-
-export function anilistRelayFromEnv(): AnilistRelay | undefined {
-  const url = process.env.ANILIST_RELAY_URL;
-  const secret = process.env.ANILIST_RELAY_SECRET;
-  return url && secret ? { url, secret } : undefined;
-}
 /** AniList allows 30 requests a minute right now: one every 2s, lazily, never bulk. */
 const MIN_INTERVAL_MS = 2_100;
 const HOUR = 60 * 60_000;
@@ -275,14 +262,13 @@ export class Anilist {
     /** null: every answer is AniList's own (the catalogue keeps what it needs, not api_cache). */
     private readonly cache: ApiCache | null,
     private readonly fetchImpl: typeof fetch = globalFetch,
-    private readonly relay?: AnilistRelay,
     /** The rate limit's lane, shared with `uncached()` views of this client. */
     private readonly lane: AnilistLane = anilistLane(),
   ) {}
 
   /** This client without api_cache, in the same lane (AniList's rate limit is the server's): the catalogue's. */
   uncached(): Anilist {
-    return new Anilist(null, this.fetchImpl, this.relay, this.lane);
+    return new Anilist(null, this.fetchImpl, this.lane);
   }
 
   /** Anime whose titles match `query`, best first. Throws when AniList can't answer (rather than finding nothing). */
@@ -468,9 +454,9 @@ export class Anilist {
   private async send<T>(query: string, variables: Record<string, unknown>, unlessDown: boolean): Promise<T | null> {
     if (unlessDown && Date.now() < this.lane.downUntil) throw new AnilistDown();
     this.lane.last = Date.now();
-    const res = await this.fetchImpl(this.relay?.url ?? ENDPOINT, {
+    const res = await this.fetchImpl(ENDPOINT, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json", ...(this.relay && { Authorization: `Bearer ${this.relay.secret}` }) },
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(15_000),
     });

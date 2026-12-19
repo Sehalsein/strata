@@ -23,7 +23,7 @@ import { detectFfmpeg, type FfmpegInfo } from "./platform/ffmpeg";
 import { installFfmpeg, unpackEmbeddedFfmpeg, type FfmpegSetup } from "./platform/ffmpegInstall";
 import { KeepAwake } from "./platform/keepAwake";
 import { ProgressStore } from "./progress";
-import { Anilist, anilistRelayFromEnv } from "./catalog/anime/anilist";
+import { Anilist } from "./catalog/anime/anilist";
 import { Kitsu } from "./catalog/anime/kitsu";
 import { AnimeIds, bucketAnimeIdStore, cachedAnimeIdStore, fileAnimeIdStore } from "./catalog/anime/ids";
 import { SecretBox } from "./secrets";
@@ -34,7 +34,7 @@ import { createUpdater, deployedUpdates, type SelfUpdate } from "./update";
 import { API_VERSION, API_VERSIONS, VERSION } from "./version";
 import { Households, type Household } from "./household";
 import { runtime } from "#runtime";
-import { globalFetch } from "./net";
+import { globalFetch, RELAYED_HOSTS, relayedFetch, relayFromEnv } from "./net";
 import { JOB_SCHEDULE, WOKEN_JOBS, nextScheduledRun } from "./cloudSchedule";
 import { analyzeChanged } from "./db/statistics";
 import { PostgresLeases } from "./leases";
@@ -130,7 +130,10 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   const box = SecretBox.load(profile.localState ? paths.secretKey : null);
   const settings = new SettingsStore(db, box, serverSettingsSchema, SERVER_SECRET_KEYS);
   await settings.load();
-  const fetchImpl = overrides.fetch ?? globalFetch;
+  // AniList, Torrentio and the add-ons that turn Cloudflare's addresses away are asked through the relay, when there is one.
+  const relay = relayFromEnv();
+  if (relay) log.info(`Asking ${RELAYED_HOSTS.join(", ")} through the relay at ${new URL(relay.url).host}`);
+  const fetchImpl = relayedFetch(overrides.fetch ?? globalFetch, relay);
   const cache = new ApiCache(db);
   const leases = new PostgresLeases(db);
   const once = new FetchOnce(leases);
@@ -153,7 +156,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
       fetchImpl,
       profile.runtime === "bun",
     ),
-    anilist: new Anilist(cache, fetchImpl, anilistRelayFromEnv()),
+    anilist: new Anilist(cache, fetchImpl),
     kitsu: new Kitsu(cache, fetchImpl),
   };
   // Titles come from TMDB, AniList and Kitsu alike, each a source of what the catalogue shows.

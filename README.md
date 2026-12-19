@@ -29,7 +29,7 @@ Strata runs from the menu bar, starts at login, sets up ffmpeg and keeps itself 
 | `apps/docs` | The knowledge base, docs.strata.sehalsein.com: setup guides | |
 | `deploy/cloud` | The server as a stateless Docker image | [README](deploy/cloud/README.md) |
 | `deploy/cloudflare` | The cloud server on Cloudflare Workers | [README](deploy/cloudflare/README.md) |
-| `deploy/anilist-relay` | Relay that lets the cloud server reach AniList | [README](deploy/anilist-relay/README.md) |
+| `deploy/relay` | Relay that lets the cloud server reach AniList, Torrentio and add-ons that turn Cloudflare away | [README](deploy/relay/README.md) |
 
 ## What Strata does and doesn't do
 
