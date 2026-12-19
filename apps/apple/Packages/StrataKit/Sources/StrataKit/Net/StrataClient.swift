@@ -278,7 +278,9 @@ public final class StrataClient: Sendable {
             let id = try await titleId(target.title)
             return (id, id)
         }
-        if let id = target.episodeId, !target.title.isLegacy { return (id, target.title.id) }
+        // Its own id is enough, even when the show's ref is old: the season and episode may then
+        // be the catalogue's numbers (Play Next), which the old ref would count differently.
+        if let id = target.episodeId { return (id, try await titleId(target.title)) }
         let found = try await lookup(target.title, season: target.season, episode: target.episode)
         guard let id = found.itemId else {
             throw StrataError(kind: .http, status: 404, message: String(localized: "That episode isn't in the catalog.", bundle: .module))

@@ -2,6 +2,7 @@ import type { FileRow } from "../library";
 import type { ProgressRow } from "../progress";
 import { topGenres, watchStats } from "./watchStats";
 import { logger } from "../log";
+import { runtime } from "#runtime";
 import { SharedWork } from "../inFlight";
 import { applyLayout, PAGE_IDS } from "./pageLayouts";
 import { GENERAL_RAILS, railKey, userRailPrefix, type BuiltRail, type GeneralRail } from "./rails";
@@ -13,6 +14,7 @@ import {
   continueCardsFrom,
   dedupe,
   FULL_PAGES,
+  HOME_ANIME_WAIT_MS,
   isOut,
   nextUpCardsFrom,
   parseBecauseRowId,
@@ -211,8 +213,12 @@ export class CatalogServiceV2 extends CatalogService {
    * to it yet (a new region's, a new person's). One built before is shown as it is, however
    * old: the job brings it up to date. Pages asking at once share the work, and a rail
    * whose source failed isn't tried again on every page for a while.
+   *
+   * With `animeWaitMs` (Home), anime rails not built by then are left out this time: each
+   * title new to the catalogue waits its turn at AniList. They're still put together in
+   * full, in the background, and kept for next time.
    */
-  private async kept(keys: string[], owner?: string): Promise<Map<string, FastRail>> {
+  private async kept(keys: string[], owner?: string, animeWaitMs?: number): Promise<Map<string, FastRail>> {
     const read = await this.fastTmdb.rails(keys, owner);
     const now = Date.now();
     const due = (key: string) => !read.has(key) && !(now - (railFailedAt.get(key) ?? 0) < RAIL_RETRY_MS);
@@ -221,8 +227,18 @@ export class CatalogServiceV2 extends CatalogService {
     const people = new Set(keys.filter((k) => k.startsWith("user:") && due(k)).map((k) => k.split(":")[1]!));
     if (owner && due(`${userRailPrefix(owner)}forYou`)) people.add(owner);
     if (!general.length && !people.size) return read;
+    const build = (rails: string[]) => (rails.length ? [missingRails.get(`general:${rails.join(",")}`, () => this.buildMissing(rails, () => this.buildGeneralRails((k) => rails.includes(k))))] : []);
+    const isAnime = (key: string) => key.startsWith("anime:");
     const builds = [
-      ...(general.length ? [missingRails.get(`general:${general.join(",")}`, () => this.buildMissing(general, () => this.buildGeneralRails((k) => general.includes(k))))] : []),
+      ...(animeWaitMs === undefined
+        ? build(general)
+        : [
+            ...build(general.filter((k) => !isAnime(k))),
+            ...build(general.filter(isAnime)).map((work) => {
+              runtime.background(work);
+              return Promise.race([work, runtime.sleep(animeWaitMs).then(() => false)]);
+            }),
+          ]),
       ...[...people].map((userId) => missingRails.get(`user:${userId}`, () => this.buildMissing([`${userRailPrefix(userId)}forYou`], () => this.buildUserRails(userId), userId))),
     ];
     const kept = await Promise.all(builds);
@@ -324,7 +340,7 @@ export class CatalogServiceV2 extends CatalogService {
   /** Home in one read of its rails: everyone's and this person's, as the job built them (one not built yet, built now). */
   override async home(userId: string): Promise<Shelf[]> {
     const keys = HOME_RAILS.map((r) => railKey(r, this.settings().region));
-    const read = this.kept(keys, userId).then((kept) => this.railCards(kept));
+    const read = this.kept(keys, userId, HOME_ANIME_WAIT_MS).then((kept) => this.railCards(kept));
     const general = await read;
     const [catalog, mine] = await Promise.all([this.catalogFrom(general, {}), this.profileFrom(userId, read, {})]);
     return [...catalog.filter((s) => s.id === "featured"), ...mine, ...catalog.filter((s) => s.id !== "featured")];
@@ -332,7 +348,7 @@ export class CatalogServiceV2 extends CatalogService {
 
   override async homeCatalog(opts: PageOpts = {}): Promise<Shelf[]> {
     const keys = HOME_RAILS.map((r) => railKey(r, this.settings().region));
-    return this.catalogFrom(await this.railCards(await this.kept(keys)), opts);
+    return this.catalogFrom(await this.railCards(await this.kept(keys, undefined, HOME_ANIME_WAIT_MS)), opts);
   }
 
   override async homeProfile(userId: string, opts: PageOpts = {}): Promise<Shelf[]> {

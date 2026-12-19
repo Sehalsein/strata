@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { rowsOf } from "../src/db";
 import { RAIL_EVERY_MS, railDue } from "../src/catalog/rails";
+import { CatalogServiceV2 } from "../src/catalog/serviceV2";
 import { setUp, startTestServer, type TestServer } from "./helpers";
 
 test("a rail built a little into the last run is due at the next, not a run later", () => {
@@ -24,6 +25,34 @@ afterAll(() => server.services.shutdown());
 
 const builtAt = async (key: string) =>
   rowsOf<{ built_at: number }>(await server.services.db.execute(sql`SELECT built_at FROM rails WHERE key = ${key}`))[0]?.built_at;
+
+test("Home doesn't wait for anime being brought in: its rails are built in full behind it, for next time", async () => {
+  const build = CatalogServiceV2.prototype.buildGeneralRails;
+  let bringIn!: () => void;
+  const anime = new Promise<void>((resolve) => (bringIn = resolve));
+  // Anime takes as long as we like; its titles here are the trending shows.
+  CatalogServiceV2.prototype.buildGeneralRails = async function (want) {
+    if (!want("anime:trending")) return build.call(this, want);
+    await anime;
+    const [shows] = await build.call(this, (key) => key === "show:trending");
+    return [{ key: "anime:trending", title: "Trending", items: shows!.items }];
+  };
+  const keys = async () => ((await (await server.request("/api/v2/rails", { token })).json()) as { items: { key: string }[] }).items.map((r) => r.key);
+  try {
+    const first = await keys();
+    expect(first).toEqual(expect.arrayContaining(["movie:trending", "show:trending"]));
+    expect(first).not.toContain("anime:trending");
+    // Not kept half done.
+    expect(await builtAt("anime:trending")).toBeUndefined();
+
+    bringIn();
+    while (!(await builtAt("anime:trending"))) await Bun.sleep(10);
+    expect(await keys()).toContain("anime:trending");
+  } finally {
+    CatalogServiceV2.prototype.buildGeneralRails = build;
+    await server.services.db.execute(sql`DELETE FROM rails`);
+  }
+});
 
 test("a page never waits for the job: rails not built yet are built for it; built ones are shown as they are", async () => {
   // The job hasn't run: nothing's kept.
