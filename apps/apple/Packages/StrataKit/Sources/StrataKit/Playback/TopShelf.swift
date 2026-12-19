@@ -6,7 +6,7 @@ import Foundation
 /// of its own). It also says which titles the Top Shelf may start playing (`play(url:)`).
 public struct TopShelfSnapshot: Codable, Sendable, Equatable {
     public struct Item: Codable, Sendable, Equatable, Identifiable {
-        /// The title's ref ("tmdb:movie:603").
+        /// The title's ref, as `TitleRef.description` ("movie:<id>").
         public var ref: String
         public var title: String
         /// "S2 · E4 · Name" for an episode, else the year.
@@ -24,11 +24,13 @@ public struct TopShelfSnapshot: Codable, Sendable, Equatable {
         /// The episode to play, for a show.
         public var season: Int?
         public var episode: Int?
+        /// The server's id for that episode.
+        public var episodeId: String?
 
         public var id: String { [ref, season.map(String.init), episode.map(String.init)].compactMap { $0 }.joined(separator: "/") }
 
         public init(ref: String, title: String, subtitle: String? = nil, imageURL: URL? = nil, logoURL: URL? = nil, artworkFile: String? = nil,
-                    progress: Double? = nil, season: Int? = nil, episode: Int? = nil) {
+                    progress: Double? = nil, season: Int? = nil, episode: Int? = nil, episodeId: String? = nil) {
             self.ref = ref
             self.title = title
             self.subtitle = subtitle
@@ -38,6 +40,7 @@ public struct TopShelfSnapshot: Codable, Sendable, Equatable {
             self.progress = progress
             self.season = season
             self.episode = episode
+            self.episodeId = episodeId
         }
 
         /// Opens the title's page.
@@ -141,7 +144,7 @@ public enum TopShelf {
 
     /// The items of Home's Continue Watching and Up Next rows, in order.
     public static func items(from shelves: [Shelf]) -> [TopShelfSnapshot.Item] {
-        let cards = shelves.filter { $0.id == "continue" || $0.id == "nextUp" }.flatMap(\.items)
+        let cards = shelves.filter { $0.id == Shelf.Key.continueWatching || $0.id == Shelf.Key.upNext }.flatMap(\.items)
         var seen = Set<String>()
         var items: [TopShelfSnapshot.Item] = []
         for card in cards {
@@ -157,7 +160,8 @@ public enum TopShelf {
                 logoURL: card.logoUrl,
                 progress: card.progressFraction,
                 season: episode?.season,
-                episode: episode?.episode
+                episode: episode?.episode,
+                episodeId: episode?.id
             )
             guard seen.insert(item.id).inserted else { continue }
             items.append(item)

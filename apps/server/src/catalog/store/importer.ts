@@ -42,6 +42,7 @@ import {
 import { uuidv7 } from "../../db/uuid7";
 import { storedSize, type ImageCopies } from "../../images/copies";
 import { logger } from "../../log";
+import { runtime } from "#runtime";
 import type { Anilist, AnilistDate, AnilistTitle } from "../anime/anilist";
 import type { AnimeChanges, AnimeEntry, AnimeIds } from "../anime/ids";
 import type { Kitsu, KitsuDetails, KitsuEpisode } from "../anime/kitsu";
@@ -203,6 +204,12 @@ const MAX_PREQUELS = 8;
 const KITSU_MAX_EPISODES = 100;
 /** A link whose fetch failed is tried again after this long. */
 const FAILED_RETRY = 60 * 60_000;
+/** How long a fetch waits for OMDb's scores, from when they're asked: someone may be waiting for the page. */
+const SCORES_WAIT_MS = 1_500;
+/** How long a title's fetch waits for the anime id list, from when it began to load (a home server's first download takes longer). */
+const ANIME_LIST_WAIT_MS = 1_500;
+/** How long after the last of a title's details came in it still counts as `unsettled`: a page read just before mustn't pass for whole. */
+const SETTLED_AFTER_MS = 5_000;
 /** The anime sites a title's fetched from; a TMDB title's, by the animeEntries job. */
 const ANIME_SITES = ["anilist", "kitsu"];
 
@@ -279,16 +286,19 @@ export class CatalogueImporter {
     const detail = await tmdb.catalogueTitle<TmdbCatalogueTitle>(kind, tmdbId);
     // Its scores asked meanwhile, kept once it's written.
     const imdbId = detail.external_ids?.imdb_id || detail.imdb_id || null;
+    const asked = Date.now();
     const scores = imdbId ? this.askOmdb((omdb) => omdb.fetchRatings(imdbId)) : Promise.resolve(undefined);
     const all = (opts.seasons ?? "all") === "all";
     // All or nothing: a season missing would look like its episodes had gone.
     const seasonList = kind === "show" && all ? await Promise.all((detail.seasons ?? []).map((s) => tmdb.catalogueSeason<TmdbCatalogueSeason>(tmdbId, s.season_number))) : [];
     // Which anime entries are its seasons, to link them (an animated title's, when that's still to work out).
-    const entries = await this.animeEntriesFor(kind, detail);
+    const found = await this.animeEntriesFor(kind, detail);
+    const entries = found === "late" ? [] : found;
     const id = await this.retryOnce(() => this.db.transaction((tx) => this.writeTmdb(tx, kind, detail, seasonList, all, entries)));
     // Its seasons are TMDB's for now: the anime jobs group them, then fetch its entries with other titles'.
     if (entries?.length) await this.queueAnime(id, kind === "show");
-    await this.keepTitleScores(id, await scores);
+    if (found === "late") this.comingLate(id, this.linkOnceListed(id, kind, tmdbId).catch((err) => log.warn(`Couldn't link ${id}'s anime entries`, err)));
+    await this.keptSoon(id, asked, scores.then((found) => this.keepTitleScores(id, found)));
     if (kind === "show" && all && imdbId) await this.keepSeasonScores(id, imdbId, detail.seasons?.map((s) => s.season_number) ?? []);
     await this.copyArtwork(id);
     if (!opts.quiet) this.filled(id);
@@ -308,6 +318,7 @@ export class CatalogueImporter {
     const around = layout.around(seasonNumber);
     // Their episodes' scores asked meanwhile, kept once they're written.
     const imdbId = await this.imdbIdOf(titleId);
+    const asked = Date.now();
     const scores = imdbId ? this.seasonScoresOf(imdbId, around.seasons) : Promise.resolve(new Map<number, Map<number, number>>());
     const fetched = await Promise.all(around.tmdbSeasons.map((n) => tmdb.catalogueSeason<TmdbCatalogueSeason>(showId, n)));
     const filled = await this.db.transaction(async (tx) => {
@@ -322,12 +333,47 @@ export class CatalogueImporter {
       if (!seasonId) throw new CatalogueError("That season isn't in the catalog.", 404);
       return { seasonId, seasonIds: [...new Set(written.values())] };
     });
-    await this.writeSeasonScores(titleId, await scores);
+    await this.keptSoon(titleId, asked, scores.then((found) => this.writeSeasonScores(titleId, found)));
     this.filled(titleId, filled.seasonIds);
     return filled.seasonId;
   }
 
+  // MARK: - Details that come late
+
+  /** Titles whose fetch didn't wait for all of their details: how many are still to come, and when the last came. */
+  private readonly unsettled = new Map<string, { pending: number; until: number }>();
+
+  /**
+   * Is the title's page without details that are on their way (scores, anime entries)? The
+   * apps mustn't keep that page: the next visit has them.
+   */
+  isUnsettled(titleId: string): boolean {
+    const late = this.unsettled.get(titleId);
+    return !!late && (late.pending > 0 || late.until > Date.now());
+  }
+
+  /** Work on a title's details carrying on after its page is answered; it doesn't throw. */
+  private comingLate(titleId: string, work: Promise<unknown>) {
+    for (const [id, l] of this.unsettled) if (!l.pending && l.until <= Date.now()) this.unsettled.delete(id);
+    const late = this.unsettled.get(titleId) ?? { pending: 0, until: 0 };
+    this.unsettled.set(titleId, late);
+    late.pending++;
+    runtime.background(
+      work.then(() => {
+        late.pending--;
+        late.until = Date.now() + SETTLED_AFTER_MS;
+      }),
+    );
+  }
+
   // MARK: - Scores
+
+  /** Waits for a title's scores to be kept, but not past `SCORES_WAIT_MS` after they were asked: late ones are kept in the background, there for the next visit (`isUnsettled`). */
+  private async keptSoon(titleId: string, asked: number, kept: Promise<void>) {
+    const done = kept.catch((err) => log.warn("Couldn't keep OMDb's scores", err)).then(() => true);
+    runtime.background(done);
+    if (!(await Promise.race([done, runtime.sleep(Math.max(0, asked + SCORES_WAIT_MS - Date.now())).then(() => false)]))) this.comingLate(titleId, done);
+  }
 
   /** A title's IMDb id, as its link says. */
   private async imdbIdOf(titleId: string): Promise<string | null> {
@@ -420,9 +466,10 @@ export class CatalogueImporter {
    * Anime tab finds the title by them, and the title is queued for the anime jobs, which
    * group it, then fetch its entries. Undefined otherwise: what's kept stands, and the list isn't loaded (a newer
    * list's changes are applied by refreshAnimeIds, `placeAnimeAgain`). A title that isn't
-   * animated has none, and never loads it.
+   * animated has none, and never loads it. "late" when the list takes longer than
+   * ANIME_LIST_WAIT_MS to load: the title doesn't wait for it (`linkOnceListed`).
    */
-  private async animeEntriesFor(kind: TitleKind, d: TmdbCatalogueTitle): Promise<AnimeEntry[] | undefined> {
+  private async animeEntriesFor(kind: TitleKind, d: TmdbCatalogueTitle): Promise<AnimeEntry[] | undefined | "late"> {
     const ids = this.anime?.ids;
     if (!ids || !(d.genres ?? []).some((g) => g.id === 16)) return [];
     const tmdbSeasons = (d.seasons ?? []).map((s) => s.season_number);
@@ -432,13 +479,23 @@ export class CatalogueImporter {
       const kept = await storedLayout(this.db, titleId);
       if (kept && tmdbSeasons.every((n) => kept.parts.some((p) => p.tmdbSeason === n))) return undefined;
     }
-    await ids.ready().catch((err) => log.warn("The anime id list isn't available", err));
+    if (!(await ids.readyWithin(ANIME_LIST_WAIT_MS))) return "late";
     const entries = kind === "show" ? ids.show(d.id) : [ids.movie(d.id)].filter((e) => !!e);
     // A Japanese one the list hasn't, or a season of one it doesn't place: a newer list may have it.
     const placesAll = entries.some((e) => e.tmdbSeason === undefined);
     const unplaced = kind === "show" && entries.length && !placesAll && tmdbSeasons.some((n) => n > 0 && !entries.some((e) => e.tmdbSeason === n));
     if ((!entries.length && d.original_language === "ja") || unplaced) ids.wantNewer();
     return entries;
+  }
+
+  /** Links a title written before the anime id list was in to its entries, once it is, and queues it for the anime jobs. */
+  private async linkOnceListed(titleId: string, kind: TitleKind, tmdbId: number) {
+    const { ids } = this.animeClients();
+    await ids.ready();
+    const entries = kind === "show" ? ids.show(tmdbId) : [ids.movie(tmdbId)].filter((e) => !!e);
+    if (!entries.length) return;
+    await this.retryOnce(() => this.db.transaction((tx) => this.linkEntries(tx, titleId, kind, entries)));
+    await this.queueAnime(titleId, kind === "show");
   }
 
   /**

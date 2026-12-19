@@ -1,8 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { setUp, startTestServer, type TestServer } from "./helpers";
-import { ApiCache } from "../src/catalog/apiCache";
+import { ApiCache, NoApiCache } from "../src/catalog/apiCache";
+import { Omdb } from "../src/catalog/omdb";
 import { rowsOf } from "../src/db";
+import { titleScores } from "../src/db/schema";
 
 // The v2 API (/api/v2, routes/v2.ts): resources by catalogue id, the method says what's done.
 let server: TestServer;
@@ -43,6 +45,20 @@ describe("rails", () => {
     expect((await send("GET", "/rails/nope")).status).toBe(404);
   });
 
+  test("Home may be kept but is always asked for again; this person's own rails come alone too", async () => {
+    const home = await send("GET", "/rails");
+    expect(home.headers.get("Cache-Control")).toBe("private, no-cache");
+    const tag = home.headers.get("ETag")!;
+    expect((await server.request("/api/v2/rails", { token, headers: { "If-None-Match": tag } })).status).toBe(304);
+    await send("PUT", `/me/watchlist/${bunny}`);
+    const mine = await send("GET", "/me/rails");
+    expect(mine.headers.get("Cache-Control")).toBe("no-store");
+    const rails = (await json(mine)).items;
+    expect(rails.map((r: any) => r.key)).toContain("me:watchlist");
+    for (const r of rails) expect(r.key).toStartWith("me:");
+    await send("DELETE", `/me/watchlist/${bunny}`);
+  });
+
   test("My List is a rail too", async () => {
     expect((await send("PUT", `/me/watchlist/${bunny}`)).status).toBe(204);
     expect((await get("/rails/me:watchlist")).items.map((c: any) => c.ref)).toEqual([bunny]);
@@ -67,6 +83,40 @@ describe("genres", () => {
 });
 
 describe("titles", () => {
+  test("a page that went out before its scores came isn't kept by the apps; a whole one is, for a day", async () => {
+    const { importer } = server.services.catalogue;
+    const kept = async (path: string) => (await send("GET", path)).headers.get("Cache-Control");
+    const aDay = expect.stringContaining("max-age=86400");
+    expect(await kept(`/titles/${show}`)).toEqual(aDay);
+
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    const omdb = new Omdb(new NoApiCache(), () => "key", (async () => {
+      await slow;
+      return Response.json({ Response: "True", imdbRating: "7.3", Ratings: [], Episodes: [] });
+    }) as unknown as typeof fetch);
+    importer.scoresFrom(async () => [omdb]);
+    try {
+      await importer.fromTmdb((await server.household()).tmdb, "show", 9001, { seasons: "none" });
+      expect(await kept(`/titles/${show}`)).toBe("private, no-cache");
+      expect(await kept(`/titles/${show}/seasons/1`)).toBe("private, no-cache");
+      expect(await kept(`/titles/${bunny}`)).toEqual(aDay);
+
+      // They come: the next visit has them. A page read just before they did isn't kept either.
+      answer();
+      for (let i = 0; i < 200 && !(await get(`/titles/${show}`)).ratings?.imdb; i++) await Bun.sleep(10);
+      expect((await get(`/titles/${show}`)).ratings).toEqual({ imdb: 7.3 });
+      expect(await kept(`/titles/${show}`)).toBe("private, no-cache");
+      setSystemTime(Date.now() + 10_000);
+      expect(await kept(`/titles/${show}`)).toEqual(aDay);
+    } finally {
+      setSystemTime();
+      answer();
+      importer.scoresFrom(async () => []);
+      await server.services.db.delete(titleScores);
+    }
+  });
+
   test("by catalogue id only; a season's episodes carry theirs", async () => {
     expect((await get(`/titles/${bunny}`)).title).toBe("Big Buck Bunny");
     expect((await send("GET", "/api/v2/titles/tmdb:movie:10378")).status).toBe(404);
@@ -74,8 +124,20 @@ describe("titles", () => {
     expect((await send("GET", "/titles/00000000-0000-4000-8000-000000000000")).status).toBe(404);
     const season = await get(`/titles/${show}/seasons/1`);
     expect(season.episodes.map((e: any) => e.episode)).toEqual([1, 2]);
+    // Not started: Up Next is the first episode, with its id all the same.
+    expect((await get(`/titles/${show}`)).upNext).toMatchObject({ id: season.episodes[0].id, season: 1, episode: 1, positionMs: 0 });
     pilot = season.episodes[0].id;
     expect(pilot).toEqual(expect.any(String));
+  });
+
+  test("what an older app called a title or episode is looked up by its catalogue ids", async () => {
+    expect(await get("/lookup?ref=tmdb:movie:10378")).toEqual({ ref: bunny, type: "movie", itemId: bunny });
+    expect(await get("/lookup?ref=tmdb:show:9001")).toEqual({ ref: show, type: "show", itemId: null });
+    for (const ref of ["tmdb:show:9001", show]) expect(await get(`/lookup?ref=${ref}&season=1&episode=1`)).toEqual({ ref: show, type: "show", itemId: pilot });
+    expect((await send("GET", `/lookup?ref=${show}&season=1&episode=99`)).status).toBe(404);
+    expect((await send("GET", "/lookup?ref=tmdb:movie:999999999")).status).toBe(404);
+    expect((await send("GET", "/lookup?ref=nonsense")).status).toBe(400);
+    expect((await send("GET", "/lookup")).status).toBe(400);
   });
 
   test("a show's sources are an episode's", async () => {
@@ -100,6 +162,8 @@ describe("yours", () => {
     expect((await send("PUT", `/me/progress/${show}`, { positionMs: 1, durationMs: 2 })).status).toBe(400);
     const cont = await get("/rails/me:continueWatching");
     expect(cont.items).toEqual([expect.objectContaining({ ref: show, episode: expect.objectContaining({ id: pilot, season: 1, episode: 1 }) })]);
+    // Its page's Play goes to that episode, by its id.
+    expect((await get(`/titles/${show}`)).upNext).toMatchObject({ id: pilot, season: 1, episode: 1, positionMs: 60_000 });
     expect((await send("DELETE", `/me/continue-watching/${show}`)).status).toBe(204);
     expect((await get("/rails/me:continueWatching")).items).toEqual([]);
   });
@@ -187,6 +251,17 @@ describe("the same answers as v1", () => {
   });
 });
 
+describe("v1 is deprecated", () => {
+  test("its answers say so, v2's don't, and the server says it speaks both", async () => {
+    const old = await server.request("/api/watchlist", { token });
+    expect(old.status).toBe(200);
+    expect(old.headers.get("Deprecation")).toMatch(/^@\d+$/);
+    expect(old.headers.get("Link")).toContain("/api/v2");
+    expect((await send("GET", "/me/watchlist")).headers.get("Deprecation")).toBeNull();
+    expect(await json(await server.request("/api/info"))).toMatchObject({ apiVersion: 1, apis: [1, 2] });
+  });
+});
+
 describe("the catalogue alone", () => {
   test("no v2 route, nor the jobs that fill what it reads, uses api_cache", async () => {
     const used: string[] = [];
@@ -214,6 +289,9 @@ describe("the catalogue alone", () => {
         `/titles/${show}`,
         `/titles/${show}/seasons/1`,
         `/titles/${bunny}/sources`,
+        "/lookup?ref=tmdb:movie:10378",
+        `/lookup?ref=${show}&season=1&episode=1`,
+        "/me/rails",
         ...(person ? [`/people/${person.person_id}`] : []),
         "/search?q=bunny",
         "/calendar",

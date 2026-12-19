@@ -49,6 +49,7 @@ struct MovieDetailView: View {
         #if !os(tvOS)
         .refreshable { await load(force: true) }
         #endif
+        .onAppear { if case .loading = detail, case .movie(let movie) = services.readyPage(ref) { loaded(.loaded(movie)) } }
         .task { await load() }
         .onChange(of: services.progressRevision) { Task { await load() } }
     }
@@ -204,12 +205,16 @@ struct MovieDetailView: View {
         await services.loadCached(force: force, { try await $0.movie(ref, $1) }) { result in
             // Fades in over the skeleton the first time; later reloads swap in place.
             if case .loading = detail {
-                withAnimation(.easeOut(duration: 0.25)) { detail = result }
+                withAnimation(.easeOut(duration: 0.25)) { loaded(result) }
             } else {
-                detail = result
+                loaded(result)
             }
-            if let movie = result.value { inWatchlist = movie.inWatchlist }
         }
+    }
+
+    private func loaded(_ result: Loadable<MovieDetail>) {
+        detail = result
+        if let movie = result.value { inWatchlist = movie.inWatchlist }
     }
 
     private func toggleWatchlist(_ movie: MovieDetail) async {
@@ -254,9 +259,16 @@ struct CastRail: View {
         if !people.isEmpty {
             Rail(withCrew ? String(localized: "Cast & Crew", bundle: .module) : String(localized: "Cast", bundle: .module)) {
                 ForEach(people) { person in
-                    NavigationLink(value: Route.person(person.id)) { member(person) }
-                        .cardButtonStyle()
-                        .accessibilityLabel([person.name, person.character].compactMap { $0 }.joined(separator: ", "))
+                    Group {
+                        if let id = person.personId {
+                            NavigationLink(value: Route.person(id)) { member(person) }
+                        } else {
+                            // No page for them yet: still a button, so the TV can reach past them.
+                            Button {} label: { member(person) }
+                        }
+                    }
+                    .cardButtonStyle()
+                    .accessibilityLabel([person.name, person.character].compactMap { $0 }.joined(separator: ", "))
                 }
             }
         }

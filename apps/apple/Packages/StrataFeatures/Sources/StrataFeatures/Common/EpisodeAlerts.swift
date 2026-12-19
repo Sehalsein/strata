@@ -100,7 +100,7 @@ public extension AppServices {
     func refreshEpisodeAlerts() async {
         guard EpisodeAlerts.isAvailable, EpisodeAlerts.isEnabled else { return }
         guard client != nil else { await EpisodeAlerts.clear(); return }
-        if case .loaded(let entries) = await load({ try await $0.calendarEntries() }) {
+        if case .loaded(let entries) = await load({ try await $0.calendar() }) {
             await EpisodeAlerts.schedule(entries)
         }
     }

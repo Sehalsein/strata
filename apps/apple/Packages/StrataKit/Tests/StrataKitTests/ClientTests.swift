@@ -60,21 +60,18 @@ final class ClientTests: XCTestCase {
 
     func testPlayStartedResolvesURLsAndSendsBody() async throws {
         StubProtocol.reset { _ in .fixture("play_remux") }
-        let outcome = try await client().play(.episode(show: .tmdb(.show, 9001), season: 1, episode: 2), candidateId: "file:3", startMs: 12_000, audioStreamIndex: 2)
+        let outcome = try await client().play(.second, candidateId: "file:3", startMs: 12_000, audioStreamIndex: 2)
         guard case .started(let res) = outcome else { return XCTFail("expected started") }
         XCTAssertEqual(res.url.absoluteString, "http://strata.test:8420/api/stream/a83f4d9d1b7e1f6bf8b6b7a81fd81607/stream.m3u8")
         XCTAssertEqual(res.subtitleTracks[0].url?.absoluteString, "http://strata.test:8420/api/stream/a83f4d9d1b7e1f6bf8b6b7a81fd81607/subtitles/s2.vtt")
 
         let req = try XCTUnwrap(StubProtocol.recorded.first)
         XCTAssertEqual(req.httpMethod, "POST")
-        XCTAssertEqual(req.url?.path, "/api/play")
+        XCTAssertEqual(req.url?.path, "/api/v2/playback-sessions")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
         let body = try XCTUnwrap(req.jsonBody)
-        XCTAssertEqual(body["mediaType"] as? String, "episode")
-        XCTAssertEqual(body["tmdbId"] as? Int, 9001)
-        XCTAssertEqual(body["season"] as? Int, 1)
-        XCTAssertEqual(body["episode"] as? Int, 2)
+        XCTAssertEqual(body["itemId"] as? String, PlaybackTarget.secondID)
         XCTAssertEqual(body["candidateId"] as? String, "file:3")
         XCTAssertEqual(body["startMs"] as? Int, 12_000)
         XCTAssertEqual(body["audioStreamIndex"] as? Int, 2)
@@ -84,46 +81,40 @@ final class ClientTests: XCTestCase {
         XCTAssertNotNil(caps["maxHeight"] as? Int)
     }
 
-    func testPlayMovieOmitsEpisodeFields() async throws {
+    func testPlayMovieIsTheTitlesId() async throws {
         StubProtocol.reset { _ in .fixture("play_direct") }
-        _ = try await client().play(.movie(.tmdb(.movie, 10378)))
+        _ = try await client().play(.bunny)
         let body = try XCTUnwrap(StubProtocol.recorded.first?.jsonBody)
-        XCTAssertNil(body["season"])
+        XCTAssertEqual(body["itemId"] as? String, TitleRef.bunny.id)
         XCTAssertNil(body["startMs"], "nil startMs lets the server resume from saved progress")
         XCTAssertNil(body["candidateId"])
     }
 
-    /// A row's See all path comes from the server already encoded: it goes out as it came,
-    /// not encoded again ("because:movie:969681" was sent as "because%253Amovie…").
-    func testServerGivenRowPathIsNotEncodedTwice() async throws {
-        StubProtocol.reset { _ in .init(status: 200, body: Data(#"{"items":[]}"#.utf8)) }
-        _ = try await client().rowList("/api/rows/home/because%3Amovie%3A969681")
-        let url = try XCTUnwrap(StubProtocol.recorded.first?.url)
-        XCTAssertEqual(url.absoluteString, "http://strata.test:8420/api/rows/home/because%3Amovie%3A969681")
+    /// "See all" opens a rail by its key, whatever an add-on put in it, encoded once.
+    func testRailKeyIsEncodedOnce() async throws {
+        StubProtocol.reset { _ in .init(status: 200, body: Data(#"{"key":"k","title":"T","kind":"titles","items":[]}"#.utf8)) }
+        let c = client()
+        _ = try await c.rail("me:because:01938c4e-0000-7000-8000-000000010378")
+        _ = try await c.rail("addon:https://x.test/top?genre=Sci-Fi 100%")
+        XCTAssertEqual(StubProtocol.recorded.map { $0.url!.absoluteString.replacingOccurrences(of: "http://strata.test:8420", with: "") }, [
+            "/api/v2/rails/me:because:01938c4e-0000-7000-8000-000000010378",
+            "/api/v2/rails/addon:https:%2F%2Fx.test%2Ftop%3Fgenre=Sci-Fi%20100%25",
+        ])
     }
 
-    /// The copy played is kept on the server (for every device); nil forgets it, sent as null.
+    /// The copy played is kept on the server (for every device); nil forgets it.
     func testSetPickRemembersAndForgets() async throws {
-        StubProtocol.reset { _ in .init(status: 200, body: Data(#"{"ok":true}"#.utf8)) }
-        let episode = PlaybackTarget.episode(show: .tmdb(.show, 9001), season: 1, episode: 2)
-        try await client().setPick(episode, candidateId: "file:3")
-        try await client().setPick(episode, candidateId: nil)
-        let bodies = StubProtocol.recorded.compactMap(\.jsonBody)
-        XCTAssertEqual(StubProtocol.recorded.map { $0.url?.path }, ["/api/play/pick", "/api/play/pick"])
-        XCTAssertEqual(bodies[0]["candidateId"] as? String, "file:3")
-        XCTAssertEqual(bodies[0]["season"] as? Int, 1)
-        XCTAssertTrue(bodies[1]["candidateId"] is NSNull, "forgetting sends null, not nothing")
-    }
-
-    /// A server from before picks were kept answers 404: nothing to do.
-    func testSetPickIgnoresOlderServers() async throws {
-        StubProtocol.reset { _ in .init(status: 404, body: Data(#"{"error":"Not found"}"#.utf8)) }
-        try await client().setPick(.movie(.tmdb(.movie, 10378)), candidateId: "file:1")
+        StubProtocol.reset { _ in .noContent }
+        try await client().setPick(.second, candidateId: "file:3")
+        try await client().setPick(.second, candidateId: nil)
+        let path = "/api/v2/me/picks/\(PlaybackTarget.secondID)"
+        XCTAssertEqual(StubProtocol.recorded.map { "\($0.httpMethod!) \($0.url!.path)" }, ["PUT \(path)", "DELETE \(path)"])
+        XCTAssertEqual(StubProtocol.recorded[0].jsonBody?["candidateId"] as? String, "file:3")
     }
 
     func testPlay202IsPreparing() async throws {
         StubProtocol.reset { _ in .fixture("preparing", status: 202) }
-        let outcome = try await client().play(.movie(.tmdb(.movie, 10378)), candidateId: "hash:abc")
+        let outcome = try await client().play(.bunny, candidateId: "hash:abc")
         guard case .preparing(let status) = outcome else { return XCTFail("expected preparing") }
         XCTAssertEqual(status.title, "Getting it ready")
         XCTAssertEqual(status.progress, 0.37, accuracy: 0.0001)
@@ -132,14 +123,14 @@ final class ClientTests: XCTestCase {
 
     func testPlay428AsksForTheFilesMediaInfo() async throws {
         StubProtocol.reset { _ in .fixture("needs_probe", status: 428) }
-        let outcome = try await client().play(.movie(.tmdb(.movie, 10378)))
+        let outcome = try await client().play(.bunny)
         XCTAssertEqual(outcome, .needsProbe(fileId: 42, url: URL(string: "https://store-031.weur.tb-cdn.st/dld/4a1b6c?token=abc&file=Big.Buck.Bunny.2008.2160p.mkv")!))
     }
 
     func testPlayOtherErrorsStillThrow() async throws {
         StubProtocol.reset { _ in .fixture("error_404", status: 404) }
         do {
-            _ = try await client().play(.movie(.tmdb(.movie, 1)))
+            _ = try await client().play(.bunny)
             XCTFail("expected error")
         } catch let e as StrataError {
             XCTAssertEqual(e.status, 404)
@@ -147,13 +138,13 @@ final class ClientTests: XCTestCase {
         }
     }
 
-    func testReportProbePostsTheMediaInfo() async throws {
+    func testReportProbeSendsTheMediaInfo() async throws {
         struct Info: Encodable, Sendable { var container = "mkv"; var durationMs = 1000 }
         StubProtocol.reset { _ in StubProtocol.Reply(status: 200, body: Data(#"{"ok":true}"#.utf8)) }
         try await client().reportProbe(fileId: 42, info: Info())
         let req = try XCTUnwrap(StubProtocol.recorded.first)
-        XCTAssertEqual(req.httpMethod, "POST")
-        XCTAssertEqual(req.url?.path, "/api/files/42/probe")
+        XCTAssertEqual(req.httpMethod, "PUT")
+        XCTAssertEqual(req.url?.path, "/api/v2/files/42/media-info")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Content-Type"), "application/json")
         let body = try XCTUnwrap(req.jsonBody)
@@ -167,13 +158,12 @@ final class ClientTests: XCTestCase {
             PlayReport.Attempt(fileId: 447, copy: "2160p · REMUX", stage: "connecting", error: "refused",
                                servers: [PlayReport.Server(host: "nexus-406.ecan.tb-cdn.io", error: "Could not connect")]),
         ], appVersion: "0.4.2")
-        try await client().reportPlay(.movie(.tmdb(.movie, 1368337)), report)
+        try await client().reportPlay(.bunny, report)
         let req = try XCTUnwrap(StubProtocol.recorded.first)
         XCTAssertEqual(req.httpMethod, "POST")
-        XCTAssertEqual(req.url?.path, "/api/play/report")
+        XCTAssertEqual(req.url?.path, "/api/v2/playback-reports")
         let body = try XCTUnwrap(req.jsonBody)
-        XCTAssertEqual(body["tmdbId"] as? Int, 1368337)
-        XCTAssertEqual(body["mediaType"] as? String, "movie")
+        XCTAssertEqual(body["itemId"] as? String, TitleRef.bunny.id)
         XCTAssertEqual(body["outcome"] as? String, "failed")
         XCTAssertEqual(body["appVersion"] as? String, "0.4.2")
         let attempt = try XCTUnwrap((body["attempts"] as? [[String: Any]])?.first)
@@ -184,7 +174,7 @@ final class ClientTests: XCTestCase {
     func testErrorShapeSurfacesServerMessage() async throws {
         StubProtocol.reset { _ in .fixture("error_404", status: 404) }
         do {
-            _ = try await client().movie(.tmdb(.movie, 1))
+            _ = try await client().movie(.bunny)
             XCTFail("expected error")
         } catch let e as StrataError {
             XCTAssertEqual(e.kind, .http)
@@ -374,84 +364,104 @@ final class ClientTests: XCTestCase {
 
     func testSourcesQuery() async throws {
         StubProtocol.reset { _ in .fixture("sources_discovered") }
-        let items = try await client().sources(.episode(show: .tmdb(.show, 9001), season: 2, episode: 3), discover: true)
+        let items = try await client().sources(.second, discover: true)
         XCTAssertEqual(items.count, 3)
-        let q = try XCTUnwrap(StubProtocol.recorded.first?.url?.query)
-        XCTAssertEqual(q, "mediaType=episode&tmdbId=9001&season=2&episode=3&discover=1")
+        let url = try XCTUnwrap(StubProtocol.recorded.first?.url)
+        XCTAssertEqual(url.path, "/api/v2/titles/\(TitleRef.testShow.id)/sources")
+        XCTAssertEqual(url.query, "episode=\(PlaybackTarget.secondID)&discover=true")
     }
 
-    func testMutationsSendJSON() async throws {
-        StubProtocol.reset { req in
-            switch req.url?.path {
-            case "/api/progress": return .fixture("progress")
-            default: return .json(200, ["ok": true])
-            }
-        }
+    func testChangesAreNamedByCatalogueIds() async throws {
+        StubProtocol.reset { req in req.url!.path.contains("/progress/") ? .fixture("progress") : .noContent }
         let c = client()
-        let p = try await c.reportProgress(.movie(.tmdb(.movie, 10378)), positionMs: 13_000, durationMs: 30_000, sessionId: "abc")
+        let p = try await c.reportProgress(.bunny, positionMs: 13_000, durationMs: 30_000, sessionId: "abc")
         XCTAssertTrue(p.completed)
-        try await c.setWatched(.episode(show: .tmdb(.show, 1), season: 1, episode: 1), true)
-        try await c.setWatchlist(.tmdb(.show, 9001), true)
+        try await c.setWatched(.pilot, true)
+        try await c.setWatched(.pilot, false)
+        try await c.setWatchlist(.testShow, true)
+        try await c.setWatchlist(.testShow, false)
+        try await c.setReminder(.testShow, true)
+        try await c.hideFromContinue(.testShow)
         try await c.stopPlayback(sessionId: "abc")
-        let reqs = StubProtocol.recorded
-        XCTAssertEqual(reqs.map { "\($0.httpMethod!) \($0.url!.path)" }, [
-            "POST /api/progress", "POST /api/watched", "PUT /api/watchlist", "DELETE /api/play/abc",
+        let show = TitleRef.testShow.id, pilot = PlaybackTarget.pilotID
+        XCTAssertEqual(StubProtocol.recorded.map { "\($0.httpMethod!) \($0.url!.path)" }, [
+            "PUT /api/v2/me/progress/\(TitleRef.bunny.id)",
+            "PUT /api/v2/me/watched/\(pilot)", "DELETE /api/v2/me/watched/\(pilot)",
+            "PUT /api/v2/me/watchlist/\(show)", "DELETE /api/v2/me/watchlist/\(show)",
+            "PUT /api/v2/me/reminders/\(show)", "DELETE /api/v2/me/continue-watching/\(show)",
+            "DELETE /api/v2/playback-sessions/abc",
         ])
-        XCTAssertEqual(reqs[0].jsonBody?["sessionId"] as? String, "abc")
-        XCTAssertEqual(reqs[1].jsonBody?["watched"] as? Bool, true)
-        XCTAssertEqual(reqs[2].jsonBody?["type"] as? String, "show")
-        XCTAssertEqual(reqs[2].jsonBody?["on"] as? Bool, true)
-        for r in reqs.prefix(3) { XCTAssertEqual(r.value(forHTTPHeaderField: "Content-Type"), "application/json") }
+        let progress = StubProtocol.recorded[0]
+        XCTAssertEqual(progress.jsonBody?["sessionId"] as? String, "abc")
+        XCTAssertEqual(progress.jsonBody?["positionMs"] as? Int, 13_000)
+        XCTAssertEqual(progress.value(forHTTPHeaderField: "Content-Type"), "application/json")
     }
 
     func testCacheAndClear() async throws {
         StubProtocol.reset { _ in .fixture("home") }
         let c = client(ttl: 60)
-        _ = try await c.homeCatalog()
-        _ = try await c.homeCatalog()
+        _ = try await c.home()
+        _ = try await c.home()
         XCTAssertEqual(StubProtocol.recorded.count, 1)
         XCTAssertEqual(StubProtocol.recorded[0].cachePolicy, .reloadIgnoringLocalCacheData)
         await c.clearCache()
-        _ = try await c.homeCatalog()
+        _ = try await c.home()
         XCTAssertEqual(StubProtocol.recorded.count, 2)
         // The profile's rails are never kept.
-        _ = try await c.homeProfile()
-        _ = try await c.homeProfile()
+        _ = try await c.myRails()
+        _ = try await c.myRails()
         XCTAssertEqual(StubProtocol.recorded.count, 4)
         // Mutations drop what they change, and nothing else.
         StubProtocol.reset { req in
-            switch req.url?.path {
-            case "/api/watchlist": .json(200, ["ok": true])
-            case "/api/calendar": .json(200, ["items": []])
+            switch req.url!.path {
+            case "/api/v2/me/watchlist/\(TitleRef.bunny.id)": .noContent
+            case "/api/v2/calendar": .json(200, ["items": []])
             default: .fixture("home")
             }
         }
         _ = try await c.calendar()
-        try await c.setWatchlist(.tmdb(.movie, 1), false)
-        _ = try await c.homeCatalog()
+        try await c.setWatchlist(.bunny, false)
+        _ = try await c.home()
         _ = try await c.calendar()
-        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path), ["/api/calendar", "/api/watchlist", "/api/calendar"])
+        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path), ["/api/v2/calendar", "/api/v2/me/watchlist/\(TitleRef.bunny.id)", "/api/v2/calendar"])
     }
 
-    func testHomeFromAServerWithoutParts() async throws {
-        StubProtocol.reset { req in req.url?.path == "/api/home" ? .fixture("home") : .json(404, ["error": "Not found"]) }
-        let c = client(ttl: 60)
-        let catalog = try await c.homeCatalog()
-        let mine = try await c.homeProfile()
-        XCTAssertFalse(catalog.isEmpty)
-        XCTAssertTrue(mine.isEmpty)
+    /// Nothing at `/api/v2`: the server is from before it, and that's what's said.
+    func testAnOlderServerAsksToBeUpdated() async throws {
+        StubProtocol.reset { req in
+            req.url?.path == "/api/info"
+                ? .json(200, ["name": "strata", "serverName": "Den", "id": "s", "version": "0.1.11", "apiVersion": 1, "setupRequired": false])
+                : .json(404, ["error": "Not found"])
+        }
+        do {
+            _ = try await client().home()
+            XCTFail("expected error")
+        } catch let e as StrataError {
+            XCTAssertEqual(e.kind, .incompatible)
+            XCTAssertTrue(e.message.contains("0.1.11") && e.message.contains(ServerInfo.minimumVersion), e.message)
+        }
+        // No older route is tried in its place.
+        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path), ["/api/v2/rails", "/api/info"])
     }
 
-    func testHomeAndMyListThroughAGatewayThatRefusesTheNewRequests() async throws {
-        // The public demo's gateway answers requests it doesn't know with 403.
-        StubProtocol.reset { req in req.url?.path == "/api/home" ? .fixture("home") : .json(403, ["error": "That isn't available in the demo."]) }
+    /// A show's page has its opening season on the way before the page asks for it.
+    func testShowPageBringsItsOpeningSeason() async throws {
+        StubProtocol.reset { req in .fixture(req.url!.path.contains("/seasons/") ? "season" : "show") }
         let c = client(ttl: 60)
-        let catalog = try await c.homeCatalog()
-        let mine = try await c.homeProfile()
-        _ = try await c.watchlist()
-        XCTAssertFalse(catalog.isEmpty)
-        XCTAssertTrue(mine.isEmpty)
-        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path), ["/api/home/catalog", "/api/home", "/api/home/profile", "/api/watchlist", "/api/home"])
+        let show = try await c.showPage(.testShow)
+        let season = try await c.season(show: show.ref, try XCTUnwrap(show.openingSeason))
+        XCTAssertEqual(season.season, 1)
+        let path = "/api/v2/titles/\(TitleRef.testShow.id)"
+        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path), [path, "\(path)/seasons/1"], "the season is asked for once")
+
+        // Highlighted first, then opened: nothing left to ask for.
+        StubProtocol.reset { req in .fixture(req.url!.path.contains("/seasons/") ? "season" : "show") }
+        let ahead = client(ttl: 60)
+        await ahead.preload(.testShow)
+        _ = try await ahead.season(show: .testShow, 1)
+        _ = try await ahead.showPage(.testShow)
+        _ = try await ahead.season(show: .testShow, 1)
+        XCTAssertEqual(StubProtocol.recorded.count, 2)
     }
 
     func testServerMaxAgeAndStaleWhileRevalidate() async throws {
@@ -463,19 +473,19 @@ final class ClientTests: XCTestCase {
         }
         let c = client(ttl: 60)
         // Nothing kept yet.
-        do { _ = try await c.homeCatalog(.cachedOnly); XCTFail("expected notCached") } catch let e as StrataError { XCTAssertEqual(e.kind, .notCached) }
+        do { _ = try await c.home(.cachedOnly); XCTFail("expected notCached") } catch let e as StrataError { XCTAssertEqual(e.kind, .notCached) }
         XCTAssertEqual(StubProtocol.recorded.count, 0)
         // max-age=0 overrides the client's 60s: kept, but stale at once.
-        _ = try await c.homeCatalog()
-        _ = try await c.homeCatalog(.cachedOnly)
-        _ = try await c.homeCatalog()
+        _ = try await c.home()
+        _ = try await c.home(.cachedOnly)
+        _ = try await c.home()
         XCTAssertEqual(StubProtocol.recorded.count, 2)
         // A day's max-age: fresh until a reload asks anyway.
         maxAge = "86400"
-        _ = try await c.homeCatalog(.reload)
-        _ = try await c.homeCatalog()
+        _ = try await c.home(.reload)
+        _ = try await c.home()
         XCTAssertEqual(StubProtocol.recorded.count, 3)
-        _ = try await c.homeCatalog(.reload)
+        _ = try await c.home(.reload)
         XCTAssertEqual(StubProtocol.recorded.count, 4)
     }
 
@@ -490,9 +500,9 @@ final class ClientTests: XCTestCase {
             return reply
         }
         let c = client(ttl: 60)
-        let first = try await c.homeCatalog()
+        let first = try await c.home()
         // Stale at once: asked again with the tag, answered 304, and the kept copy is what comes back.
-        let second = try await c.homeCatalog()
+        let second = try await c.home()
         XCTAssertEqual(first.map(\.id), second.map(\.id))
         XCTAssertFalse(second.isEmpty)
         XCTAssertNil(StubProtocol.recorded[0].value(forHTTPHeaderField: "If-None-Match"))
@@ -501,7 +511,7 @@ final class ClientTests: XCTestCase {
 
     func testPersistentCacheSurvivesANewClientAndTitlesDropTheirSeasons() async throws {
         StubProtocol.reset { req in
-            if req.url?.path == "/api/progress" { return .json(200, ["positionMs": 1, "durationMs": 2, "completed": false]) }
+            if req.url!.path.contains("/progress/") { return .json(200, ["positionMs": 1, "durationMs": 2, "completed": false]) }
             var reply = StubProtocol.Reply.fixture(req.url!.path.contains("seasons") ? "season" : "show")
             reply.headers["Cache-Control"] = "private, max-age=86400"
             return reply
@@ -510,16 +520,16 @@ final class ClientTests: XCTestCase {
         func make() -> StrataClient { StrataClient(baseURL: base, token: token, session: StubProtocol.session(), persistent: true) }
         let first = make()
         defer { Task { await first.clearCache() } }
-        _ = try await first.show(.tmdb(.show, 9001))
-        _ = try await first.season(show: .tmdb(.show, 9001), 1)
-        _ = try await make().show(.tmdb(.show, 9001))
-        _ = try await make().season(show: .tmdb(.show, 9001), 1)
+        _ = try await first.show(.testShow)
+        _ = try await first.season(show: .testShow, 1)
+        _ = try await make().show(.testShow)
+        _ = try await make().season(show: .testShow, 1)
         XCTAssertEqual(StubProtocol.recorded.count, 2)
 
-        try await first.reportProgress(.episode(show: .tmdb(.show, 9001), season: 1, episode: 2), positionMs: 1, durationMs: 2)
-        _ = try await make().show(.tmdb(.show, 9001))
-        _ = try await make().season(show: .tmdb(.show, 9001), 1)
-        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path).suffix(3), ["/api/progress", "/api/titles/tmdb:show:9001", "/api/titles/tmdb:show:9001/seasons/1"])
+        try await first.reportProgress(.second, positionMs: 1, durationMs: 2)
+        _ = try await make().show(.testShow)
+        _ = try await make().season(show: .testShow, 1)
+        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path).suffix(3), ["/api/v2/me/progress/\(PlaybackTarget.secondID)", "/api/v2/titles/\(TitleRef.testShow.id)", "/api/v2/titles/\(TitleRef.testShow.id)/seasons/1"])
     }
 
     func testAnswerTheServerTurnsDownIsNoLongerKept() async throws {
@@ -532,20 +542,20 @@ final class ClientTests: XCTestCase {
         }
         let token = "deny-\(UUID().uuidString)"
         let c = StrataClient(baseURL: base, token: token, session: StubProtocol.session(), persistent: true)
-        _ = try await c.show(.tmdb(.show, 9001))
-        _ = try await c.show(.tmdb(.show, 9001), .cachedOnly)
+        _ = try await c.show(.testShow)
+        _ = try await c.show(.testShow, .cachedOnly)
         denied = true
-        do { _ = try await c.show(.tmdb(.show, 9001)); XCTFail("expected 403") } catch let e as StrataError { XCTAssertEqual(e.status, 403) }
+        do { _ = try await c.show(.testShow); XCTFail("expected 403") } catch let e as StrataError { XCTAssertEqual(e.status, 403) }
         // Gone from memory and disk: a new client (a cold launch) has nothing to show either.
         for client in [c, StrataClient(baseURL: base, token: token, session: StubProtocol.session(), persistent: true)] {
-            do { _ = try await client.show(.tmdb(.show, 9001), .cachedOnly); XCTFail("expected notCached") } catch let e as StrataError { XCTAssertEqual(e.kind, .notCached) }
+            do { _ = try await client.show(.testShow, .cachedOnly); XCTFail("expected notCached") } catch let e as StrataError { XCTAssertEqual(e.kind, .notCached) }
         }
 
         denied = false
-        _ = try await c.show(.tmdb(.show, 9001))
+        _ = try await c.show(.testShow)
         StrataClient.purgeCache(token: token)
         let fresh = StrataClient(baseURL: base, token: token, session: StubProtocol.session(), persistent: true)
-        do { _ = try await fresh.show(.tmdb(.show, 9001), .cachedOnly); XCTFail("expected notCached") } catch let e as StrataError { XCTAssertEqual(e.kind, .notCached) }
+        do { _ = try await fresh.show(.testShow, .cachedOnly); XCTFail("expected notCached") } catch let e as StrataError { XCTAssertEqual(e.kind, .notCached) }
     }
 
     func testSubtitlesRetryOn202() async throws {
@@ -566,14 +576,15 @@ final class ClientTests: XCTestCase {
     func testRatingsHistoryAndPin() async throws {
         StubProtocol.reset { req in
             switch req.url?.path {
-            case "/api/history": return .fixture("history")
+            case "/api/v2/me/history": return .fixture("history")
             case "/api/me/pin": return .json(200, ["hasPin": true])
-            default: return .json(200, ["ok": true])
+            case "/api/me/pin/verify": return .json(200, ["ok": true])
+            default: return .noContent
             }
         }
         let c = client()
-        try await c.setRating(.tmdb(.movie, 10378), .up)
-        try await c.setRating(.tmdb(.movie, 10378), nil)
+        try await c.setRating(.bunny, .up)
+        try await c.setRating(.bunny, nil)
         let page = try await c.history(before: 123)
         XCTAssertEqual(page.items.count, 1)
         let hasPin = try await c.setPin("1234")
@@ -581,11 +592,9 @@ final class ClientTests: XCTestCase {
         try await c.verifyPin("1234")
         let reqs = StubProtocol.recorded
         XCTAssertEqual(reqs.map { "\($0.httpMethod!) \($0.url!.path)" }, [
-            "PUT /api/ratings", "PUT /api/ratings", "GET /api/history", "PUT /api/me/pin", "POST /api/me/pin/verify",
+            "PUT /api/v2/me/ratings/\(TitleRef.bunny.id)", "DELETE /api/v2/me/ratings/\(TitleRef.bunny.id)", "GET /api/v2/me/history", "PUT /api/me/pin", "POST /api/me/pin/verify",
         ])
         XCTAssertEqual(reqs[0].jsonBody?["rating"] as? String, "up")
-        // Taking a rating away sends null, not nothing.
-        XCTAssertTrue(reqs[1].jsonBody?["rating"] is NSNull)
         XCTAssertTrue(reqs[2].url!.query!.contains("before=123"))
         XCTAssertEqual(reqs[3].jsonBody?["pin"] as? String, "1234")
     }

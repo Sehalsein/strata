@@ -194,6 +194,44 @@ describe("v2 answers as v1 does", () => {
     expect(b).toEqual(a);
     expect(a).toMatchObject({ id: 702, name: "Haze" });
   });
+
+  test("an anime with only AniList's details so far waits for TMDB's: whole the first time it's opened", async () => {
+    // As the anime rails leave one: AniList asked, TMDB known but not yet asked.
+    const brought = async (tmdbId: number, anilistId: number, title: string) => {
+      const [row] = await db.insert(titles).values({ kind: "show", dataSource: "anilist", title, originalTitle: title, isAnime: true, refreshAfter: Date.now() + 86_400_000 }).returning({ id: titles.id });
+      await db.insert(titleLinks).values([
+        { source: "tmdb_show", sourceId: String(tmdbId), titleId: row!.id },
+        { source: "anilist", sourceId: String(anilistId), titleId: row!.id, fetchedAt: Date.now(), refreshAfter: Date.now() + 86_400_000 },
+      ]);
+      return row!.id;
+    };
+    const opened = await brought(710, 9710, "Harbour Lights");
+    const paged = await brought(711, 9711, "Harbour Lights Two");
+    const down = await brought(712, 9712, "Harbour Lights Three");
+    const asked: string[] = [];
+    const client = (key?: string) =>
+      new CatalogueTmdbV2(reader, new FastReader(db), ORG, () => key, () => "en-US", (async (input: string | URL | Request) => {
+        const path = new URL(String(input)).pathname.replace("/3", "");
+        asked.push(path);
+        const id = Number(path.match(/^\/tv\/(71[01])$/)?.[1]);
+        if (!id) return new Response("{}", { status: 503 });
+        return json({ id, name: "Harbour Lights", first_air_date: "2024-01-01", seasons: [1, 2].map((n) => ({ season_number: n, name: `Season ${n}`, episode_count: 12, air_date: `202${3 + n}-01-01` })), credits: { cast: [{ id: 1, name: "Ada Quay", character: "Mina", order: 0 }], crew: [] } });
+      }) as typeof fetch);
+    const whole = (t: unknown) => {
+      const show = t as { seasons?: { season_number: number }[]; credits?: { cast: { name: string }[] } };
+      return { seasons: show.seasons?.map((s) => s.season_number), cast: show.credits?.cast.map((c) => c.name) };
+    };
+    // Without a TMDB key there's nothing to wait for.
+    expect(whole(await client().title(opened)).cast).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(whole(await client("key").title(opened))).toEqual({ seasons: [1, 2], cast: ["Ada Quay"] });
+    expect(whole((await client("key").titleWithPage(paged, crypto.randomUUID())).title)).toEqual({ seasons: [1, 2], cast: ["Ada Quay"] });
+    // TMDB can't answer: what's here is shown, and it isn't waited for again at the next visit.
+    expect(await client("key").title(down)).toMatchObject({ name: "Harbour Lights Three" });
+    const before = asked.length;
+    expect(await client("key").title(down)).toMatchObject({ name: "Harbour Lights Three" });
+    expect(asked.length).toBe(before);
+  });
 });
 
 describe("pictures are chosen in SQL as artwork.ts chooses them", () => {
@@ -375,5 +413,30 @@ describe("scores, asked when a title is fetched", () => {
     // One season fetched again (opened when it's due): its scores again, with the key that isn't spent.
     await importer.fromTmdbSeason(v1["en-US"]!, 700, 1);
     expect(asked.slice(before)).toEqual(["good:tt7000700:1"]);
+  });
+
+  test("a title or season opened while OMDb is slow doesn't wait for it; its scores are kept when they come", async () => {
+    const id = await titleOf("tmdb_show", 700);
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    const omdbFetch = (async (input: string | URL | Request) => {
+      await slow;
+      return new URL(String(input)).searchParams.get("Season")
+        ? json({ Response: "True", Episodes: [{ Episode: "1", imdbRating: "6.6" }] })
+        : json({ Response: "True", imdbRating: "5.5", Ratings: [] });
+    }) as typeof fetch;
+    const importer = new CatalogueImporter(db, new ImageCopies(db, null, new FetchOnce(new MemoryLeases(), { shareInFlight: true }), tmdbFetch));
+    importer.scoresFrom(async () => [new Omdb(new NoApiCache(), () => "key", omdbFetch)]);
+    const imdb = async () => (await new FastReader(db).titlePage(id, "nobody", ORG, [])).scores?.imdb;
+    const firstEpisode = async () => (await v2["en-US"]!.seasonScores(id, 1)).get(1);
+    const before = [await imdb(), await firstEpisode()];
+
+    // Both come back with OMDb still to answer.
+    await Promise.all([importer.fromTmdb(v1["en-US"]!, "show", 700, { seasons: "none" }), importer.fromTmdbSeason(v1["en-US"]!, 700, 1)]);
+    expect([await imdb(), await firstEpisode()]).toEqual(before);
+
+    answer();
+    for (let i = 0; i < 200 && ((await imdb()) !== 5.5 || (await firstEpisode()) !== 6.6); i++) await Bun.sleep(10);
+    expect([await imdb(), await firstEpisode()]).toEqual([5.5, 6.6]);
   });
 });

@@ -53,8 +53,8 @@ final class ServerStoreTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
     }
 
-    private func info(id: String = "srv-1", setup: Bool = false, api: Int = 1, version: String = "0.1.0", name: String = "Den") -> StubProtocol.Reply {
-        .json(200, ["name": "strata", "serverName": name, "id": id, "version": version, "apiVersion": api, "setupRequired": setup])
+    private func info(id: String = "srv-1", setup: Bool = false, apis: [Int] = [1, 2], version: String = "0.2.0", name: String = "Den") -> StubProtocol.Reply {
+        .json(200, ["name": "strata", "serverName": name, "id": id, "version": version, "apiVersion": 1, "apis": apis, "setupRequired": setup])
     }
 
     func testProbeNormalisesAddress() async throws {
@@ -136,7 +136,7 @@ final class ServerStoreTests: XCTestCase {
         } catch let e as StrataError {
             XCTAssertEqual(e.kind, .notStrata)
         }
-        StubProtocol.reset { _ in self.info(api: 2) }
+        StubProtocol.reset { _ in self.info(apis: [1], version: "0.1.11") }
         do {
             _ = try await store.probe("10.0.0.1")
             XCTFail("expected error")
@@ -333,7 +333,7 @@ final class ServerStoreTests: XCTestCase {
             case "/api/auth/organization/set-active":
                 active = req.jsonBody?["organizationId"] as? String
                 return .json(200, ["id": active ?? "", "name": "x"])
-            case "/api/home": return active == nil ? .json(409, ["error": "Choose a household first"]) : .fixture("home")
+            case "/api/v2/rails": return active == nil ? .json(409, ["error": "Choose a household first"]) : .fixture("home")
             default: return .json(404, ["error": "Not found"])
             }
         }

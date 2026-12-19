@@ -23,7 +23,7 @@ final class TitleActionsTests: XCTestCase {
     func testMovieInLibraryPlaysFromLibrary() async throws {
         let movie = try Fixture.decode(MovieDetail.self, "movie_full") // in the library, part watched
         let now = try XCTUnwrap(TitleActions.libraryPlay(movie).choice)
-        XCTAssertEqual(now, PlayChoice(label: "Resume", target: .movie(.tmdb(.movie, 10378)), subtitle: "2008"))
+        XCTAssertEqual(now, PlayChoice(label: "Resume", target: .bunny, subtitle: "2008"))
 
         StubProtocol.reset { _ in .fixture("sources") }
         let options = await TitleActions(client: client()).play(movie)
@@ -31,7 +31,7 @@ final class TitleActionsTests: XCTestCase {
         XCTAssertEqual(options.sources.map(\.id), ["file:1"])
         XCTAssertTrue(options.asked)
         XCTAssertFalse(options.lookedFurther)
-        XCTAssertEqual(paths, ["/api/sources?mediaType=movie&tmdbId=10378"], "the library alone is asked")
+        XCTAssertEqual(paths, ["/api/v2/titles/\(TitleRef.bunny.id)/sources"], "the library alone is asked")
     }
 
     func testMovieNotInLibraryPlaysFirstDiscoveredSource() async throws {
@@ -40,10 +40,10 @@ final class TitleActionsTests: XCTestCase {
 
         StubProtocol.reset { _ in .fixture("sources_discovered") }
         let options = await TitleActions(client: client()).play(movie)
-        XCTAssertEqual(options.choice, PlayChoice(label: "Play", target: .movie(.tmdb(.movie, 10378)), candidateId: "file:1", subtitle: "2008"))
+        XCTAssertEqual(options.choice, PlayChoice(label: "Play", target: .bunny, candidateId: "file:1", subtitle: "2008"))
         XCTAssertEqual(options.sources.count, 3)
         XCTAssertTrue(options.lookedFurther)
-        XCTAssertEqual(paths, ["/api/sources?mediaType=movie&tmdbId=10378&discover=1"])
+        XCTAssertEqual(paths, ["/api/v2/titles/\(TitleRef.bunny.id)/sources?discover=true"])
     }
 
     func testNothingToPlayWhenTheServerFindsNothing() async throws {
@@ -59,27 +59,26 @@ final class TitleActionsTests: XCTestCase {
     }
 
     func testShowResumesUpNextFromLibrary() async throws {
-        let show = try fixture(ShowDetail.self, "show_full", ["upNext": ["season": 1, "episode": 2, "positionMs": 60_000, "available": true]])
-        let expected = PlayChoice(label: "Resume S1 · E2", target: .episode(show: .tmdb(.show, 9001), season: 1, episode: 2), subtitle: "S1 · E2")
+        let show = try fixture(ShowDetail.self, "show_full", ["upNext": ["id": PlaybackTarget.secondID, "season": 1, "episode": 2, "positionMs": 60_000, "available": true]])
+        let expected = PlayChoice(label: "Resume S1 · E2", target: .second, subtitle: "S1 · E2")
         XCTAssertEqual(TitleActions.libraryPlay(show).choice, expected)
 
         StubProtocol.reset { _ in .fixture("sources") }
         let options = await TitleActions(client: client()).play(show)
         XCTAssertEqual(options.choice, expected)
         XCTAssertFalse(options.lookedFurther)
-        XCTAssertEqual(paths, ["/api/sources?mediaType=episode&tmdbId=9001&season=1&episode=2"])
+        XCTAssertEqual(paths, ["/api/v2/titles/\(TitleRef.testShow.id)/sources?episode=\(PlaybackTarget.secondID)"])
     }
 
     func testShowUpNextNotInLibraryPlaysDiscoveredSource() async throws {
-        // Older servers don't say whether Up Next is in the library: treated as not.
-        let show = try fixture(ShowDetail.self, "show_full", ["upNext": ["season": 2, "episode": 3, "positionMs": 0]])
+        let show = try fixture(ShowDetail.self, "show_full", ["upNext": ["id": PlaybackTarget.secondID, "season": 1, "episode": 2, "positionMs": 0, "available": false]])
         XCTAssertNil(TitleActions.libraryPlay(show).choice)
 
         StubProtocol.reset { _ in .fixture("sources_discovered") }
         let options = await TitleActions(client: client()).play(show)
-        XCTAssertEqual(options.choice, PlayChoice(label: "Play S2 · E3", target: .episode(show: .tmdb(.show, 9001), season: 2, episode: 3), candidateId: "file:1", subtitle: "S2 · E3"))
+        XCTAssertEqual(options.choice, PlayChoice(label: "Play S1 · E2", target: .second, candidateId: "file:1", subtitle: "S1 · E2"))
         XCTAssertTrue(options.lookedFurther)
-        XCTAssertEqual(paths, ["/api/sources?mediaType=episode&tmdbId=9001&season=2&episode=3&discover=1"])
+        XCTAssertEqual(paths, ["/api/v2/titles/\(TitleRef.testShow.id)/sources?episode=\(PlaybackTarget.secondID)&discover=true"])
     }
 
     func testShowWithoutUpNextHasNoPlay() async throws {
@@ -92,19 +91,19 @@ final class TitleActionsTests: XCTestCase {
 
     func testCardsAnswerAsTheirPagesWould() async throws {
         // A movie in the library plays straight away, without asking.
-        let movie = TitleCard(type: .movie, tmdbId: 10378, title: "Big Buck Bunny", year: 2008, available: [.local])
-        XCTAssertEqual(TitleActions.libraryPlay(movie).choice, PlayChoice(label: "Play", target: .movie(.tmdb(.movie, 10378)), subtitle: "2008"))
+        let movie = TitleCard(ref: .bunny, title: "Big Buck Bunny", year: 2008, available: [.local])
+        XCTAssertEqual(TitleActions.libraryPlay(movie).choice, PlayChoice(label: "Play", target: .bunny, subtitle: "2008"))
 
         // A show's Up Next comes from its page; in the library, no sources are asked for.
         var show = try XCTUnwrap(JSONSerialization.jsonObject(with: Fixture.data("show_full")) as? [String: Any])
-        show["upNext"] = ["season": 1, "episode": 1, "positionMs": 0, "available": true]
+        show["upNext"] = ["id": PlaybackTarget.pilotID, "season": 1, "episode": 1, "positionMs": 0, "available": true]
         let body = try JSONSerialization.data(withJSONObject: show)
         StubProtocol.reset { _ in StubProtocol.Reply(status: 200, body: body) }
-        let card = TitleCard(type: .show, tmdbId: 9001, title: "Test Show")
+        let card = TitleCard(ref: .testShow, title: "Test Show")
         XCTAssertNil(TitleActions.libraryPlay(card).choice)
         let options = await TitleActions(client: client()).play(card)
-        XCTAssertEqual(options.choice, PlayChoice(label: "Play S1 · E1", target: .episode(show: .tmdb(.show, 9001), season: 1, episode: 1), subtitle: "S1 · E1"))
-        XCTAssertEqual(paths, ["/api/titles/tmdb:show:9001"])
+        XCTAssertEqual(options.choice, PlayChoice(label: "Play S1 · E1", target: .pilot, subtitle: "S1 · E1"))
+        XCTAssertEqual(paths, ["/api/v2/titles/\(TitleRef.testShow.id)"])
     }
 
     func testEpisodeRow() async throws {
@@ -114,65 +113,72 @@ final class TitleActionsTests: XCTestCase {
 
         episode.available = [.local]
         StubProtocol.reset { _ in .fixture("sources") }
-        let fromLibrary = await actions.play(episode, of: .tmdb(.show, 9001))
+        let fromLibrary = await actions.play(episode, of: .testShow)
         XCTAssertNil(fromLibrary?.candidateId)
         XCTAssertEqual(fromLibrary?.subtitle, "\(episode.code) · \(episode.name)")
         XCTAssertTrue(StubProtocol.recorded.isEmpty)
 
         episode.available = []
         StubProtocol.reset { _ in .json(200, ["items": []]) }
-        let missing = await actions.play(episode, of: .tmdb(.show, 9001))
+        let missing = await actions.play(episode, of: .testShow)
         XCTAssertNil(missing, "nothing found: it isn't in the library")
     }
 
     // MARK: - Changes
 
     func testChangesSignalOnceAndClearTheCache() async throws {
-        StubProtocol.reset { req in req.url?.path == "/api/home" ? .fixture("home") : .json(200, ["ok": true]) }
+        StubProtocol.reset { req in
+            if req.url?.path == "/api/v2/rails" {
+                var home = StubProtocol.Reply.fixture("home")
+                home.headers["Cache-Control"] = "private, no-cache" // as the server sends it
+                return home
+            }
+            return req.url!.path.contains("/progress/") ? .fixture("progress") : .noContent
+        }
         let c = client(ttl: 60)
         let actions = TitleActions(client: c)
         var changes = actions.changes.makeAsyncIterator()
 
         _ = try await c.home()
-        try await actions.setOnList(.tmdb(.movie, 10378), true)
+        try await actions.setOnList(.bunny, true)
         _ = try await c.home()
         let list = await changes.next()
-        XCTAssertEqual(list, .list(.tmdb(.movie, 10378), on: true))
+        XCTAssertEqual(list, .list(.bunny, on: true))
         XCTAssertEqual(list?.changesCalendar, true)
 
-        try await actions.setWatched(.episode(show: .tmdb(.show, 9001), season: 1, episode: 2), true)
+        try await actions.setWatched(.second, true)
         let watched = await changes.next()
-        XCTAssertEqual(watched, .watched(.episode(show: .tmdb(.show, 9001), season: 1, episode: 2), true))
+        XCTAssertEqual(watched, .watched(.second, true))
         XCTAssertEqual(watched?.changesCalendar, false)
 
-        try await actions.hideFromContinue(.tmdb(.show, 9001))
+        try await actions.hideFromContinue(.testShow)
         let hidden = await changes.next()
-        XCTAssertEqual(hidden, .hiddenFromContinue(.tmdb(.show, 9001)))
+        XCTAssertEqual(hidden, .hiddenFromContinue(.testShow))
 
         _ = try await c.home()
-        await actions.progressSaved(.episode(show: .tmdb(.show, 9001), season: 1, episode: 2))
+        await actions.progressSaved(.second)
         _ = try await c.home()
         let progress = await changes.next()
         XCTAssertEqual(progress, .progress)
 
         XCTAssertEqual(StubProtocol.recorded.map { "\($0.httpMethod!) \($0.url!.path)" }, [
-            "GET /api/home", "PUT /api/watchlist", "GET /api/home",
-            "POST /api/watched", "DELETE /api/continue/show/9001",
-            "GET /api/home", "GET /api/home",
+            "GET /api/v2/rails", "PUT /api/v2/me/watchlist/\(TitleRef.bunny.id)", "GET /api/v2/rails",
+            "PUT /api/v2/me/watched/\(PlaybackTarget.secondID)", "DELETE /api/v2/me/continue-watching/\(TitleRef.testShow.id)",
+            "GET /api/v2/rails", "GET /api/v2/rails",
         ], "Home is fetched again after every change")
     }
 
     func testFailedChangeThrowsAndSignalsNothing() async throws {
-        StubProtocol.reset { req in req.url?.path == "/api/watchlist" ? .fixture("error_404", status: 404) : .json(200, ["ok": true]) }
+        StubProtocol.reset { req in req.url!.path.contains("/watchlist/") ? .fixture("error_404", status: 404) : .noContent }
         let actions = TitleActions(client: client())
         var changes = actions.changes.makeAsyncIterator()
         do {
-            try await actions.setOnList(.tmdb(.show, 9001), true)
+            try await actions.setOnList(.testShow, true)
             XCTFail("expected a failure")
         } catch {}
-        try await actions.setWatched(.movie(.tmdb(.movie, 10378)), false)
+        try await actions.setWatched(.bunny, false)
         let next = await changes.next()
-        XCTAssertEqual(next, .watched(.movie(.tmdb(.movie, 10378)), false), "the failed change sent nothing")
+        XCTAssertEqual(next, .watched(.bunny, false), "the failed change sent nothing")
     }
 
     func testRetriesOnceAfterRecovering() async throws {
@@ -181,24 +187,24 @@ final class TitleActionsTests: XCTestCase {
         let current = Box(down)
         StubProtocol.reset { req in
             if req.url?.host == "down.test" { throw URLError(.cannotConnectToHost) }
-            return .json(200, ["ok": true])
+            return .noContent
         }
         let actions = TitleActions(client: { current.value }, recover: { error in
             guard StrataError.wrap(error).isConnectivity else { return false }
             current.value = up
             return true
         })
-        try await actions.hideFromContinue(.tmdb(.movie, 10378))
+        try await actions.hideFromContinue(.bunny)
         XCTAssertEqual(StubProtocol.recorded.map { $0.url!.host! }, ["down.test", "strata.test"])
     }
 
     func testNotConnected() async {
         let actions = TitleActions(client: { nil })
         do {
-            try await actions.setWatched(.movie(.tmdb(.movie, 1)), true)
+            try await actions.setWatched(.bunny, true)
             XCTFail("expected a failure")
         } catch {}
-        let options = await actions.play(TitleCard(type: .movie, tmdbId: 1, title: "X"))
+        let options = await actions.play(TitleCard(ref: .bunny, title: "X"))
         XCTAssertNil(options.choice)
     }
 }

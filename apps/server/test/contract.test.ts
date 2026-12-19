@@ -13,11 +13,12 @@ import { startTestServer, type TestServer } from "./helpers";
 const FIXTURES = join(import.meta.dir, "../../apple/Packages/StrataKit/Tests/StrataKitTests/Fixtures");
 const fixture = (name: string): unknown => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), "utf8"));
 
-const idOf = (v: unknown) => (v && typeof v === "object" && "id" in v ? (v as { id: unknown }).id : undefined);
+/** What names an element in a list: a rail's key. (Ids are made anew by each server: a fixture's never match.) */
+const idOf = (v: unknown) => (v && typeof v === "object" && "key" in v ? (v as { key: unknown }).key : undefined);
 
 /**
  * Paths in `expected` (the fixture) that `actual` lacks. In lists, each element is checked
- * against the live one with the same id (a shelf), or the first when they have none; one
+ * against the live one with the same key (a rail), or the first when they have none; one
  * the live list doesn't have (no Continue Watching on a new server) isn't checked.
  */
 function missing(expected: unknown, actual: unknown, path = "$"): string[] {
@@ -41,6 +42,7 @@ function missing(expected: unknown, actual: unknown, path = "$"): string[] {
 
 let server: TestServer;
 let token: string;
+let bunny: string; // Big Buck Bunny, by its catalogue id
 const live = async (path: string, init: Parameters<TestServer["request"]>[1] = {}) => (await server.request(path, init)).json();
 
 beforeAll(async () => {
@@ -63,16 +65,33 @@ test("accounts: me, households, the home-network join", async () => {
 });
 
 test("catalog: home, search, titles and seasons", async () => {
-  expect(missing(fixture("home"), await live("/api/home", { token }))).toEqual([]);
-  expect(missing(fixture("search"), await live("/api/search?q=bunny", { token }))).toEqual([]);
-  expect(missing(fixture("movie"), await live("/api/titles/movie/10378", { token }))).toEqual([]);
-  expect(missing(fixture("show"), await live("/api/titles/show/9001", { token }))).toEqual([]);
-  expect(missing(fixture("season"), await live("/api/titles/show/9001/seasons/1", { token }))).toEqual([]);
+  // Into the catalogue, and Home's rails built, as the jobs do.
+  const { ids } = server.services.catalogue;
+  await live("/api/v2/lookup?ref=tmdb:movie:10378", { token });
+  await live("/api/v2/lookup?ref=tmdb:show:9001", { token });
+  bunny = (await ids.linked("tmdb_movie", "10378"))!.titleId;
+  const show = (await ids.linked("tmdb_show", "9001"))!.titleId;
+  await server.services.jobs.run("buildRails");
+
+  const season = (await live(`/api/v2/titles/${show}/seasons/1`, { token })) as { episodes: { id: string }[] };
+  expect(missing(fixture("season"), season)).toEqual([]);
+  // Something under Continue Watching and on My List, so those rails are there to check.
+  expect((await server.request(`/api/v2/me/progress/${season.episodes[0]!.id}`, { method: "PUT", token, json: { positionMs: 120_000, durationMs: 1_500_000 } })).status).toBe(200);
+  expect((await server.request(`/api/v2/me/watchlist/${bunny}`, { method: "PUT", token })).status).toBe(204);
+
+  const home = (await live("/api/v2/rails", { token })) as { items: { key: string }[] };
+  expect(home.items.map((r) => r.key)).toEqual(expect.arrayContaining(["me:continueWatching", "me:watchlist", "movie:trending", "show:trending"]));
+  expect(missing(fixture("home"), home)).toEqual([]);
+  expect(missing(fixture("search"), await live("/api/v2/search?q=big%20buck", { token }))).toEqual([]);
+  expect(missing(fixture("movie"), await live(`/api/v2/titles/${bunny}`, { token }))).toEqual([]);
+  const showPage = (await live(`/api/v2/titles/${show}`, { token })) as { upNext: unknown };
+  expect(showPage.upNext).toBeTruthy();
+  expect(missing(fixture("show"), showPage)).toEqual([]);
 });
 
 test("ratings, watch history and stats", async () => {
-  expect((await server.request("/api/ratings", { method: "PUT", token, json: { ref: "tmdb:movie:10378", rating: "love" } })).status).toBe(200);
-  await server.request("/api/progress", { method: "POST", token, json: { ref: "tmdb:movie:10378", positionMs: 5_400_000, durationMs: 5_500_000 } });
-  expect(missing(fixture("history"), await live("/api/history", { token }))).toEqual([]);
-  expect(missing(fixture("stats"), await live("/api/stats", { token }))).toEqual([]);
+  expect((await server.request(`/api/v2/me/ratings/${bunny}`, { method: "PUT", token, json: { rating: "love" } })).status).toBe(204);
+  await server.request(`/api/v2/me/progress/${bunny}`, { method: "PUT", token, json: { positionMs: 5_400_000, durationMs: 5_500_000 } });
+  expect(missing(fixture("history"), await live("/api/v2/me/history", { token }))).toEqual([]);
+  expect(missing(fixture("stats"), await live("/api/v2/me/stats", { token }))).toEqual([]);
 });

@@ -1,0 +1,40 @@
+[
+  { "type": "movie", "title": "Night of the Living Dead", "year": 1968, "tmdb": 10331, "video": "https://archive.org/download/night_of_the_living_dead_dvd/Night.mp4" },
+  { "type": "movie", "title": "His Girl Friday", "year": 1940, "tmdb": 3085, "video": "https://archive.org/download/his_girl_friday/his_girl_friday.mp4" },
+  { "type": "movie", "title": "The General", "year": 1926, "tmdb": 961, "video": "https://archive.org/download/The_General_Buster_Keaton/The_General.mp4" },
+  { "type": "movie", "title": "Nosferatu", "year": 1922, "tmdb": 653, "video": "https://archive.org/download/Nosferatu_most_complete_version_93_mins./Nosferatu_1922_Symphony_of_Horror_512kb.mp4" },
+  { "type": "movie", "title": "Sherlock Jr.", "year": 1924, "tmdb": 992, "video": "https://archive.org/download/sherlockjr1924_201909/Sherlock Jr. - Buster Keaton (1924) HD [720p].mp4" },
+  { "type": "movie", "title": "Carnival of Souls", "year": 1962, "tmdb": 16093, "video": "https://archive.org/download/CarnivalofSouls/CarnivalOfSouls.mp4" },
+  { "type": "movie", "title": "Detour", "year": 1945, "tmdb": 20367, "video": "https://archive.org/download/Detour/Detour.mp4" },
+  { "type": "movie", "title": "The Hare and the Tortoise", "year": 1924, "video": "https://archive.org/download/kyoiku-otogi-manga-usagi-to-kame-1924/Kyoiku otogi manga Usagi to kame (1924).mp4" },
+  { "type": "movie", "title": "Taro's Toy Train", "year": 1929, "video": "https://archive.org/download/taro-san-no-kisha-1929/Tarô-san no kisha (1929).mp4" },
+  { "type": "movie", "title": "A Day in the Life of Chameko", "year": 1931, "video": "https://archive.org/download/chameko-no-ichinichi-1931/Chameko no ichinichi (1931).mp4" },
+  { "type": "movie", "title": "Danemon Ban: The Monster Exterminator", "year": 1935, "video": "https://archive.org/download/manga-shojoji-no-tanuki-bayashi-dan-danemon-1935/Manga Shojoji no tanuki-bayashi Dan Dan'emon (1935).mp4" },
+  {
+    "type": "show", "title": "Bonanza", "year": 1959, "tmdb": 1018,
+    "episodes": {
+      "1x19": "https://archive.org/download/Bonanza_pd/Bonanza s01e19.mp4",
+      "1x20": "https://archive.org/download/Bonanza_pd/Bonanza s01e20.mp4",
+      "1x21": "https://archive.org/download/Bonanza_pd/Bonanza s01e21.mp4",
+      "1x22": "https://archive.org/download/Bonanza_pd/Bonanza s01e22.mp4",
+      "1x23": "https://archive.org/download/Bonanza_pd/Bonanza s01e23.mp4",
+      "1x24": "https://archive.org/download/Bonanza_pd/Bonanza s01e24.mp4",
+      "1x25": "https://archive.org/download/Bonanza_pd/Bonanza s01e25.mp4",
+      "1x26": "https://archive.org/download/Bonanza_pd/Bonanza s01e26.mp4",
+      "1x27": "https://archive.org/download/Bonanza_pd/Bonanza s01e27.mp4",
+      "1x28": "https://archive.org/download/Bonanza_pd/Bonanza s01e28.mp4",
+      "1x29": "https://archive.org/download/Bonanza_pd/Bonanza s01e29.mp4",
+      "1x30": "https://archive.org/download/Bonanza_pd/Bonanza s01e30.mp4",
+      "1x31": "https://archive.org/download/Bonanza_pd/Bonanza s01e31.mp4",
+      "1x32": "https://archive.org/download/Bonanza_pd/Bonanza s01e32.mp4"
+    }
+  },
+  {
+    "type": "show", "title": "The Beverly Hillbillies", "year": 1962,
+    "episodes": {
+      "1x1": "https://archive.org/download/Beverly_Hillbillies_Ep01_The_Clampetts_Strike_Oil/BH01_The_Clampetts_Strike_Oil.mp4",
+      "1x7": "https://archive.org/download/Beverly_Hillbillies_Ep07_The_Servants/BH07_The_Servants.mp4",
+      "1x13": "https://archive.org/download/Beverly_Hillbillies_Ep13_Home_For_Christmas/BH13_Home_For_Christmas.mp4"
+    }
+  }
+]

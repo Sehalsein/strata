@@ -60,8 +60,8 @@ export class CatalogueTmdbV2 extends CatalogueTmdb {
     const language = this.language;
     let found = await this.fast.title(id, language);
     if (!found) throw new TmdbError("That title isn't in the catalog.", 404);
-    if (found.freshness === "stub") {
-      await this.reader.ensureFetched(this, id);
+    if (this.unfinished(found)) {
+      await this.reader.ensureFetched(this, id, { whole: true });
       found = await this.fast.title(id, language);
       if (!found) throw new TmdbError("That title isn't in the catalog.", 404);
     } else if (found.freshness === "stale") {
@@ -72,20 +72,28 @@ export class CatalogueTmdbV2 extends CatalogueTmdb {
 
   /**
    * A title and the rest of its page for a person (FastReader.titleWithPage), in one
-   * statement; a title never fetched is fetched first, and one that's old is refreshed behind.
+   * statement; a title not fetched yet (`unfinished`) is fetched first, and one that's old is refreshed behind.
    */
   async titleWithPage(id: string, userId: string): Promise<{ title: CatalogueTitle; page: FastTitlePage }> {
     const language = this.language;
     let found = await this.fast.titleWithPage(id, language, userId, this.organizationId);
     if (!found) throw new TmdbError("That title isn't in the catalog.", 404);
-    if (found.title.freshness === "stub") {
-      await this.reader.ensureFetched(this, id);
+    if (this.unfinished(found.title)) {
+      await this.reader.ensureFetched(this, id, { whole: true });
       found = await this.fast.titleWithPage(id, language, userId, this.organizationId);
       if (!found) throw new TmdbError("That title isn't in the catalog.", 404);
     } else if (found.title.freshness === "stale") {
       this.refresh(`title ${id}`, () => this.reader.ensureFetched(this, id));
     }
     return { title: await this.built(id, found.title), page: found.page };
+  }
+
+  /**
+   * Is it to be fetched before it's shown? Never fetched, or an anime with only AniList's or
+   * Kitsu's details so far, which would open without its cast and with seasons missing.
+   */
+  private unfinished(found: FastTitle): boolean {
+    return found.freshness === "stub" || (found.partial && this.configured);
   }
 
   /** A title read (`fast.title`) in TMDB's shape, with its catalogue id. */

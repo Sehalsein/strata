@@ -14,7 +14,7 @@ final class ModelDecodingTests: XCTestCase {
         let info = try Fixture.decode(ServerInfo.self, "info")
         XCTAssertEqual(info.name, "strata")
         XCTAssertEqual(info.serverName, "Strata")
-        XCTAssertEqual(info.apiVersion, 1)
+        XCTAssertEqual(info.apis, [1, 2])
         XCTAssertTrue(info.setupRequired)
         XCTAssertTrue(info.isStrata)
         XCTAssertTrue(info.isCompatible)
@@ -97,8 +97,8 @@ final class ModelDecodingTests: XCTestCase {
     }
 
     func testHome() throws {
-        let home = try Fixture.decode(ShelvesResponse.self, "home").shelves
-        XCTAssertEqual(home.first?.id, "continue")
+        let home = try Fixture.decode(ItemsResponse<Shelf>.self, "home").items
+        XCTAssertEqual(home.first?.id, Shelf.Key.continueWatching)
         XCTAssertEqual(home.first?.kind, .continue)
         let card = try XCTUnwrap(home.first?.items.first)
         XCTAssertEqual(card.type, .show)
@@ -106,44 +106,60 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(card.episode?.code, "S1 · E1")
         XCTAssertEqual(card.positionMs, 120_000)
         XCTAssertEqual(card.progressFraction ?? 0, 0.08, accuracy: 0.0001)
-        XCTAssertEqual(card.playbackTarget, .episode(show: .tmdb(.show, 9001), season: 1, episode: 1))
-        XCTAssertEqual(card.id, "tmdb:show:9001-s1e1")
-        let titles = try XCTUnwrap(home.first { $0.id == "watchlist" })
+        XCTAssertEqual(card.playbackTarget, .pilot)
+        XCTAssertEqual(card.playbackTarget?.episodeId, PlaybackTarget.pilotID)
+        XCTAssertEqual(card.id, "show:\(TitleRef.testShow.id)-s1e1")
+        let titles = try XCTUnwrap(home.first { $0.id == Shelf.Key.watchlist })
         XCTAssertEqual(titles.kind, .titles)
         let movie = try XCTUnwrap(titles.items.first)
-        XCTAssertEqual(movie.id, "tmdb:movie:10378")
+        XCTAssertEqual(movie.id, "movie:\(TitleRef.bunny.id)")
         XCTAssertEqual(movie.posterUrl?.absoluteString, "https://image.tmdb.org/t/p/w342/bbb.jpg")
         XCTAssertNil(movie.backdropUrl)
         XCTAssertNil(movie.progressFraction)
         XCTAssertTrue(movie.isAvailable)
         XCTAssertEqual(movie.availabilityLabel, "Library")
-        XCTAssertEqual(movie.playbackTarget, .movie(.tmdb(.movie, 10378)))
-        XCTAssertEqual(Set(home.map(\.id)), ["continue", "watchlist", "libraryMovies", "libraryShows", "trendingMovies", "trendingShows"])
+        XCTAssertEqual(movie.playbackTarget, .bunny)
+        XCTAssertEqual(Set(home.map(\.id)), ["me:continueWatching", "me:watchlist", "movie:new", "show:latestEpisodes", "movie:trending", "show:trending"])
     }
 
     func testShelfStylesAndBadges() throws {
         let json = Data(#"""
-        [{"id":"a","title":"Trending","kind":"titles","style":"hero","items":[{"type":"show","tmdbId":1,"title":"X","year":null,"posterUrl":null,"backdropUrl":null,"available":[],"badge":"Episode 4"}]},
-         {"id":"b","title":"Later","kind":"titles","style":"carousel3d","items":[]},
-         {"id":"c","title":"Plain","kind":"titles","items":[]}]
+        [{"key":"a","title":"Trending","kind":"titles","style":"hero","items":[{"ref":"s1","type":"show","title":"X","year":null,"posterUrl":null,"backdropUrl":null,"available":[],"badge":"Episode 4"}]},
+         {"key":"b","title":"Later","kind":"titles","style":"carousel3d","items":[]},
+         {"key":"c","title":"Plain","kind":"titles","items":[]}]
         """#.utf8)
         let shelves = try JSONDecoder().decode([Shelf].self, from: json)
         XCTAssertEqual(shelves.map(\.style), [.hero, nil, nil]) // an unknown style is a rail
         XCTAssertEqual(shelves[0].items[0].badge, "Episode 4")
     }
 
-    func testCalendarEpisodes() throws {
+    func testCalendarEntries() throws {
         let json = Data(#"""
-        {"items":[{"tmdbId":1,"title":"Frieren","posterUrl":null,"backdropUrl":null,"season":null,"episode":32,"name":null,"airsAt":"2026-11-07T15:00:00.000Z","airDate":"2026-11-07","available":false},
-                  {"tmdbId":2,"title":"The Drama","posterUrl":null,"backdropUrl":null,"season":2,"episode":3,"name":"Three","airsAt":null,"airDate":"2026-11-03","available":true}]}
+        {"items":[{"id":"a","kind":"episode","ref":"s1","title":"Frieren","posterUrl":null,"backdropUrl":null,"label":"Episode 32","date":"2026-11-07","airsAt":"2026-11-07T15:00:00.000Z","ready":false,"play":null,"alert":null},
+                  {"id":"b","kind":"movie","ref":"m1","title":"The Drama","posterUrl":null,"backdropUrl":null,"label":"In cinemas","date":"2026-11-03","airsAt":null,"ready":true,"play":null,"alert":null}]}
         """#.utf8)
-        let items = try JSONDecoder().decode(ItemsResponse<CalendarEpisode>.self, from: json).items
-        XCTAssertEqual(items[0].date, Date(timeIntervalSince1970: 1_794_063_600))
-        XCTAssertTrue(items[0].hasTime)
-        XCTAssertEqual(items[0].code, "Episode 32")
-        XCTAssertFalse(items[1].hasTime)
-        XCTAssertEqual(items[1].code, "S2 · E3")
-        XCTAssertEqual(Calendar.current.dateComponents([.year, .month, .day, .hour], from: items[1].date), DateComponents(year: 2026, month: 11, day: 3, hour: 0))
+        let items = try JSONDecoder().decode(ItemsResponse<CalendarEntry>.self, from: json).items
+        XCTAssertEqual(items.map(\.ref), [TitleRef(id: "s1", type: .show), TitleRef(id: "m1", type: .movie)])
+        XCTAssertEqual(items.map(\.label), ["Episode 32", "In cinemas"])
+        XCTAssertEqual(items.map(\.ready), [false, true])
+    }
+
+    /// Which servers this app can use: those with `/api/v2`.
+    func testServerCompatibility() throws {
+        func info(_ extra: String, version: String) throws -> ServerInfo {
+            try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"name":"strata","serverName":"Den","id":"x","version":"\#(version)","apiVersion":1,"setupRequired":false\#(extra)}"#.utf8))
+        }
+        XCTAssertTrue(try info(#","apis":[1,2]"#, version: "0.2.0").isCompatible)
+        XCTAssertTrue(try info(#","apis":[2,3]"#, version: "1.0.0").isCompatible, "v1 can go without this app minding")
+        let old = try info("", version: "0.1.11")
+        XCTAssertFalse(old.isCompatible)
+        XCTAssertThrowsError(try old.requireCompatible()) { error in
+            let message = (error as? StrataError)?.message ?? ""
+            XCTAssertTrue(message.contains("Den") && message.contains("0.1.11") && message.contains("0.2.0"), message)
+        }
+        XCTAssertThrowsError(try info(#","apis":[3]"#, version: "2.0.0").requireCompatible()) { error in
+            XCTAssertEqual((error as? StrataError)?.kind, .incompatible)
+        }
     }
 
     func testBrowseAndSearch() throws {
@@ -159,7 +175,7 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertNil(search[1].ratingText)
         XCTAssertFalse(search[1].isAvailable)
         XCTAssertNil(search[1].playbackTarget)
-        XCTAssertNotEqual(search[0].id, search[1].id, "movie and show with the same TMDB id stay distinct")
+        XCTAssertNotEqual(search[0].id, search[1].id, "a film and a show of the same name stay distinct")
     }
 
     func testMovie() throws {
@@ -173,14 +189,14 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertNil(m.resumeMs)
         XCTAssertTrue(m.inWatchlist)
         XCTAssertNil(m.myRating)
-        XCTAssertEqual(m.target, .movie(.tmdb(.movie, 10378)))
+        XCTAssertEqual(m.target, .bunny)
         XCTAssertEqual(m.crew?.first?.character, "Director")
         XCTAssertEqual(m.originalLanguage, "en")
         XCTAssertEqual(m.spokenLanguages, ["en", "fr"])
         XCTAssertEqual(m.regions, ["US"])
 
         let full = try Fixture.decode(MovieDetail.self, "movie_full")
-        // An older server: no crew, languages or regions.
+        // Crew, languages and regions may be missing.
         XCTAssertNil(full.crew)
         XCTAssertNil(full.originalLanguage)
         XCTAssertEqual(full.cast.count, 2)
@@ -196,15 +212,17 @@ final class ModelDecodingTests: XCTestCase {
     func testShow() throws {
         let s = try Fixture.decode(ShowDetail.self, "show")
         XCTAssertEqual(s.seasons.first?.availableEpisodes, 2)
-        XCTAssertEqual(s.upNext, UpNext(season: 1, episode: 1, positionMs: 120_000))
+        XCTAssertEqual(s.upNext, UpNext(id: PlaybackTarget.pilotID, season: 1, episode: 1, positionMs: 120_000))
         XCTAssertEqual(s.upNext?.isResume, true)
-        XCTAssertEqual(s.upNextTarget, .episode(show: .tmdb(.show, 9001), season: 1, episode: 1))
+        XCTAssertEqual(s.upNextTarget, .pilot)
         XCTAssertEqual(s.yearRangeText, "2020")
 
         let full = try Fixture.decode(ShowDetail.self, "show_full")
         XCTAssertNil(full.upNext)
         XCTAssertEqual(full.orderedSeasons.map(\.season), [1, 0])
         XCTAssertEqual(full.yearRangeText, "2020–2023")
+        XCTAssertEqual(s.openingSeason, 1, "where it's up to")
+        XCTAssertEqual(full.openingSeason, 1, "the first season, not the specials")
     }
 
     func testSeason() throws {
@@ -217,14 +235,15 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(e1.progressFraction ?? 0, 0.08, accuracy: 0.0001)
         XCTAssertNil(season.episodes[1].progress)
         XCTAssertFalse(season.episodes[1].isUpcoming)
-        XCTAssertEqual(e1.target(show: .tmdb(.show, 9001)), .episode(show: .tmdb(.show, 9001), season: 1, episode: 1))
+        XCTAssertEqual(e1.target(show: .testShow), .pilot)
+        XCTAssertEqual(e1.target(show: .testShow).episodeId, PlaybackTarget.pilotID)
     }
 
     func testCandidates() throws {
         let library = try Fixture.decode(ItemsResponse<Candidate>.self, "sources").items
         XCTAssertEqual(library.first?.id, "file:1")
         XCTAssertEqual(library.first?.specLabels.prefix(3), ["1080p", "H.264", "Blu-ray"])
-        // Older servers send no labels: the file name stands in and it reads as ready.
+        // Without labels the file name stands in, and it reads as ready.
         XCTAssertEqual(library.first?.readiness, .ready)
 
         // The server's labels are shown as they are.
@@ -248,6 +267,9 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(p.candidate.audio?.first?.channelLayout, "Mono")
         XCTAssertEqual(p.nextEpisode?.name, "Second")
         XCTAssertEqual(p.nextEpisode?.available, true)
+        let next = PlaybackTarget.pilot.with(try XCTUnwrap(p.nextEpisode))
+        XCTAssertEqual(next, .second)
+        XCTAssertEqual(next.episodeId, PlaybackTarget.secondID)
         XCTAssertEqual(p.selectedAudio?.index, 1)
         // A kind this app doesn't know decodes, and is never offered.
         XCTAssertEqual(p.segments?.map(\.kind), [.intro, .credits, .other])
@@ -281,13 +303,9 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(p.subtitleTracks.map(\.displayTitle).first, "English")
         XCTAssertEqual(p.subtitleTracks.last?.displayTitle, "French · OpenSubtitles v3")
         XCTAssertTrue(p.subtitleTracks.last?.isShowable == true)
-        // Older servers send neither: nothing is turned on, and tracks are named from their fields.
-        let old = try Fixture.decode(PlayResponse.self, "play_remux")
-        XCTAssertNil(old.selectedSubtitleId)
-        XCTAssertNil(old.subtitleTracks[0].label)
     }
 
-    /// The server's filters: the app only matches tags; older servers send none.
+    /// The server's filters: the app only matches tags.
     func testSourceListFilters() throws {
         let json = """
         {"items":[
@@ -302,8 +320,6 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(list.matching(["quality": "quality:1080"]).map(\.id), ["link:b"])
         XCTAssertEqual(list.matching(["quality": "quality:2160", "ready": "ready:now"]).map(\.id), ["hash:a"])
         XCTAssertEqual(list.items[1].provider, .linked)
-        let old = try JSONDecoder().decode(SourceList.self, from: Data(#"{"items":[]}"#.utf8))
-        XCTAssertTrue(old.filters.isEmpty)
     }
 
     func testPlayDevice() throws {
@@ -357,7 +373,7 @@ final class ModelDecodingTests: XCTestCase {
     }
 
     func testTargetEncodingOmitsNil() throws {
-        let data = try JSONEncoder().encode(PlaybackTarget.movie(.tmdb(.movie, 5)))
+        let data = try JSONEncoder().encode(PlaybackTarget.bunny)
         let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(obj["mediaType"] as? String, "movie")
         XCTAssertNil(obj["season"])
@@ -380,7 +396,7 @@ final class ModelDecodingTests: XCTestCase {
 
         let history = try Fixture.decode(HistoryPage.self, "history")
         XCTAssertEqual(history.items.count, 1)
-        XCTAssertEqual(history.items[0].card.ref, .tmdb(.movie, 10378))
+        XCTAssertEqual(history.items[0].card.ref, .bunny)
         XCTAssertTrue(history.items[0].completed)
         XCTAssertNotNil(history.items[0].watchedAt)
         XCTAssertNil(history.next)

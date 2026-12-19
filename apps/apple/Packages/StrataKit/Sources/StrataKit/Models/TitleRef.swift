@@ -2,10 +2,10 @@ import Foundation
 
 /// Which title: its id as the server names it, and whether it's a movie or a show.
 ///
-/// Servers name a title by its catalogue id (a UUID); servers from before catalogue ids
-/// by a ref like "tmdb:show:1399" or "anilist:show:154587", and the oldest by TMDB's id
-/// alone. The app never reads the id: it hands it back to the server as it came, and the
-/// server takes any of those. On the wire it's the id alone.
+/// The server names a title by its catalogue id (a UUID), and the app hands it back as it
+/// came. Links, Shortcuts, downloads and waiting progress from before catalogue ids still
+/// hold an old ref ("tmdb:show:1399", "anilist:show:154587"): `StrataClient` has the server
+/// look its id up (`isLegacy`).
 ///
 /// `description` is the form the app keeps a title in itself (links, Shortcuts, the Top
 /// Shelf), with its type: "show:<id>", or an old ref as it is ("tmdb:show:1399", which
@@ -20,7 +20,7 @@ public struct TitleRef: Codable, Sendable, Hashable, CustomStringConvertible {
         self.type = type
     }
 
-    /// A TMDB movie or show, as servers from before catalogue ids name it.
+    /// A TMDB movie or show, as links name it.
     public static func tmdb(_ type: TitleType, _ id: Int) -> TitleRef {
         TitleRef(id: "tmdb:\(type.rawValue):\(id)", type: type)
     }
@@ -41,7 +41,10 @@ public struct TitleRef: Codable, Sendable, Hashable, CustomStringConvertible {
 
     public var description: String { Self.legacy(id) != nil ? id : "\(type.rawValue):\(id)" }
 
-    /// The TMDB id, when the server named the title by it (servers from before catalogue ids).
+    /// An old ref, which the server looks the catalogue id up for.
+    public var isLegacy: Bool { Self.legacy(id) != nil }
+
+    /// The TMDB id of an old ref to a TMDB title.
     public var tmdbId: Int? {
         guard let legacy = Self.legacy(id), legacy.source == "tmdb" else { return nil }
         return legacy.id
@@ -78,13 +81,11 @@ public struct TitleRef: Codable, Sendable, Hashable, CustomStringConvertible {
 
 // MARK: - Lists that leave out what this app can't use
 
-/// A list item this app may not be able to use (one that names no title at all).
-protocol ListItem {
-    var isUsable: Bool { get }
-}
+/// A list item that's left out of its list when it doesn't decode, rather than failing the list.
+protocol ListItem {}
 
-/// A list from the server that drops items which don't decode or aren't usable, rather
-/// than failing the whole answer. A missing list reads as empty.
+/// A list from the server that drops items which don't decode, rather than failing the
+/// whole answer. A missing list reads as empty.
 @propertyWrapper
 public struct LossyList<Element: Codable & Sendable & Hashable>: Codable, Sendable, Hashable {
     public var wrappedValue: [Element]
@@ -106,12 +107,11 @@ public struct LossyList<Element: Codable & Sendable & Hashable>: Codable, Sendab
 }
 
 extension UnkeyedDecodingContainer {
-    /// The items that decode and are usable; the rest are stepped past.
+    /// The items that decode; the rest are stepped past.
     mutating func decodeLossy<Element: Decodable>(_ type: Element.Type) -> [Element] {
         var items: [Element] = []
         while !isAtEnd {
             if let item = try? decode(Element.self) {
-                if let listed = item as? ListItem, !listed.isUsable { continue }
                 items.append(item)
             } else if (try? decode(Skip.self)) == nil {
                 break

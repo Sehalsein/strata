@@ -4,6 +4,7 @@ import { relevant, type Release } from "../src/sources/discovery";
 import { AnimeMatcher, pickAnime, resolveEpisode } from "../src/catalog/anime/match";
 import type { Anilist } from "../src/catalog/anime/anilist";
 import type { Tmdb } from "../src/catalog/tmdb";
+import type { Kitsu } from "../src/catalog/anime/kitsu";
 import { CatalogService } from "../src/catalog/service";
 import type { EntryPlace } from "../src/catalog/store/ids";
 import type { TitleType } from "../src/catalog/ref";
@@ -428,6 +429,49 @@ describe("anime tab sections", () => {
 
   test("when AniList can't answer, the tab falls back to Kitsu's rails (none here)", async () => {
     expect(await catalog(null).animePage()).toEqual([]);
+  });
+});
+
+describe("home", () => {
+  test("doesn't wait for new anime still being brought in, and visits meanwhile share that work", async () => {
+    const asked: number[] = [];
+    let bringIn!: (at: EntryPlace) => void;
+    const slow = new Promise<EntryPlace>((resolve) => (bringIn = resolve));
+    const ids_ = {
+      ...catalogue(),
+      // Frieren is placed at once; the other waits its turn at AniList.
+      kitsu: (_tmdb: unknown, id: number) => (asked.push(id), id === 1 ? Promise.resolve(PLACES[154587]!) : slow),
+    };
+    const item = { id: 1, strata_id: "frieren", name: "Frieren", media_type: "tv", overview: "An elf's journey.", poster_path: "/f.jpg", backdrop_path: "/f-b.jpg" };
+    const none = async () => ({ results: [] });
+    const tmdb = { language: "en-US", trending: none, discover: none, items: async (list: string[]) => new Map(list.includes("frieren") ? [["frieren", item]] : []), title: async () => item };
+    const map = ids();
+    map.ready = async () => {};
+    const kitsu = { rail: async () => [2, 1] } as unknown as Kitsu;
+    const catalog = new CatalogService(tmdb as never, ids_ as never, { availability: async () => new Map() } as never, {} as never, () => ({}) as never, { ids: map, anilist: {} as Anilist, kitsu });
+
+    const visits = await Promise.all([catalog.homeCatalog(), catalog.homeCatalog()]);
+    for (const shelves of visits) expect(shelves.find((s) => s.id === "featured")?.items.map((i) => i.ref)).toEqual(["frieren"]);
+    expect(asked.filter((id) => id === 2)).toHaveLength(1);
+    bringIn(PLACES[21]!);
+  });
+
+  test("doesn't wait for a slow list of new anime either, and brings in what's on it once it's here", async () => {
+    let answer!: (ids: number[]) => void;
+    const list = new Promise<number[]>((resolve) => (answer = resolve));
+    let placed!: (id: number) => void;
+    const bringingIn = new Promise<number>((resolve) => (placed = resolve));
+    const ids_ = { ...catalogue(), kitsu: async (_tmdb: unknown, id: number) => (placed(id), PLACES[154587]!) };
+    const none = async () => ({ results: [] });
+    const tmdb = { language: "en-US", trending: none, discover: none, items: async () => new Map(), title: async () => null };
+    const map = ids();
+    map.ready = async () => {};
+    const kitsu = { rail: () => list } as unknown as Kitsu;
+    const catalog = new CatalogService(tmdb as never, ids_ as never, { availability: async () => new Map() } as never, {} as never, () => ({}) as never, { ids: map, anilist: {} as Anilist, kitsu });
+
+    expect(await catalog.homeCatalog()).toEqual([]);
+    answer([7]);
+    expect(await bringingIn).toBe(7);
   });
 });
 

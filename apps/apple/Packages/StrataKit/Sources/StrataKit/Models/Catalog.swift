@@ -4,12 +4,15 @@ import Foundation
 
 /// An episode reference on a continue-watching / next-up card.
 public struct EpisodeRef: Codable, Sendable, Hashable {
+    /// The server's id for the episode.
+    public var id: String?
     public var season: Int
     public var episode: Int
     public var name: String
     public var stillUrl: URL?
 
-    public init(season: Int, episode: Int, name: String, stillUrl: URL? = nil) {
+    public init(id: String? = nil, season: Int, episode: Int, name: String, stillUrl: URL? = nil) {
+        self.id = id
         self.season = season
         self.episode = episode
         self.name = name
@@ -23,10 +26,7 @@ public struct EpisodeRef: Codable, Sendable, Hashable {
 /// (for shows) plus `positionMs`/`durationMs`.
 public struct TitleCard: Codable, Sendable, Hashable, Identifiable {
     public var type: TitleType
-    /// The server's id for the title; older servers send none (the title is TMDB's).
-    private var sentRef: String?
-    /// TMDB's id, from servers from before catalogue ids (absent on a title TMDB doesn't have).
-    public var tmdbId: Int?
+    private var refId: String
     public var title: String
     public var year: Int?
     public var overview: String?
@@ -48,16 +48,15 @@ public struct TitleCard: Codable, Sendable, Hashable, Identifiable {
     public var logoUrl: URL? = nil
 
     enum CodingKeys: String, CodingKey {
-        case type, tmdbId, title, year, overview, posterUrl, backdropUrl, rating, available, episode, positionMs, durationMs, role, eyebrow, badge, logoUrl
-        case sentRef = "ref"
+        case type, title, year, overview, posterUrl, backdropUrl, rating, available, episode, positionMs, durationMs, role, eyebrow, badge, logoUrl
+        case refId = "ref"
     }
 
-    public init(ref: TitleRef, tmdbId: Int? = nil, title: String, year: Int? = nil, overview: String? = nil,
+    public init(ref: TitleRef, title: String, year: Int? = nil, overview: String? = nil,
                 posterUrl: URL? = nil, backdropUrl: URL? = nil, rating: Double? = nil, available: [Provider] = [],
                 episode: EpisodeRef? = nil, positionMs: Int? = nil, durationMs: Int? = nil) {
         self.type = ref.type
-        self.sentRef = ref.id
-        self.tmdbId = tmdbId ?? ref.tmdbId
+        self.refId = ref.id
         self.title = title
         self.year = year
         self.overview = overview
@@ -70,16 +69,8 @@ public struct TitleCard: Codable, Sendable, Hashable, Identifiable {
         self.durationMs = durationMs
     }
 
-    /// A TMDB title.
-    public init(type: TitleType, tmdbId: Int, title: String, year: Int? = nil, overview: String? = nil,
-                posterUrl: URL? = nil, backdropUrl: URL? = nil, rating: Double? = nil, available: [Provider] = [],
-                episode: EpisodeRef? = nil, positionMs: Int? = nil, durationMs: Int? = nil) {
-        self.init(ref: .tmdb(type, tmdbId), title: title, year: year, overview: overview, posterUrl: posterUrl, backdropUrl: backdropUrl,
-                  rating: rating, available: available, episode: episode, positionMs: positionMs, durationMs: durationMs)
-    }
-
-    /// Which title: the server's id for it, or for an older server's card, TMDB's.
-    public var ref: TitleRef { sentRef.map { TitleRef(id: $0, type: type) } ?? .tmdb(type, tmdbId ?? 0) }
+    /// Which title: the server's id for it.
+    public var ref: TitleRef { TitleRef(id: refId, type: type) }
 
     /// Unique across sources and types. Continue-watching cards for different episodes
     /// of one show stay distinct.
@@ -107,15 +98,12 @@ public struct TitleCard: Codable, Sendable, Hashable, Identifiable {
     public var playbackTarget: PlaybackTarget? {
         switch type {
         case .movie: return .movie(ref)
-        case .show: return episode.map { .episode(show: ref, season: $0.season, episode: $0.episode) }
+        case .show: return episode.map { .episode(show: ref, season: $0.season, episode: $0.episode, id: $0.id) }
         }
     }
 }
 
-extension TitleCard: ListItem {
-    /// Naming its title one way or another (any source: the server decides what's a title).
-    var isUsable: Bool { sentRef != nil || tmdbId != nil }
-}
+extension TitleCard: ListItem {}
 
 public struct Shelf: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable, Hashable {
@@ -130,6 +118,8 @@ public struct Shelf: Codable, Sendable, Hashable, Identifiable {
         case hero
     }
 
+    /// The server's key for the rail ("movie:trending", "me:continueWatching"): what
+    /// `StrataClient.rail(_:)` opens in full.
     public var id: String
     public var title: String
     public var kind: Kind
@@ -138,32 +128,51 @@ public struct Shelf: Codable, Sendable, Hashable, Identifiable {
     /// The server's word for the layout, kept as sent so unknown ones still decode.
     public var styleName: String?
     public var style: Style? { styleName.flatMap(Style.init(rawValue:)) }
-    /// The full list behind the rail ("See all"): an Anime tab list, for `StrataClient.animeList`.
-    public var more: String?
-    /// The full list behind the rail ("See all"): a path on the server, for `StrataClient.rowList`.
-    /// Newer servers send it, and cut the rail to the length the household chose: the app
-    /// shows the rail as sent.
-    public var seeAll: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, kind, items, more, seeAll
+        case title, kind, items
+        case id = "key"
         case styleName = "style"
     }
 
-    public init(id: String, title: String, kind: Kind, items: [TitleCard], style: Style? = nil, more: String? = nil) {
+    /// The keys of the rails Home treats in its own way.
+    public enum Key {
+        public static let featured = "home:featured"
+        public static let continueWatching = "me:continueWatching"
+        public static let upNext = "me:upNext"
+        public static let watchlist = "me:watchlist"
+        public static let trendingMovies = "movie:trending"
+        public static let trendingShows = "show:trending"
+        public static let trendingAnime = "anime:trending"
+    }
+
+    /// The carousel at the top of a page.
+    public var isHero: Bool { style == .hero || id == Key.featured }
+
+    /// This person's own (Continue Watching, My List, their picks): it changes as they watch.
+    public var isPersonal: Bool { id.hasPrefix("me:") }
+
+    public init(id: String, title: String, kind: Kind, items: [TitleCard], style: Style? = nil) {
         self.id = id
         self.title = title
         self.kind = kind
         self.items = items
         self.styleName = style?.rawValue
-        self.more = more
     }
 }
 
-/// `GET /api/browse/:type/:list`
-/// A TMDB genre ("Comedy", id 35), for filtering Movies and Shows.
-/// An Anime tab category ("isekai", "Isekai").
-public struct AnimeCategory: Codable, Sendable, Hashable, Identifiable {
+extension Shelf: ListItem {}
+
+/// What a page of the server's catalogue is about: the Movies, Shows and Anime tabs.
+public enum BrowseType: String, Codable, Sendable, Hashable, CaseIterable {
+    case movie, show, anime
+
+    public init(_ type: TitleType) { self = type == .movie ? .movie : .show }
+}
+
+/// `GET /api/v2/genres?type=`: a genre ("Comedy"), for filtering a tab.
+public struct Genre: Codable, Sendable, Hashable, Identifiable {
+    /// The server's id for it.
     public var id: String
     public var name: String
     public init(id: String, name: String) {
@@ -172,18 +181,9 @@ public struct AnimeCategory: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public struct Genre: Codable, Sendable, Hashable, Identifiable {
-    public var id: Int
-    public var name: String
-    public init(id: Int, name: String) {
-        self.id = id
-        self.name = name
-    }
-}
-
-/// `GET /api/person/:id`: a cast or crew member and their movies and shows.
+/// `GET /api/v2/people/:id`: a cast or crew member and their movies and shows.
 public struct PersonDetail: Codable, Sendable, Hashable, Identifiable {
-    public var id: Int
+    public var id: String
     public var name: String
     public var biography: String?
     public var birthday: String?
@@ -206,32 +206,21 @@ public struct PersonDetail: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public enum BrowseList: String, Codable, Sendable, Hashable, CaseIterable {
-    case trending, popular, topRated, library
-    /// Films out to rent or buy lately, newest digital release first.
-    case latestReleases
-    /// Films in cinemas now, newest release first.
-    case inTheaters
-
-    public var title: String {
-        switch self {
-        case .latestReleases: String(localized: "Latest Releases", bundle: .module)
-        case .inTheaters: String(localized: "New in Theaters", bundle: .module)
-        case .trending: String(localized: "Trending", bundle: .module)
-        case .popular: String(localized: "Popular", bundle: .module)
-        case .topRated: String(localized: "Top Rated", bundle: .module)
-        case .library: String(localized: "Library", bundle: .module)
-        }
-    }
-}
-
 // MARK: - Detail pieces
 
 public struct CastMember: Codable, Sendable, Hashable, Identifiable {
-    public var id: Int
+    /// The server's id for their page; nil for someone it has no page for yet.
+    public var personId: String?
     public var name: String
     public var character: String?
     public var profileUrl: URL?
+
+    public var id: String { personId ?? "name:\(name)" }
+
+    enum CodingKeys: String, CodingKey {
+        case name, character, profileUrl
+        case personId = "id"
+    }
 }
 
 public struct Trailer: Codable, Sendable, Hashable {
@@ -243,7 +232,7 @@ public struct Trailer: Codable, Sendable, Hashable {
     public var youtubeURL: URL? { site == "youtube" ? URL(string: "https://www.youtube.com/watch?v=\(key)") : nil }
 }
 
-/// AniList details for an anime title. Absent for everything else (and older servers).
+/// AniList details for an anime title. Absent for everything else.
 public struct AnimeInfo: Codable, Sendable, Hashable {
     public var anilistId: Int
     public var romaji: String?
@@ -302,8 +291,8 @@ public struct TitleVideo: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public struct CollectionRef: Codable, Sendable, Hashable, Identifiable {
-    public var id: Int
+public struct CollectionRef: Codable, Sendable, Hashable {
+    public var id: String?
     public var name: String
 }
 
@@ -322,12 +311,15 @@ public struct ExternalRatings: Codable, Sendable, Hashable {
     }
 }
 
+/// A title's page, whichever kind it is.
+public enum TitlePage: Sendable {
+    case movie(MovieDetail)
+    case show(ShowDetail)
+}
+
 public struct MovieDetail: Codable, Sendable, Hashable, Identifiable {
     public var type: TitleType
-    /// The server's id for the title; absent from older servers (the title is TMDB's).
-    private var sentRef: String?
-    /// TMDB's id, from servers from before catalogue ids (absent on a title TMDB doesn't have).
-    public var tmdbId: Int?
+    private var refId: String
     public var imdbId: String?
     public var title: String
     public var tagline: String?
@@ -337,29 +329,28 @@ public struct MovieDetail: Codable, Sendable, Hashable, Identifiable {
     public var runtimeMinutes: Int?
     public var genres: [String]
     public var rating: Double?
-    /// Absent from older servers and servers without an OMDb key.
+    /// Absent from servers without an OMDb key.
     public var ratings: ExternalRatings?
     public var certification: String?
     public var posterUrl: URL?
     public var backdropUrl: URL?
-    /// The title's logo for the page's hero; absent from older servers and titles without one.
+    /// The title's logo for the page's hero; absent for titles without one.
     public var logoUrl: URL?
     public var cast: [CastMember]
     public var directors: [String]
-    /// Who made it, with photos, the job as `character` ("Director, Writer"): absent from older servers.
+    /// Who made it, with photos, the job as `character` ("Director, Writer").
     public var crew: [CastMember]?
-    /// ISO 639-1 codes ("en"): absent from older servers.
+    /// ISO 639-1 codes ("en").
     public var originalLanguage: String?
     public var spokenLanguages: [String]?
-    /// ISO 3166-1 codes ("US") of where it was made: absent from older servers.
+    /// ISO 3166-1 codes ("US") of where it was made.
     public var regions: [String]?
     public var trailer: Trailer?
-    /// Absent from older servers.
     public var videos: [TitleVideo]?
     /// AniList details when this is anime.
     public var anime: AnimeInfo?
     public var collection: CollectionRef?
-    /// Other seasons and films of an anime (sequels, prequels). Absent from older servers.
+    /// Other seasons and films of an anime (sequels, prequels).
     @LossyList public var related: [TitleCard]
     @LossyList public var recommendations: [TitleCard]
     public var available: [Provider]
@@ -367,20 +358,20 @@ public struct MovieDetail: Codable, Sendable, Hashable, Identifiable {
     public var sources: [Candidate]
     public var progress: WatchProgress?
     public var inWatchlist: Bool
-    /// This person's thumbs down, up or love; nil for none (and from older servers).
+    /// This person's thumbs down, up or love; nil for none.
     public var myRating: UserRating?
-    /// "Remind me" when it comes out: only for a film with a release still to come (and absent from older servers).
+    /// "Remind me" when it comes out: only for a film with a release still to come.
     public var remind: Reminder?
 
     enum CodingKeys: String, CodingKey {
-        case type, tmdbId, imdbId, title, tagline, overview, year, releaseDate, runtimeMinutes, genres, rating, ratings, certification
+        case type, imdbId, title, tagline, overview, year, releaseDate, runtimeMinutes, genres, rating, ratings, certification
         case posterUrl, backdropUrl, logoUrl, cast, directors, trailer, videos, anime, collection, related, recommendations, available, sources
         case crew, originalLanguage, spokenLanguages, regions
         case progress, inWatchlist, myRating, remind
-        case sentRef = "ref"
+        case refId = "ref"
     }
 
-    public var ref: TitleRef { sentRef.map { TitleRef(id: $0, type: .movie) } ?? .tmdb(.movie, tmdbId ?? 0) }
+    public var ref: TitleRef { TitleRef(id: refId, type: .movie) }
     public var id: String { ref.description }
     public var target: PlaybackTarget { .movie(ref) }
     public var yearText: String? { year.map(String.init) }
@@ -435,10 +426,12 @@ public struct SeasonSummary: Codable, Sendable, Hashable, Identifiable {
 
 /// Where the show's Play button goes: an in-progress episode, else the next unwatched one.
 public struct UpNext: Codable, Sendable, Hashable {
+    /// The server's id for the episode, when it knows it.
+    public var id: String?
     public var season: Int
     public var episode: Int
     public var positionMs: Int
-    /// In the server's library, so Play can play it. Older servers don't say: treated as not.
+    /// In the server's library, so Play can play it. Not said: treated as not.
     public var available: Bool?
 
     public var code: String { Formatting.episodeCode(season: season, episode: episode) }
@@ -448,10 +441,7 @@ public struct UpNext: Codable, Sendable, Hashable {
 
 public struct ShowDetail: Codable, Sendable, Hashable, Identifiable {
     public var type: TitleType
-    /// The server's id for the title; absent from older servers (the title is TMDB's).
-    private var sentRef: String?
-    /// TMDB's id, from servers from before catalogue ids (absent on a title TMDB doesn't have).
-    public var tmdbId: Int?
+    private var refId: String
     public var imdbId: String?
     public var title: String
     public var tagline: String?
@@ -462,47 +452,46 @@ public struct ShowDetail: Codable, Sendable, Hashable, Identifiable {
     public var status: String?
     public var genres: [String]
     public var rating: Double?
-    /// Absent from older servers and servers without an OMDb key.
+    /// Absent from servers without an OMDb key.
     public var ratings: ExternalRatings?
     public var certification: String?
     public var posterUrl: URL?
     public var backdropUrl: URL?
-    /// The title's logo for the page's hero; absent from older servers and titles without one.
+    /// The title's logo for the page's hero; absent for titles without one.
     public var logoUrl: URL?
     public var cast: [CastMember]
-    /// Who made it, with photos, the job as `character` ("Director, Writer"): absent from older servers.
+    /// Who made it, with photos, the job as `character` ("Director, Writer").
     public var crew: [CastMember]?
-    /// ISO 639-1 codes ("en"): absent from older servers.
+    /// ISO 639-1 codes ("en").
     public var originalLanguage: String?
     public var spokenLanguages: [String]?
-    /// ISO 3166-1 codes ("US") of where it was made: absent from older servers.
+    /// ISO 3166-1 codes ("US") of where it was made.
     public var regions: [String]?
     public var trailer: Trailer?
-    /// Absent from older servers.
     public var videos: [TitleVideo]?
     /// AniList details when this is anime.
     public var anime: AnimeInfo?
     public var seasons: [SeasonSummary]
-    /// An anime's other seasons (sequels, prequels). Absent from older servers.
+    /// An anime's other seasons (sequels, prequels).
     @LossyList public var related: [TitleCard]
     @LossyList public var recommendations: [TitleCard]
     public var available: [Provider]
     public var upNext: UpNext?
     public var inWatchlist: Bool
-    /// This person's thumbs down, up or love; nil for none (and from older servers).
+    /// This person's thumbs down, up or love; nil for none.
     public var myRating: UserRating?
-    /// "Remind me" of its next episode or premiere, when one is dated (absent from older servers).
+    /// "Remind me" of its next episode or premiere, when one is dated.
     public var remind: Reminder?
 
     enum CodingKeys: String, CodingKey {
-        case type, tmdbId, imdbId, title, tagline, overview, year, firstAirDate, lastAirDate, status, genres, rating, ratings
+        case type, imdbId, title, tagline, overview, year, firstAirDate, lastAirDate, status, genres, rating, ratings
         case certification, posterUrl, backdropUrl, logoUrl, cast, trailer, videos, anime, seasons, related, recommendations, available
         case crew, originalLanguage, spokenLanguages, regions
         case upNext, inWatchlist, myRating, remind
-        case sentRef = "ref"
+        case refId = "ref"
     }
 
-    public var ref: TitleRef { sentRef.map { TitleRef(id: $0, type: .show) } ?? .tmdb(.show, tmdbId ?? 0) }
+    public var ref: TitleRef { TitleRef(id: refId, type: .show) }
     public var id: String { ref.description }
     public var yearText: String? { year.map(String.init) }
     /// "2019–2023", "2020–" for running shows, or just the first year.
@@ -521,14 +510,18 @@ public struct ShowDetail: Codable, Sendable, Hashable, Identifiable {
     public var orderedSeasons: [SeasonSummary] {
         seasons.filter { !$0.isSpecials } + seasons.filter(\.isSpecials)
     }
+    /// The season its page opens on: Up Next's, else the first.
+    public var openingSeason: Int? { upNext?.season ?? orderedSeasons.first?.season }
     public var upNextTarget: PlaybackTarget? {
-        upNext.map { .episode(show: ref, season: $0.season, episode: $0.episode) }
+        upNext.map { .episode(show: ref, season: $0.season, episode: $0.episode, id: $0.id) }
     }
 }
 
 // MARK: - Season
 
 public struct EpisodeItem: Codable, Sendable, Hashable, Identifiable {
+    /// The server's id for the episode.
+    public var episodeId: String?
     public var season: Int
     public var episode: Int
     public var name: String
@@ -537,10 +530,15 @@ public struct EpisodeItem: Codable, Sendable, Hashable, Identifiable {
     public var runtimeMinutes: Int?
     public var stillUrl: URL?
     public var rating: Double?
-    /// The episode's IMDb rating; absent from older servers and without an OMDb key.
+    /// The episode's IMDb rating; absent without an OMDb key.
     public var imdbRating: Double?
     public var available: [Provider]
     public var progress: WatchProgress?
+
+    enum CodingKeys: String, CodingKey {
+        case season, episode, name, overview, airDate, runtimeMinutes, stillUrl, rating, imdbRating, available, progress
+        case episodeId = "id"
+    }
 
     public var id: String { "s\(season)e\(episode)" }
     public var code: String { Formatting.episodeCode(season: season, episode: episode) }
@@ -554,7 +552,7 @@ public struct EpisodeItem: Codable, Sendable, Hashable, Identifiable {
     public var airDateValue: Date? { Formatting.date(airDate) }
     /// Not aired yet (air date in the future).
     public var isUpcoming: Bool { airDateValue.map { $0 > Date() } ?? false }
-    public func target(show: TitleRef) -> PlaybackTarget { .episode(show: show, season: season, episode: episode) }
+    public func target(show: TitleRef) -> PlaybackTarget { .episode(show: show, season: season, episode: episode, id: episodeId) }
 }
 
 public struct SeasonDetail: Codable, Sendable, Hashable, Identifiable {
@@ -568,71 +566,7 @@ public struct SeasonDetail: Codable, Sendable, Hashable, Identifiable {
     public var id: Int { season }
 }
 
-/// `GET /api/calendar`: an episode of a show on the profile's list, aired in the last
-/// week or coming up in the next month.
-public struct CalendarEpisode: Codable, Sendable, Hashable, Identifiable {
-    /// The server's id for the show; absent from older servers (the show is TMDB's).
-    private var sentRef: String?
-    /// The show's TMDB id, from servers from before catalogue ids.
-    public var tmdbId: Int?
-    public var title: String
-    public var posterUrl: URL?
-    public var backdropUrl: URL?
-    /// TMDB numbering; nil for an anime episode TMDB doesn't list yet.
-    public var season: Int?
-    public var episode: Int
-    public var name: String?
-    /// The broadcast time when the server knows it (anime), as an ISO instant.
-    public var airsAt: String?
-    /// The air date, `YYYY-MM-DD`.
-    public var airDate: String
-    /// In the server's library.
-    public var available: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case tmdbId, title, posterUrl, backdropUrl, season, episode, name, airsAt, airDate, available
-        case sentRef = "ref"
-    }
-
-    /// The show.
-    public var ref: TitleRef { sentRef.map { TitleRef(id: $0, type: .show) } ?? .tmdb(.show, tmdbId ?? 0) }
-
-    public var id: String { "\(ref)-\(season.map(String.init) ?? "x")-\(episode)-\(airDate)" }
-
-    /// When it airs: the exact time, or the start of its air date here.
-    public var date: Date {
-        if let airsAt, let time = Self.instant(airsAt) { return time }
-        return Self.day(airDate) ?? .distantPast
-    }
-
-    /// Whether `date` is a time of day, not just the day.
-    public var hasTime: Bool { airsAt.flatMap(Self.instant) != nil }
-
-    /// "S2 · E3" or "Episode 32".
-    public var code: String {
-        if let season { return String(localized: "S\(season) · E\(episode)", bundle: .module) }
-        return String(localized: "Episode \(episode)", bundle: .module)
-    }
-
-    private static func instant(_ s: String) -> Date? {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return withFraction.date(from: s) ?? ISO8601DateFormatter().date(from: s)
-    }
-
-    /// A TMDB air date is a calendar day, not an instant: midnight here.
-    private static func day(_ s: String) -> Date? {
-        let parts = s.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3 else { return nil }
-        return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
-    }
-}
-
-extension CalendarEpisode: ListItem {
-    var isUsable: Bool { sentRef != nil || tmdbId != nil }
-}
-
-/// Something on the calendar, worded by the server: an episode of a show the person follows,
+/// `GET /api/v2/calendar`: something on the calendar, worded by the server: an episode of a show the person follows,
 /// or a release of a film on their list ("In cinemas", "Out to stream or rent"). The app shows
 /// it as sent and notifies with the server's `alert`.
 public struct CalendarEntry: Codable, Sendable, Hashable, Identifiable {
@@ -727,11 +661,7 @@ public struct CalendarEntry: Codable, Sendable, Hashable, Identifiable {
     public var hasTime: Bool { airsAt.flatMap(CalendarDates.instant) != nil }
 }
 
-/// `GET /api/calendar`: episodes as older apps read them, and the server's worded entries.
-struct CalendarResponse: Codable, Sendable {
-    var items: [CalendarEpisode]
-    var entries: [CalendarEntry]?
-}
+extension CalendarEntry: ListItem {}
 
 enum CalendarDates {
     static func instant(_ s: String) -> Date? {

@@ -171,7 +171,7 @@ public final class PlayerEngine {
     public private(set) var nextEpisode: NextEpisode?
     public var nextTarget: PlaybackTarget? {
         guard let target, let next = nextEpisode else { return nil }
-        return target.with(season: next.season, episode: next.episode)
+        return target.with(next)
     }
 
     /// When the sleep timer will pause playback, if armed.
@@ -519,7 +519,7 @@ public final class PlayerEngine {
         await load(target: nextTarget, meta: m, candidateId: nil, startMs: 0, subtitles: subtitleChoice)
     }
 
-    /// Calls `/api/play`, asking again while the server gets the source ready (`.preparing`).
+    /// Asks for a play, asking again while the server gets the source ready (`.preparing`).
     /// `candidateId` keeps a restart (seek, audio switch) on the same file.
     private func requestPlay(client: StrataClient, target: PlaybackTarget, candidateId: String?, startMs: Int?, audioIndex: Int?, gen: Int) async throws -> PlayResponse {
         var candidateId = candidateId

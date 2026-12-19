@@ -40,7 +40,7 @@ don't work it out again.
 | Jobs | In-process timers | Cron Triggers on Workers |
 | Updates | Self-update (binaries) | Deploy a new version |
 
-The public demo runs with the profile marked read-only: nobody may change anything in it.
+A profile marked read-only lets nobody change anything.
 
 ## Architecture
 
@@ -594,7 +594,7 @@ The routes are in `src/api/routes`; `src/api/app.ts` mounts them.
 ```
 /api/auth/*                            Better Auth: sign-in/up, sessions, households, members,
                                        invitations, TV device codes, passkeys
-GET  /api/info                         version, apiVersion, capabilities (no auth)
+GET  /api/info                         version, apiVersion, apis, capabilities (no auth)
 POST /api/setup/admin  POST /api/join  first-run admin (home); home-network join
 GET  /api/me  /api/me/export  /api/privacy
 PUT  /api/me/pin  POST /api/me/pin/verify    profile PIN: set/remove, check before switching
@@ -629,8 +629,17 @@ taken or sent as one; the catalogue's links are used only to fetch from those si
 read is one statement of joins over the catalogue (a title page, a person, a genre's rails,
 the calendar), two for stats. Reads answer the resource and lists `{ items, next? }`; a write that
 makes something answers 201, one that sets or takes away 204. `{itemId}` is what's
-watched: a film's title id or an episode's id. v1 (above) stays as it is for the apps
-that use it.
+watched: a film's title id or an episode's id.
+
+The Apple apps use v2 alone from 0.8 on, for everything but what the two share: accounts,
+sign-in, profiles and PINs (`/api/auth`, `/api/me`, `/api/info`, `/api/join`,
+`/api/invitations`, `/api/setup`), pictures (`/api/avatars`, `/api/images`) and streams
+(`/api/stream`). They need a server that lists 2 in `/api/info`'s `apis` (0.2.0 on) and say
+so when it doesn't. v1's catalog routes (above, `src/api/routes/catalog.ts`) are
+**deprecated**: they stay as they are for apps from before 0.8, take no new features, and
+answer with a `Deprecation` header. `apiVersion` stays 1 while they're served, as those apps
+refuse any other number. What an older app kept (a download, progress to send, a link) names
+titles its own way ("tmdb:show:1399"): `/lookup` gives their catalogue ids.
 
 ```
 GET  /rails?type=movie|show|anime      a tab's rails; no type: Home's (every type, and yours)
@@ -640,6 +649,8 @@ GET  /genres?type=movie|show|anime     GET /genres/{id}?type=   a genre's rails:
                                        New, from the catalogue's titles (anime: genres anime have)
 GET  /titles/{id}  /titles/{id}/seasons/{n}  /titles/{id}/sources?episode=&discover=&refresh=
 GET  /people/{id}  /search?q=  /calendar
+GET  /lookup?ref=&season=&episode=     an old ref ("tmdb:movie:603") as catalogue ids: {ref, type, itemId}
+GET  /me/rails                         this person's own rails of Home, as they are now
 GET  /me/watchlist  /me/history?before=&limit=  /me/stats
 PUT|DELETE /me/watchlist/{titleId}  /me/ratings/{titleId} {rating}  /me/reminders/{titleId}
 PUT  /me/progress/{itemId} {positionMs, durationMs, sessionId?}
@@ -761,8 +772,8 @@ aren't queued, and nothing is queued while 20,000 wait.
 - **Mac app** (`apps/macos`): Strata.app runs the server with its own ffmpeg. It is updated
   by installing a new version, not by self-update.
 - **Cloud**: `deploy/cloudflare` (the server Worker, Neon), `deploy/cloud` (the same server
-  as a container), `deploy/cloudflare-demo` (the public demo: a Worker in front of a
-  container), `deploy/landing` (the landing page).
+  as a container), `apps/demo` (the public demo: its own small Worker, which
+  answers `/api/v2` from static data), `deploy/landing` (the landing page).
 - **Portability rules**:
   - OS- and runtime-specific behaviour sits behind small adapters: `#runtime`, service
     install (launchd / systemd), keep-awake (`caffeinate` / no-op), hardware transcoding.

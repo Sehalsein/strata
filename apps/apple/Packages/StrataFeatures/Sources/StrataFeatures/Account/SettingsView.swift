@@ -292,8 +292,8 @@ struct SettingsView: View {
                 Section {
                     Button(role: .destructive) { confirmSignOut = true } label: {
                         Label(String(localized: "Sign Out \(active.name)", bundle: .module), systemImage: "rectangle.portrait.and.arrow.right")
-                            // Red, over the list's primary label style.
-                            .foregroundStyle(Theme.danger)
+                            // Red, over the list's primary label style; dark on the TV's white focused row.
+                            .foregroundStyle(Theme.danger, focused: .onFocusedControl)
                     }
                     .confirmationDialog(String(localized: "Sign \(active.name) out?", bundle: .module), isPresented: $confirmSignOut, titleVisibility: .visible) {
                         Button(String(localized: "Sign Out", bundle: .module), role: .destructive) {

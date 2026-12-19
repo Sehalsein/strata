@@ -18,14 +18,6 @@ Strata runs from the menu bar, starts at login, sets up ffmpeg and keeps itself 
 
 **Linux:** a single binary that installs itself as a service. See [Install the server](apps/server/README.md#install).
 
-## Try the demo
-
-No server needed. On the app's Connect screen, enter `https://strata-demo.seinsehal.workers.dev` (on Apple TV, choose **Enter Address** first) and sign in as `demo` / `strata-demo`.
-
-- It plays public-domain films and is viewer-only.
-- It's tightly rate limited: a few plays per visitor an hour, a few viewers at once.
-- It sleeps when idle, so the first request can take a few seconds.
-
 ## What's in this repo
 
 | Folder | What it is | Docs |
@@ -37,7 +29,6 @@ No server needed. On the app's Connect screen, enter `https://strata-demo.seinse
 | `apps/docs` | The knowledge base, docs.strata.sehalsein.com: setup guides | |
 | `deploy/cloud` | The server as a stateless Docker image | [README](deploy/cloud/README.md) |
 | `deploy/cloudflare` | The cloud server on Cloudflare Workers | [README](deploy/cloudflare/README.md) |
-| `deploy/cloudflare-demo` | The public demo | [README](deploy/cloudflare-demo/README.md) |
 | `deploy/anilist-relay` | Relay that lets the cloud server reach AniList | [README](deploy/anilist-relay/README.md) |
 
 ## What Strata does and doesn't do

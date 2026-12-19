@@ -1,6 +1,6 @@
 {
+  "ref": "01938c4e-0000-7000-8000-000000010378",
   "type": "movie",
-  "tmdbId": 10378,
   "imdbId": "tt1254207",
   "title": "Big Buck Bunny",
   "tagline": "A rabbit with a grudge",
@@ -17,13 +17,13 @@
   "backdropUrl": "https://image.tmdb.org/t/p/w1280/bbb-bg.jpg",
   "cast": [
     {
-      "id": 1,
+      "id": "01938c4e-0000-7000-8000-000000500001",
       "name": "Bunny",
       "character": "Big Buck",
       "profileUrl": "https://image.tmdb.org/t/p/w185/b.jpg"
     },
     {
-      "id": 2,
+      "id": "01938c4e-0000-7000-8000-000000500002",
       "name": "Frank",
       "character": null,
       "profileUrl": null
@@ -38,13 +38,13 @@
     "name": "Official Trailer"
   },
   "collection": {
-    "id": 99,
+    "id": null,
     "name": "Blender Open Movies"
   },
   "recommendations": [
     {
+      "ref": "01938c4e-0000-7000-8000-000000045745",
       "type": "movie",
-      "tmdbId": 45745,
       "title": "Sintel",
       "year": 2010,
       "overview": "",

@@ -25,7 +25,7 @@ import {
   watchProgress as progressTable,
 } from "../../db/schema";
 import { emailConfigured } from "../../email";
-import { API_VERSION, VERSION } from "../../version";
+import { API_VERSION, API_VERSIONS, VERSION } from "../../version";
 import { body, permissions, requireAuth, requireHousehold, requireHouseholdAdmin, type Env } from "../context";
 import { CONTENT_LIMITS } from "../../catalog/contentRating";
 import { clientAddress, isLocalRequest, isLoopbackRequest } from "../localNetwork";
@@ -188,6 +188,7 @@ export const authRoutes = new Hono<Env>()
       id: s.serverId,
       version: VERSION,
       apiVersion: API_VERSION,
+      apis: API_VERSIONS,
       /** "home" or "cloud" (stateless; no local folders or home-network join). */
       mode: s.profile.mode,
       /** What this server does (local folders, home-network join, self-update…): ask this, not `mode`. */

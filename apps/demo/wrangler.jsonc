@@ -1,0 +1,24 @@
+// The public demo on Cloudflare Workers (see README.md).
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "strata-demo",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "observability": { "enabled": true, "redact_query_string": true, "logs": { "enabled": true }, "traces": { "enabled": true, "head_sampling_rate": 0.1 } },
+  // Only for videos kept in a bucket (README.md, "Hosting a video"): BUCKET_URL here, and
+  // the secrets BUCKET_KEY_ID and BUCKET_SECRET.
+  //   "vars": { "BUCKET_URL": "https://<account id>.r2.cloudflarestorage.com/<bucket>" },
+  // What each visitor does in the demo (progress, My List) and TV sign-in codes.
+  "durable_objects": { "bindings": [{ "name": "RECORDS", "class_name": "DemoRecord" }] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["StrataDemo", "Gate"] },
+    // The demo used to run in a container.
+    { "tag": "v2", "deleted_classes": ["StrataDemo", "Gate"], "new_sqlite_classes": ["DemoRecord"] }
+  ],
+  // Per address and Cloudflare location.
+  "ratelimits": [
+    { "name": "REQUESTS", "namespace_id": "4101", "simple": { "limit": 300, "period": 60 } },
+    { "name": "SIGN_INS", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
+  ]
+}

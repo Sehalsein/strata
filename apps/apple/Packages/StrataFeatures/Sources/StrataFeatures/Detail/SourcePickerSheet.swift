@@ -29,27 +29,12 @@ struct SourcePickerSheet: View {
     @FocusState private var focusedRow: String?
     #endif
     /// The filters you set, kept per server (SourceFilterMemory): the option picked in each
-    /// of the server's groups, and the quality filter for servers that send none (older ones).
+    /// of the server's groups.
     @State private var saved = SourceFilterMemory.Filters()
     /// The server's list is in: until then its filters aren't known, so none are drawn.
     @State private var answered = false
     /// The server is still looking (further than the library, or again for Refresh).
     @State private var looking = false
-
-    /// Older servers' fallback: the quality picker the app used to work out itself.
-    enum Filter: String, CaseIterable, Identifiable {
-        case all = "All", uhd = "4K", hd = "1080p", sd = "720p"
-        var id: String { rawValue }
-        var title: String { self == .all ? String(localized: "All", bundle: .module) : rawValue }
-        func matches(_ c: Candidate) -> Bool {
-            switch self {
-            case .all: true
-            case .uhd: (c.resolution ?? 0) >= 2160
-            case .hd: c.resolution == 1080
-            case .sd: (c.resolution ?? 0) > 0 && (c.resolution ?? 0) <= 720
-            }
-        }
-    }
 
     var body: some View {
         #if os(tvOS)
@@ -87,22 +72,16 @@ struct SourcePickerSheet: View {
 
     private var heading: String { purpose == .download ? String(localized: "Download", bundle: .module) : String(localized: "Choose Source", bundle: .module) }
 
-    /// The server's filter groups, once its list is in and when it sends them; else the old quality picker.
+    /// The server's filter groups, once its list is in; none when there's nothing to tell the sources apart by.
     private var groups: [SourceFilterGroup] { answered ? sources.value?.filters ?? [] : [] }
-
-    /// The quality filter for servers that send none; none applies until the server answers.
-    private var filter: Filter { answered ? saved.quality.flatMap(Filter.init(rawValue:)) ?? .all : .all }
 
     /// Of the saved options, those this title's list offers (the rest wait for another title).
     private var picked: [String: String] { answered ? sources.value?.applicable(saved.picked) ?? [:] : [:] }
 
     /// What's shown: the sources matching the picked options.
-    private var shownSources: [Candidate] {
-        guard let list = sources.value else { return [] }
-        return groups.isEmpty ? list.items.filter(filter.matches) : list.matching(picked)
-    }
+    private var shownSources: [Candidate] { sources.value?.matching(picked) ?? [] }
 
-    private var isFiltered: Bool { groups.isEmpty ? filter != .all : !picked.isEmpty }
+    private var isFiltered: Bool { !picked.isEmpty }
 
     private var server: URL? { services.client?.baseURL }
 
@@ -113,20 +92,7 @@ struct SourcePickerSheet: View {
     }
 
     @ViewBuilder private var filterPicker: some View {
-        if !answered {
-            EmptyView()
-        } else if groups.isEmpty {
-            HStack(spacing: Metrics.space2) {
-                Picker(String(localized: "Quality", bundle: .module), selection: Binding(
-                    get: { filter },
-                    set: { value in setFilters { $0.quality = value == .all ? nil : value.rawValue } }
-                )) {
-                    ForEach(Filter.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                if isFiltered { clearButton }
-            }
-        } else {
+        if !groups.isEmpty {
             #if os(tvOS)
             VStack(alignment: .leading, spacing: Metrics.space3) {
                 groupPickers
@@ -350,7 +316,7 @@ struct SourceRow: View, Equatable {
                 }
                 .foregroundStyle(Theme.ink2)
                 if let detail {
-                    Text(detail).font(.stFootnote).foregroundStyle(Theme.ink3)
+                    Text(detail).font(.stFootnote).foregroundStyle(Theme.ink3, focused: Theme.ink2)
                 }
                 if isCurrent {
                     Label(String(localized: "Playing now", bundle: .module), systemImage: "play.circle.fill")

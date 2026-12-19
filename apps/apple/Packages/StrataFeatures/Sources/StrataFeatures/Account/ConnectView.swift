@@ -196,7 +196,7 @@ struct ConnectView: View {
                             if probing == server.url.absoluteString {
                                 ProgressView()
                             } else if !server.isCompatible {
-                                Text("Update needed", bundle: .module).foregroundStyle(Theme.warning)
+                                Text("Update needed", bundle: .module).foregroundStyle(Theme.warning, focused: .onFocusedControl)
                             }
                         }
                     }
