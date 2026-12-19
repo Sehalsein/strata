@@ -174,6 +174,7 @@ export class Household {
         return (await ids.links([titleId])).get(titleId);
       },
       episodeOn: ids.episodeOn.bind(ids),
+      airDate: (t: TitleTarget) => ids.airDate(t.titleId, t.mediaType === "movie" ? undefined : t.season, t.episode),
     };
     this.discovery = new Discovery(discoveryIds, this.library, settings, torbox, shared.fetch, (id, hash, name) => this.recordAdded(id, hash, name),
       () => shared.throttle.spend(`adds:${organizationId}`, ADDS_PER_HOUSEHOLD, "This household has added a lot of releases to TorBox today."),

@@ -356,6 +356,20 @@ export class CatalogueIds {
     return row?.id ?? null;
   }
 
+  /** When a movie came out, or a show's episode aired ("YYYY-MM-DD"); null if the catalogue doesn't say. */
+  async airDate(titleId: string, season?: number, episode?: number): Promise<string | null> {
+    if (season === undefined || episode === undefined) {
+      const [row] = await this.db.select({ date: titles.releaseDate }).from(titles).where(eq(titles.id, titleId));
+      return row?.date ?? null;
+    }
+    const [row] = await this.db
+      .select({ date: episodes.airDate })
+      .from(episodes)
+      .innerJoin(seasons, eq(seasons.id, episodes.seasonId))
+      .where(and(eq(seasons.titleId, titleId), eq(seasons.seasonNumber, season), eq(episodes.episodeNumber, episode)));
+    return row?.date ?? null;
+  }
+
   private async animeEntry<T>(pick: (ids: AnimeIds) => T | undefined): Promise<T | undefined> {
     if (!this.anime) return undefined;
     await this.anime.ready().catch((err) => log.warn("The anime id list isn't available", err));

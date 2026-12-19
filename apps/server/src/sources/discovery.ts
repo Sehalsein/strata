@@ -13,6 +13,7 @@ import { AddonPausedError, type AddonHealth } from "./addonHealth";
 import { globalFetch } from "../net";
 import { targetRef, type TitleTarget } from "../catalog/ref";
 import { addonStreams, defaultAddons, findsStreams, isBuiltIn, isInfoHash, manifestUrl, type StreamAddon } from "./addons";
+import { AddonAnswers, type AnswerContext } from "./addonAnswers";
 
 export { isInfoHash, parseSize } from "./addons";
 
@@ -38,6 +39,8 @@ export interface DiscoveryIds {
   links(titleId: string): Promise<TitleLinks | undefined>;
   /** An episode's entry and number on an anime site that lists the season on its own. */
   episodeOn: CatalogueIds["episodeOn"];
+  /** When the episode aired or the movie came out ("YYYY-MM-DD"), for how long add-ons' answers stay good. */
+  airDate?(target: DiscoveryTarget): Promise<string | null>;
 }
 
 /**
@@ -94,6 +97,8 @@ export class Discovery {
   /** Torrents we added that weren't ready yet, by hash. */
   private pending = new Map<string, number>();
   private scraperDown = new Map<string, number>();
+  /** Titles whose next search asks every source again, past the add-ons' kept answers (Refresh). */
+  private asksAfresh = new Set<string>();
 
   constructor(
     private readonly ids: DiscoveryIds,
@@ -111,6 +116,8 @@ export class Discovery {
     private readonly health?: AddonHealth,
     /** Seals a link stream's add-on and address for keeping in the library (see acquireLink). */
     private readonly sealLink?: (data: string) => string,
+    /** Add-ons' answers kept between lookups (in the data center, on Workers). */
+    private readonly answers: AddonAnswers = new AddonAnswers(),
   ) {}
 
   /** Whether it can find anything: TorBox for torrents, or a stream add-on (whose links play without it). */
@@ -174,6 +181,7 @@ export class Discovery {
   forgetTitle(target: DiscoveryTarget) {
     const key = releasesKey(target);
     this.cache.delete(key);
+    this.asksAfresh.add(key);
     // Each source's part is kept as "<source>:<key>" or "<source>:<key>:<id kind>".
     this.sourceCache.deleteWhere((k) => k.endsWith(`:${key}`) || k.includes(`:${key}:`));
   }
@@ -313,7 +321,7 @@ export class Discovery {
    * an unreachable service (a host that stopped resolving) costs one log line, not one
    * per lookup.
    */
-  private async scrape(name: string, run: () => Promise<Release[]>, addonId?: string): Promise<Release[]> {
+  private async scrape<T>(name: string, run: () => Promise<T>, addonId?: string): Promise<T> {
     // An add-on's: its health record times it, and pauses it after failures in a row.
     if (addonId && this.health) {
       try {
@@ -349,6 +357,12 @@ export class Discovery {
     if (!imdbId && !kitsu) return { releases: [], partial: false };
     const settings = this.settings();
     const client = this.torbox();
+    // When it aired, asked once and only if a kept answer's age needs it.
+    let aired: Promise<string | null> | undefined;
+    const context: AnswerContext = {
+      airDate: () => (aired ??= this.ids.airDate?.(target) ?? Promise.resolve(null)),
+      fresh: this.asksAfresh.delete(cacheKey),
+    };
     const jobs: Promise<Release[]>[] = [];
     for (const [place, addon] of this.addons().entries()) {
       if (!addon.enabled || !findsStreams(addon)) continue;
@@ -360,13 +374,13 @@ export class Discovery {
       // The built-in entry is the server's Torrentio and TorBox's own search, in its place.
       if (isBuiltIn(addon)) {
         const torrentio = this.serverTorrentio(settings.torrentioUrl);
-        if (torrentio && imdbId && tmdbTarget) jobs.push(this.sourceCache.get(`strata:${cacheKey}:imdb`, () => this.scrape("Strata (Torrentio)", () => this.fromAddon(torrentio, imdbId, tmdbTarget), addon.id)).then(at));
-        if (torrentio && kitsu) jobs.push(this.sourceCache.get(`strata:${cacheKey}:kitsu`, () => this.scrape("Strata (Torrentio)", () => this.fromAddon(torrentio, kitsu, target, true), addon.id)).then(at));
+        if (torrentio && imdbId && tmdbTarget) jobs.push(this.sourceCache.get(`strata:${cacheKey}:imdb`, () => this.fromAddon(torrentio, "Strata (Torrentio)", addon.id, imdbId, tmdbTarget, context)).then(at));
+        if (torrentio && kitsu) jobs.push(this.sourceCache.get(`strata:${cacheKey}:kitsu`, () => this.fromAddon(torrentio, "Strata (Torrentio)", addon.id, kitsu, target, context, true)).then(at));
         if (imdbId && tmdbTarget && client) jobs.push(this.sourceCache.get(`torbox:${cacheKey}`, () => this.scrape("TorBox search", () => this.torboxSearch(client, imdbId, tmdbTarget), addon.id)).then(at));
         continue;
       }
-      if (imdbId && tmdbTarget) jobs.push(this.sourceCache.get(`${addon.id}:${cacheKey}:imdb`, () => this.scrape(key, () => this.fromAddon(addon, imdbId, tmdbTarget), addon.id)).then(at));
-      if (kitsu && kitsuOk) jobs.push(this.sourceCache.get(`${addon.id}:${cacheKey}:kitsu`, () => this.scrape(key, () => this.fromAddon(addon, kitsu, target, true), addon.id)).then(at));
+      if (imdbId && tmdbTarget) jobs.push(this.sourceCache.get(`${addon.id}:${cacheKey}:imdb`, () => this.fromAddon(addon, key, addon.id, imdbId, tmdbTarget, context)).then(at));
+      if (kitsu && kitsuOk) jobs.push(this.sourceCache.get(`${addon.id}:${cacheKey}:kitsu`, () => this.fromAddon(addon, key, addon.id, kitsu, target, context, true)).then(at));
     }
 
     // A partial answer isn't remembered: sources left behind finish into sourceCache, and
@@ -462,10 +476,15 @@ export class Discovery {
     return at ? `kitsu:${at.id}:${at.episode}` : null;
   }
 
-  /** `id` is an IMDb id (episodes get ":S:E" added) or a ready "kitsu:…" id. */
-  private async fromAddon(addon: StreamAddon, imdbId: string, target: DiscoveryTarget, anime = false): Promise<Release[]> {
+  /**
+   * `addon`'s releases: its kept answer while that's fresh, else asked (as `name`, timed and
+   * paused under `healthId`'s record). `id` is an IMDb id (episodes get ":S:E" added) or a
+   * ready "kitsu:…" id.
+   */
+  private async fromAddon(addon: StreamAddon, name: string, healthId: string, imdbId: string, target: DiscoveryTarget, context: AnswerContext, anime = false): Promise<Release[]> {
     const id = anime || target.mediaType === "movie" ? imdbId : `${imdbId}:${target.season}:${target.episode}`;
-    const streams = await addonStreams(addon, target.mediaType === "movie" ? "movie" : "series", id, this.fetchImpl);
+    const type = target.mediaType === "movie" ? "movie" : "series";
+    const streams = await this.answers.streams(addon, type, id, context, () => this.scrape(name, () => addonStreams(addon, type, id, this.fetchImpl), healthId));
     return streams.map((s, i) => {
       const parsed = parseFileName(s.fileName ?? s.title);
       const link = s.link ? { url: s.link, addonId: addon.id, addonName: addon.name } : undefined;

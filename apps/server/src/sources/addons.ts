@@ -510,6 +510,12 @@ export interface AddonStream {
 }
 
 /**
+ * What a public add-on answers instead of streams once an address asks too often (ElfHosted's
+ * is one stream named "[🐢] … public rate-limit exceeded 🐢").
+ */
+const RATE_LIMITED = /\brate[- ]?limit(ed)?\b|\btoo many requests\b/i;
+
+/**
  * Streams for `id` (an IMDb id, "tt…:S:E", or "kitsu:…"): torrents, which discovery adds to
  * TorBox itself, and links (debrid add-ons' own playback addresses, usenet), played from
  * where they point. Links that need request headers the apps can't send, or that only ask
@@ -524,6 +530,10 @@ export async function addonStreams(addon: StreamAddon, type: "movie" | "series",
   const res = await addonFetch(`${addonBase(addon.url)}/stream/${type}/${id}.json`, addon.allowPrivate, fetchImpl, { headers: { Accept: "application/json" } });
   if (!res.ok) throw new Error(`${addon.name} ${res.status}`);
   const body = (await readJson(res)) as { streams?: StremioStream[] } | null;
+  // A busy public add-on answers with a stand-in stream rather than an error: a failure, not "nothing".
+  if (body?.streams?.length && body.streams.every((s) => RATE_LIMITED.test(`${s.name ?? ""} ${s.title ?? ""} ${s.description ?? ""}`))) {
+    throw new Error(`${addon.name} is rate-limiting this server`);
+  }
   return (body?.streams ?? []).flatMap((s) => {
     const hash = streamHash(s) ?? undefined;
     const link = hash ? undefined : playableLink(s);
