@@ -2,11 +2,11 @@ import XCTest
 @testable import StrataKit
 
 /// Runs `StrataClient` and `ServerStore` against a real, freshly started server (no TMDB
-/// key), from the same machine so first-run setup needs no code and home join is allowed.
-/// Skipped unless `STRATA_TEST_SERVER` is set, e.g.:
+/// key), from the same machine so home join is allowed. Skipped unless `STRATA_TEST_SERVER`
+/// is set; `STRATA_TEST_SETUP_CODE` is the code a new server shows in its log, e.g.:
 ///
 ///     cd apps/server && STRATA_NO_JOBS=1 bun src/main.ts serve --data-dir /tmp/strata-it --port 8451 &
-///     STRATA_TEST_SERVER=http://127.0.0.1:8451 swift test --filter IntegrationTests
+///     STRATA_TEST_SERVER=http://127.0.0.1:8451 STRATA_TEST_SETUP_CODE=… swift test --filter IntegrationTests
 final class IntegrationTests: XCTestCase {
     private static let login = "kit"
     private static var password = "integration-pass"
@@ -23,7 +23,8 @@ final class IntegrationTests: XCTestCase {
     @discardableResult
     private func setUp(_ anon: StrataClient) async throws -> String? {
         guard try await anon.isSetupRequired() else { return nil }
-        return try await anon.setupAdmin(username: Self.login, password: Self.password, householdName: "Kit's home")
+        return try await anon.setupAdmin(username: Self.login, password: Self.password, householdName: "Kit's home",
+                                         setupCode: ProcessInfo.processInfo.environment["STRATA_TEST_SETUP_CODE"])
     }
 
     /// Sets the server up (first run) or signs in to it; returns a signed-in client.
@@ -66,13 +67,21 @@ final class IntegrationTests: XCTestCase {
         // Without a TMDB key, home still answers (library shelves only)…
         let shelves = try await client.home()
         XCTAssertTrue(shelves.allSatisfy { $0.kind == .continue || $0.kind == .titles })
-        // …and progress and lists follow the account.
-        let sources = try await client.sources(.movie(.tmdb(.movie, 10378)))
-        XCTAssertTrue(sources.isEmpty)
-        let progress = try await client.reportProgress(.movie(.tmdb(.movie, 10378)), positionMs: 1000, durationMs: 60_000)
-        XCTAssertEqual(progress.positionMs, 1000)
-        try await client.setWatchlist(.tmdb(.movie, 10378), true)
-        try await client.setWatched(.movie(.tmdb(.movie, 10378)), true)
+        // …and nothing is on this account's list or in its history yet.
+        let mine = try await client.myRails()
+        XCTAssertTrue(mine.isEmpty)
+        let list = try await client.watchlist()
+        XCTAssertTrue(list.isEmpty)
+        let history = try await client.history()
+        XCTAssertTrue(history.items.isEmpty)
+        // A title the catalogue hasn't got is a plain 404, not a server that's too old.
+        do {
+            _ = try await client.movie(.bunny)
+            XCTFail("expected 404")
+        } catch let e as StrataError {
+            XCTAssertTrue(e.isNotFound)
+            XCTAssertNotEqual(e.kind, .incompatible)
+        }
 
         try await client.signOut()
         do {
@@ -200,7 +209,7 @@ final class BonjourIntegrationTests: XCTestCase {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         let server = try XCTUnwrap(found, "no server on port \(port); state=\(browser.state), seen=\(browser.servers)")
-        XCTAssertEqual(server.apiVersion, 1)
+        XCTAssertEqual(server.apis, [1, 2])
         XCTAssertFalse(server.url.host?.contains(":") ?? true, "prefers IPv4: \(server.url)")
         let info = try await StrataClient(baseURL: server.url, cacheTTL: 0).info()
         XCTAssertEqual(info.id, server.id)

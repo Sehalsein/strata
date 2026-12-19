@@ -1,6 +1,6 @@
 import Foundation
 
-/// `POST /api/downloads` (200): the file to download and how to play it once it's here.
+/// `POST /api/v2/downloads` (201): the file to download and how to play it once it's here.
 public struct DownloadResponse: Codable, Sendable, Hashable {
     public var fileId: Int
     /// The file's link (TorBox), or the server's own address for a file on its disk.

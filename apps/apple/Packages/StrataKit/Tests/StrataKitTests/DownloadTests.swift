@@ -9,7 +9,7 @@ final class DownloadTests: XCTestCase {
 
     private static let response: [String: Any] = [
         "fileId": 7,
-        "url": "/api/files/7/content",
+        "url": "/api/v2/files/7/content",
         "mode": "device",
         "remux": ["audio": "lossless", "audioStreamIndex": 1, "videoStreamIndex": 0, "stripDolbyVision": false],
         "durationMs": 7_200_000,
@@ -21,34 +21,34 @@ final class DownloadTests: XCTestCase {
 
     func testPrepareDownloadResolvesTheServersOwnAddress() async throws {
         StubProtocol.reset { _ in .json(200, Self.response) }
-        guard case .ready(let res) = try await client().prepareDownload(.movie(.tmdb(.movie, 42)), candidateId: "file:7") else { return XCTFail("expected ready") }
-        XCTAssertEqual(res.url.absoluteString, "http://strata.test:8420/api/files/7/content")
+        guard case .ready(let res) = try await client().prepareDownload(.bunny, candidateId: "file:7") else { return XCTFail("expected ready") }
+        XCTAssertEqual(res.url.absoluteString, "http://strata.test:8420/api/v2/files/7/content")
         XCTAssertEqual(res.mode, .device)
         XCTAssertEqual(res.subtitleTracks.first?.isEmbedded, true)
         let req = try XCTUnwrap(StubProtocol.recorded.first)
-        XCTAssertEqual(req.url?.path, "/api/downloads")
+        XCTAssertEqual(req.url?.path, "/api/v2/downloads")
         XCTAssertEqual(req.jsonBody?["candidateId"] as? String, "file:7")
         XCTAssertNil(req.jsonBody?["preferMaxHeight"], "a chosen source is kept")
     }
 
     func testPrepareDownload428AsksForTheFilesDetails() async throws {
         StubProtocol.reset { _ in .json(428, ["needsProbe": ["fileId": 7, "url": "https://cdn.torbox.test/7"]]) }
-        guard case .needsProbe(let fileId, let url) = try await client().prepareDownload(.movie(.tmdb(.movie, 42))) else { return XCTFail("expected needsProbe") }
+        guard case .needsProbe(let fileId, let url) = try await client().prepareDownload(.bunny) else { return XCTFail("expected needsProbe") }
         XCTAssertEqual(fileId, 7)
         XCTAssertEqual(url.host, "cdn.torbox.test")
     }
 
     func testDownloadRequestSendsTheTokenOnlyToTheServer() {
         let c = client()
-        XCTAssertEqual(c.downloadRequest(URL(string: "http://strata.test:8420/api/files/7/content")!).value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+        XCTAssertEqual(c.downloadRequest(URL(string: "http://strata.test:8420/api/v2/files/7/content")!).value(forHTTPHeaderField: "Authorization"), "Bearer tok")
         XCTAssertNil(c.downloadRequest(URL(string: "https://cdn.torbox.test/7")!).value(forHTTPHeaderField: "Authorization"))
     }
 
     func testOfflinePlayResponseResumesWhereItWasLeft() throws {
         let data = try JSONSerialization.data(withJSONObject: Self.response)
         let response = try JSONDecoder().decode(DownloadResponse.self, from: data)
-        var item = DownloadItem(signInID: "me", target: .movie(.tmdb(.movie, 42)), title: "Film", subtitle: "2021", artworkURL: nil, response: response)
-        XCTAssertEqual(item.id, "me:movie:42::")
+        var item = DownloadItem(signInID: "me", target: .bunny, title: "Film", subtitle: "2021", artworkURL: nil, response: response)
+        XCTAssertEqual(item.id, "me:movie:movie:\(TitleRef.bunny.id)::")
         XCTAssertEqual(item.fileExtension, "mkv")
         item.positionMs = 600_000
         let file = URL(fileURLWithPath: "/tmp/film.mkv")
@@ -64,9 +64,9 @@ final class DownloadTests: XCTestCase {
     func testProgressQueueKeepsTheLatestAndSendsItOnceOnline() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("queue-\(UUID().uuidString).json")
         let queue = ProgressQueue(url: url)
-        await queue.enqueue(signInID: "me", target: .movie(.tmdb(.movie, 42)), positionMs: 1000, durationMs: 9000)
-        await queue.enqueue(signInID: "me", target: .movie(.tmdb(.movie, 42)), positionMs: 5000, durationMs: 9000)
-        await queue.enqueue(signInID: "other", target: .movie(.tmdb(.movie, 42)), positionMs: 7000, durationMs: 9000)
+        await queue.enqueue(signInID: "me", target: .bunny, positionMs: 1000, durationMs: 9000)
+        await queue.enqueue(signInID: "me", target: .bunny, positionMs: 5000, durationMs: 9000)
+        await queue.enqueue(signInID: "other", target: .bunny, positionMs: 7000, durationMs: 9000)
 
         StubProtocol.reset { _ in throw URLError(.notConnectedToInternet) }
         await queue.flush(client: client(), signInID: "me")
@@ -76,7 +76,7 @@ final class DownloadTests: XCTestCase {
 
         StubProtocol.reset { _ in .json(200, ["positionMs": 5000, "durationMs": 9000, "completed": false]) }
         await reopened.flush(client: client(), signInID: "me")
-        let sent = StubProtocol.recorded.filter { $0.url?.path == "/api/progress" }
+        let sent = StubProtocol.recorded.filter { $0.url?.path == "/api/v2/me/progress/\(TitleRef.bunny.id)" }
         XCTAssertEqual(sent.count, 1, "only the latest position for the title")
         XCTAssertEqual(sent.first?.jsonBody?["positionMs"] as? Int, 5000)
         let empty = await reopened.isEmpty

@@ -6,6 +6,7 @@
   "posterUrl": null,
   "episodes": [
     {
+      "id": "01938c4e-0000-7000-8000-000900100101",
       "season": 1,
       "episode": 1,
       "name": "Pilot",
@@ -24,6 +25,7 @@
       }
     },
     {
+      "id": "01938c4e-0000-7000-8000-000900100102",
       "season": 1,
       "episode": 2,
       "name": "Second",

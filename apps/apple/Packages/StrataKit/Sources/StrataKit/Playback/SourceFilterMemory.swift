@@ -6,18 +6,15 @@ import Foundation
 public final class SourceFilterMemory: @unchecked Sendable {
     public static let shared = SourceFilterMemory()
 
-    /// One server's filters: the option picked in each of its groups (group id → option id),
-    /// and for older servers that send no filters, the app's own quality filter.
+    /// One server's filters: the option picked in each of its groups (group id → option id).
     public struct Filters: Codable, Equatable, Sendable {
         public var picked: [String: String] = [:]
-        public var quality: String?
 
-        public init(picked: [String: String] = [:], quality: String? = nil) {
+        public init(picked: [String: String] = [:]) {
             self.picked = picked
-            self.quality = quality
         }
 
-        public var isEmpty: Bool { picked.isEmpty && quality == nil }
+        public var isEmpty: Bool { picked.isEmpty }
     }
 
     private let defaults: UserDefaults

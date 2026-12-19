@@ -271,12 +271,7 @@ public final class ServerStore {
         guard info.isStrata else {
             throw StrataError(kind: .notStrata, message: String(localized: "\(ServerAddress.display(url)) isn't a Strata server.", bundle: .module))
         }
-        guard info.isCompatible else {
-            let newer = info.apiVersion > ServerInfo.supportedAPIVersion
-            throw StrataError(kind: .incompatible, message: newer
-                ? String(localized: "\(info.serverName) runs a newer Strata (\(info.version)). Update this app to connect.", bundle: .module)
-                : String(localized: "\(info.serverName) runs an older Strata (\(info.version)). Update the server to connect.", bundle: .module))
-        }
+        try info.requireCompatible()
         return (url, info)
     }
 
@@ -344,6 +339,7 @@ public final class ServerStore {
         do {
             let client = StrataClient(baseURL: url, session: session, cacheTTL: 0)
             let info = try await client.info()
+            try info.requireCompatible()
             let token = try await client.signIn(code: code)
             try await adopt(token: token, url: url, info: info)
             Log.auth.info("signIn by QR code ok server=\(info.id, privacy: .public)")
@@ -378,6 +374,7 @@ public final class ServerStore {
         do {
             let anon = StrataClient(baseURL: url, session: session, cacheTTL: 0)
             let info = try await anon.info()
+            try info.requireCompatible()
             let token: String
             switch account {
             case let .new(email, username, name, password):

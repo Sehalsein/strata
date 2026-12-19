@@ -191,7 +191,7 @@ struct MainShell: View {
                 StackHost(tab: .shows) { BrowseView(type: .show) }
             }
             Tab(String(localized: "Anime", bundle: .module), image: "StrawHat", value: AppTab.anime) {
-                StackHost(tab: .anime) { AnimeView() }
+                StackHost(tab: .anime) { BrowseView(type: .anime) }
             }
             #if os(tvOS)
             TabSection(String(localized: "Library", bundle: .module)) {
@@ -445,11 +445,8 @@ extension View {
             case .movie: MovieDetailView(ref: ref)
             case .show: ShowDetailView(ref: ref)
             }
-        case .browse(let type, let list): BrowseListView(type: type, list: list)
         case .genre(let type, let genre): BrowseView(type: type, genre: genre)
-        case .animeList(let id, let title): AnimeListView(id: id, title: title)
-        case .rowList(let path, let title): AnimeListView(id: path, title: title, fullRow: true)
-        case .shelf(let shelf): ShelfGridView(shelf: shelf)
+        case .rail(let key, let title): RailListView(key: key, title: title)
         case .person(let id): PersonView(personId: id)
         case .myList: MyListView()
         case .calendar: CalendarView()

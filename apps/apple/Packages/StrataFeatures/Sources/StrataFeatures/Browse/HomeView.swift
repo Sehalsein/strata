@@ -6,19 +6,11 @@ import StrataPlayerUI
 struct HomeView: View {
     @Environment(AppServices.self) private var services
     @Environment(\.showsSidebar) private var showsSidebar
-    /// The rails that are the same for everyone, kept on this device (see `loadCached`).
-    @State private var catalog: Loadable<[Shelf]> = .loading
-    /// Continue Watching, Up Next and My List: asked for on every visit, never kept.
-    @State private var mine: [Shelf] = []
-    /// Set when the profile's rails couldn't be refreshed; the last good ones stay up.
-    @State private var mineFailed = false
-    @State private var upcoming: [CalendarEpisode] = []
-
-    /// The hero, then the account's rails, then the catalog's.
-    private var shelves: Loadable<[Shelf]> {
-        guard case .loaded(let list) = catalog else { return catalog }
-        return .loaded(list.filter { $0.id == "featured" } + mine + list.filter { $0.id != "featured" })
-    }
+    /// Home as the server lays it out: the hero, this person's rails, then everyone's.
+    @State private var shelves: Loadable<[Shelf]> = .loading
+    /// Set when Home couldn't be brought up to date; the last good one stays up.
+    @State private var refreshFailed = false
+    @State private var upcoming: [CalendarEntry] = []
 
     var body: some View {
         ScrollView {
@@ -34,15 +26,15 @@ struct HomeView: View {
                     }
                     .frame(minHeight: 400)
                 case .loaded(let list):
-                    if let featured = list.first(where: { $0.id == "featured" }), !featured.items.isEmpty {
+                    if let featured = list.first(where: \.isHero), !featured.items.isEmpty {
                         HeroCarousel(cards: featured.items, watchlist: watchlistKeys(list), takesLaunchFocus: true)
                     } else {
                         #if os(tvOS)
                         Color.clear.frame(height: 120) // clear the sidebar button when there's no hero
                         #endif
                     }
-                    if mineFailed {
-                        RailsRefreshFailedRow { Task { await loadMine() } }
+                    if refreshFailed {
+                        RailsRefreshFailedRow { Task { await load(force: true) } }
                     }
                     if list.isEmpty {
                         MessageView(systemImage: "film.stack", title: String(localized: "Nothing here yet", bundle: .module),
@@ -50,7 +42,7 @@ struct HomeView: View {
                             .frame(minHeight: 400)
                     }
                     ForEach(Self.rails(list)) { shelf in
-                        ShelfRail(shelf: shelf)
+                        ShelfRail(shelf: shelf, ranked: Self.ranked.contains(shelf.id))
                         // What's airing soon for shows on My List, after the list itself.
                         if shelf.id == Self.comingUpAfter(list) { ComingUpRail(episodes: upcoming) }
                     }
@@ -90,55 +82,75 @@ struct HomeView: View {
     /// The rails under the hero. Continue Watching and Next Up are one rail, like the TV
     /// app's: what you're partway through, then the next episode of what you finished.
     private static func rails(_ list: [Shelf]) -> [Shelf] {
-        let resume = list.filter { $0.id == "continue" || $0.id == "nextUp" }
-        var rails = list.filter { $0.id != "featured" }
+        let resume = list.filter { $0.id == Shelf.Key.continueWatching || $0.id == Shelf.Key.upNext }
+        var rails = list.filter { !$0.isHero }
         guard let first = rails.firstIndex(where: { resume.map(\.id).contains($0.id) }) else { return rails }
         rails.removeAll { resume.map(\.id).contains($0.id) }
-        rails.insert(Shelf(id: "continue", title: String(localized: "Continue Watching", bundle: .module), kind: .continue, items: resume.flatMap(\.items)), at: first)
+        rails.insert(Shelf(id: Shelf.Key.continueWatching, title: String(localized: "Continue Watching", bundle: .module), kind: .continue, items: resume.flatMap(\.items)), at: first)
         return rails
     }
 
     /// The rail Coming Up follows: My List, else Continue Watching; `nil` puts it first.
     private static func comingUpAfter(_ list: [Shelf]) -> String? {
         let ids = rails(list).map(\.id)
-        return ids.contains("watchlist") ? "watchlist" : ids.contains("continue") ? "continue" : nil
+        return [Shelf.Key.watchlist, Shelf.Key.continueWatching].first(where: ids.contains)
     }
 
+    /// What's trending, ranked: the first ten carry their place, like the TV app's Top 10.
+    private static let ranked: Set<String> = [Shelf.Key.trendingMovies, Shelf.Key.trendingShows, Shelf.Key.trendingAnime]
+
     private func watchlistKeys(_ list: [Shelf]) -> Set<String> {
-        Set(list.first { $0.id == "watchlist" }?.items.map(\.ref.description) ?? [])
+        Set(list.first { $0.id == Shelf.Key.watchlist }?.items.map(\.ref.description) ?? [])
     }
 
     /// Episodes airing from today on; the rail stays hidden if the calendar can't load.
     private func loadUpcoming() async {
         guard let client = services.client, let all = try? await client.calendar() else { return }
         let today = Calendar.current.startOfDay(for: .now)
-        upcoming = Array(all.filter { $0.date >= today }.sorted { $0.date < $1.date }.prefix(20))
+        upcoming = Array(all.filter { $0.kind == "episode" && $0.when >= today }.sorted { $0.when < $1.when }.prefix(20))
     }
 
     private var hasHero: Bool {
         #if os(tvOS)
         true // the sidebar button floats over the page either way
         #else
-        shelves.value?.contains { $0.id == "featured" && !$0.items.isEmpty } ?? false
+        shelves.value?.contains { $0.isHero && !$0.items.isEmpty } ?? false
         #endif
     }
 
-    private func load(force: Bool) async {
-        async let profile: Void = loadMine()
-        await services.loadCached(force: force, { try await $0.homeCatalog($1) }) { catalog = $0 }
-        await profile
-    }
-
-    private func loadMine() async {
-        let result = await services.load({ try await $0.homeProfile() })
+    /// Opens on the Home this device kept, then the server's. Only the first time: later, what
+    /// is up is newer than what was kept (`loadMine`).
+    private func load(force: Bool = false) async {
+        if case .loading = shelves, !force, let kept = try? await services.client?.home(.cachedOnly), !kept.isEmpty {
+            shelves = .loaded(kept)
+        }
+        let result = await services.load { try await $0.home(force ? .reload : .fresh) }
         switch result {
         case .loaded(let list):
-            mineFailed = false
-            mine = list
+            refreshFailed = false
+            shelves = result
             // The Apple TV's Top Shelf shows the same Continue Watching and Up Next.
             services.updateTopShelf(list)
         case .failed:
-            mineFailed = true
+            // Kept up while the client still has it: it drops what the server turned down.
+            let stillKept = (try? await services.client?.home(.cachedOnly)) != nil
+            if shelves.value != nil, stillKept { refreshFailed = true } else { shelves = result }
+        case .loading:
+            break
+        }
+    }
+
+    /// This person's rails as they are now, in place of the ones up.
+    private func loadMine() async {
+        guard shelves.value != nil else { return await load() }
+        switch await services.load({ try await $0.myRails() }) {
+        case .loaded(let mine):
+            refreshFailed = false
+            let others = (shelves.value ?? []).filter { !$0.isPersonal }
+            shelves = .loaded(others.filter(\.isHero) + mine + others.filter { !$0.isHero })
+            services.updateTopShelf(mine)
+        case .failed:
+            refreshFailed = true
         case .loading:
             break
         }
@@ -181,12 +193,14 @@ struct PageStack<Content: View>: View {
     }
 }
 
-/// One server shelf as a rail of the right card type. A rail of titles shows the first
-/// `Metrics.railLimit`; the rest (or the bigger list behind it) are behind its title's "›".
+/// One server shelf as a rail of the right card type, as long as the server sent it; the
+/// full list is behind its title's "›".
 struct ShelfRail: View {
     @Environment(AppServices.self) private var services
     @Environment(\.pushRoute) private var pushRoute
     let shelf: Shelf
+    /// The first ten carry their place in big numerals.
+    var ranked = false
 
     var body: some View {
         #if os(tvOS)
@@ -204,18 +218,9 @@ struct ShelfRail: View {
         #endif
     }
 
-    /// A server that sends `seeAll` has cut the rail to the household's length already.
-    private var shown: [TitleCard] {
-        shelf.kind == .continue || shelf.seeAll != nil ? shelf.items : Array(shelf.items.prefix(Metrics.railLimit))
-    }
-
-    /// What's trending, ranked: the first ten carry their place, like the TV app's Top 10.
-    private var ranked: Bool { shelf.kind == .titles && Self.rankedShelves.contains(shelf.id) }
-    private static let rankedShelves: Set<String> = ["trending", "trendingMovies", "trendingShows", "trendingAnime"]
-
     private var rail: some View {
         Rail(shelf.title, link: seeAll) {
-            ForEach(Array(shown.enumerated()), id: \.element.id) { index, card in
+            ForEach(Array(shelf.items.enumerated()), id: \.element.id) { index, card in
                 if shelf.kind == .continue {
                     // The title's own art and logo, not the episode's still: the line says which episode.
                     ContinueCard(id: card.id,
@@ -256,14 +261,10 @@ struct ShelfRail: View {
         }
     }
 
-    /// Where the title's "›" goes: My List (it lives on Home now), the server's full list, or a
-    /// grid of what this shelf has past the rail.
+    /// Where the title's "›" goes: My List's own page, or the rail in full.
     private var seeAll: Route? {
         guard shelf.kind == .titles else { return nil }
-        if shelf.id == "watchlist" { return .myList }
-        if let more = shelf.more { return .animeList(more, shelf.title) }
-        if let path = shelf.seeAll { return .rowList(path, shelf.title) }
-        return shelf.items.count > Metrics.railLimit ? .shelf(shelf) : nil
+        return shelf.id == Shelf.Key.watchlist ? .myList : .rail(shelf.id, shelf.title)
     }
 
     /// "S1 E2 · 26m left" for an episode; the time left for a movie.
@@ -366,7 +367,7 @@ struct RankedPosterLabel: View {
 /// Upcoming episodes of shows on My List, soonest first; the title opens the Calendar.
 struct ComingUpRail: View {
     @Environment(\.pushRoute) private var pushRoute
-    let episodes: [CalendarEpisode]
+    let episodes: [CalendarEntry]
 
     var body: some View {
         if !episodes.isEmpty {
@@ -382,16 +383,16 @@ struct ComingUpRail: View {
 }
 
 private struct ComingUpCard: View {
-    let episode: CalendarEpisode
+    let episode: CalendarEntry
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.cardCaptionGap) {
             ArtworkImage(url: episode.backdropUrl, aspectRatio: 16 / 9, seed: episode.ref.description,
                          title: episode.backdropUrl == nil ? episode.title : nil)
             VStack(alignment: .leading, spacing: 2) {
-                Text(when).eyebrowStyle(Calendar.current.isDateInToday(episode.date) ? Theme.accentText : Theme.ink3)
+                Text(when).eyebrowStyle(Calendar.current.isDateInToday(episode.when) ? Theme.accentText : Theme.ink3)
                 Text(episode.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                Text([episode.code, episode.name].compactMap { $0 }.joined(separator: " · "))
+                Text(episode.label)
                     .font(.stFootnote).foregroundStyle(Theme.ink3).lineLimit(1)
             }
         }
@@ -403,11 +404,11 @@ private struct ComingUpCard: View {
     /// "Today 9:00 PM", "Tomorrow", "Friday".
     private var when: String {
         let calendar = Calendar.current
-        let time = episode.hasTime ? " " + episode.date.formatted(date: .omitted, time: .shortened) : ""
-        if calendar.isDateInToday(episode.date) { return String(localized: "Today", bundle: .module) + time }
-        if calendar.isDateInTomorrow(episode.date) { return String(localized: "Tomorrow", bundle: .module) + time }
-        let inWeek = episode.date < calendar.date(byAdding: .day, value: 6, to: calendar.startOfDay(for: .now))!
-        return episode.date.formatted(inWeek ? .dateTime.weekday(.wide) : .dateTime.month(.abbreviated).day())
+        let time = episode.hasTime ? " " + episode.when.formatted(date: .omitted, time: .shortened) : ""
+        if calendar.isDateInToday(episode.when) { return String(localized: "Today", bundle: .module) + time }
+        if calendar.isDateInTomorrow(episode.when) { return String(localized: "Tomorrow", bundle: .module) + time }
+        let inWeek = episode.when < calendar.date(byAdding: .day, value: 6, to: calendar.startOfDay(for: .now))!
+        return episode.when.formatted(inWeek ? .dateTime.weekday(.wide) : .dateTime.month(.abbreviated).day())
     }
 }
 

@@ -137,7 +137,7 @@ public final class TitleActions: Sendable {
     /// server finds. Nothing when there's no Up Next.
     public func play(_ show: ShowDetail) async -> PlayOptions {
         guard let next = show.upNext else { return PlayOptions(asked: true) }
-        let found = await sources(.episode(show: show.ref, season: next.season, episode: next.episode), discover: !next.isAvailable)
+        let found = await sources(.episode(show: show.ref, season: next.season, episode: next.episode, id: next.id), discover: !next.isAvailable)
         var options = Self.libraryPlay(show)
         if options.choice == nil, let first = found.first {
             options.choice = Self.upNextChoice(show, next, candidateId: first.id)
@@ -180,7 +180,7 @@ public final class TitleActions: Sendable {
 
     private static func upNextChoice(_ show: ShowDetail, _ next: UpNext, candidateId: String?) -> PlayChoice {
         PlayChoice(label: next.isResume ? String(localized: "Resume \(next.code)", bundle: .module) : String(localized: "Play \(next.code)", bundle: .module),
-                   target: .episode(show: show.ref, season: next.season, episode: next.episode),
+                   target: .episode(show: show.ref, season: next.season, episode: next.episode, id: next.id),
                    candidateId: candidateId, subtitle: next.code)
     }
 

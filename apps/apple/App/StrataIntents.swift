@@ -189,7 +189,7 @@ enum SpotlightIndex {
         }
         /// Still the newest refresh, for the same profile, and not cancelled.
         func current() -> Bool { !Task.isCancelled && mine == generation && services.store.activeID == owner }
-        async let shelves = try? client.homeProfile()
+        async let shelves = try? client.myRails()
         async let listed = try? client.watchlist()
         let (homeShelves, listedCards) = (await shelves, await listed)
         guard current() else { return }

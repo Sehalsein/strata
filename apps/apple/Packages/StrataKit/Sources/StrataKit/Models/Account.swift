@@ -10,15 +10,17 @@ public struct ServerInfo: Codable, Sendable, Hashable {
     public var id: String
     public var version: String
     public var apiVersion: Int
+    /// The catalogue APIs it answers (2: `/api/v2`). Absent from servers before 0.2.0.
+    public var apis: [Int]?
     public var setupRequired: Bool
-    /// "home" or "cloud". Absent from older servers.
+    /// "home" or "cloud".
     public var mode: String?
     /// Setup asks for the code from the server's log (true unless asked from its own machine).
     public var setupCodeRequired: Bool?
     /// This device is on the server's home network and may join without a password,
-    /// picking a member of the household. Absent from older servers.
+    /// picking a member of the household.
     public var localJoin: Bool?
-    /// Ways in besides a password this server is set up for. Absent from older servers.
+    /// Ways in besides a password this server is set up for.
     public var signIn: SignInMethods?
 
     public struct SignInMethods: Codable, Sendable, Hashable {
@@ -28,24 +30,35 @@ public struct ServerInfo: Codable, Sendable, Hashable {
         public var passwordReset: Bool?
     }
 
-    public init(name: String = "strata", serverName: String, id: String, version: String, apiVersion: Int, setupRequired: Bool,
+    public init(name: String = "strata", serverName: String, id: String, version: String, apiVersion: Int, apis: [Int]? = nil, setupRequired: Bool,
                 mode: String? = nil, setupCodeRequired: Bool? = nil, localJoin: Bool? = nil) {
         self.name = name
         self.serverName = serverName
         self.id = id
         self.version = version
         self.apiVersion = apiVersion
+        self.apis = apis
         self.setupRequired = setupRequired
         self.mode = mode
         self.setupCodeRequired = setupCodeRequired
         self.localJoin = localJoin
     }
 
-    /// The API version this client speaks.
-    public static let supportedAPIVersion = 1
+    /// The API this app speaks (`/api/v2`), and the first server with it.
+    public static let requiredAPI = 2
+    public static let minimumVersion = "0.2.0"
 
     public var isStrata: Bool { name == "strata" }
-    public var isCompatible: Bool { apiVersion == Self.supportedAPIVersion }
+    public var isCompatible: Bool { apis?.contains(Self.requiredAPI) ?? false }
+
+    /// Throws what to do about it when this app can't work with the server.
+    public func requireCompatible() throws {
+        guard !isCompatible else { return }
+        let newer = (apis?.min() ?? apiVersion) > Self.requiredAPI
+        throw StrataError(kind: .incompatible, message: newer
+            ? String(localized: "\(serverName) runs a newer Strata (\(version)). Update this app to connect.", bundle: .module)
+            : String(localized: "\(serverName) runs Strata \(version). This app needs \(Self.minimumVersion) or later: update the server.", bundle: .module))
+    }
 }
 
 /// A household (a Better Auth organization) as the signed-in account sees it: its role
@@ -106,9 +119,9 @@ public struct Me: Codable, Sendable, Hashable {
     /// The active household; nil until one is chosen (requests then answer 409).
     public var household: Household?
     /// Signed in with a temporary password from an admin: until a new one is chosen, the
-    /// server answers nothing else. Absent from older servers.
+    /// server answers nothing else.
     public var mustChangePassword: Bool?
-    /// The profile has a PIN: the apps ask for it before switching to it. Absent from older servers.
+    /// The profile has a PIN: the apps ask for it before switching to it.
     public var hasPin: Bool?
 
     public init(user: User, viewerOnly: Bool = false, household: Household? = nil) {
@@ -277,10 +290,6 @@ struct ItemsResponse<T: Codable & Sendable>: Codable, Sendable {
             items = try container.decode([T].self, forKey: .items)
         }
     }
-}
-
-struct ShelvesResponse: Codable, Sendable {
-    var shelves: [Shelf]
 }
 
 struct OKResponse: Codable, Sendable {

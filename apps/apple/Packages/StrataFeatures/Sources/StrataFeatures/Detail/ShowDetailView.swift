@@ -69,6 +69,7 @@ struct ShowDetailView: View {
         #if !os(tvOS)
         .refreshable { await load(force: true); await loadSeason(quietly: true, force: true) }
         #endif
+        .onAppear { if case .loading = detail, case .show(let show) = services.readyPage(ref) { loaded(.loaded(show)) } }
         .task { await load() }
         .onChange(of: services.progressRevision) { Task { await load(); await loadSeason(quietly: true) } }
         .task(id: selectedSeason) { await loadSeason() }
@@ -171,7 +172,7 @@ struct ShowDetailView: View {
         #endif
         .pickerSheet(item: $sourcesFor) { episode in
             SourcePickerSheet(target: episode.target(show: show.ref), title: "\(show.title) · \(episode.code)") { candidate in
-                play(show, season: episode.season, episode: episode.episode, name: episode.name, still: episode.stillUrl, candidateId: candidate.id)
+                play(show, episode.target(show: show.ref), name: episode.name, still: episode.stillUrl, candidateId: candidate.id)
             }
         }
         #if os(iOS)
@@ -185,10 +186,10 @@ struct ShowDetailView: View {
         }
         #endif
         .pickerSheet(isPresented: $showUpNextSources) {
-            if let upNext = show.upNext {
-                SourcePickerSheet(target: .episode(show: show.ref, season: upNext.season, episode: upNext.episode),
+            if let upNext = show.upNext, let target = show.upNextTarget {
+                SourcePickerSheet(target: target,
                                   title: "\(show.title) · \(code(upNext.season, upNext.episode))", known: playOptions?.sources ?? [], lookFurther: playOptions?.lookedFurther == false) { candidate in
-                    play(show, season: upNext.season, episode: upNext.episode, name: nil, still: nil, candidateId: candidate.id)
+                    play(show, target, name: nil, still: nil, candidateId: candidate.id)
                 }
             }
         }
@@ -429,7 +430,7 @@ struct ShowDetailView: View {
             Label(episode.isWatched ? String(localized: "Mark as Unwatched", bundle: .module) : String(localized: "Mark as Watched", bundle: .module), systemImage: episode.isWatched ? "eye.slash" : "eye")
         }
         if episode.isAvailable {
-            Button { play(show, season: episode.season, episode: episode.episode, name: episode.name, still: episode.stillUrl, startMs: 0) } label: {
+            Button { play(show, episode.target(show: show.ref), name: episode.name, still: episode.stillUrl, startMs: 0) } label: {
                 Label(String(localized: "Play from Beginning", bundle: .module), systemImage: "arrow.counterclockwise")
             }
         }
@@ -593,9 +594,9 @@ struct ShowDetailView: View {
     }
     private func currentSeason(_ show: ShowDetail) -> Int { selectedSeason ?? show.orderedSeasons.first?.season ?? 1 }
 
-    private func play(_ show: ShowDetail, season: Int, episode: Int, name: String?, still: URL?, candidateId: String? = nil, startMs: Int? = nil) {
-        let subtitle = [code(season, episode), name].compactMap { $0 }.joined(separator: " · ")
-        services.play(WatchRequest(target: .episode(show: show.ref, season: season, episode: episode),
+    private func play(_ show: ShowDetail, _ target: PlaybackTarget, name: String?, still: URL?, candidateId: String? = nil, startMs: Int? = nil) {
+        let subtitle = [code(target.season ?? 0, target.episode ?? 0), name].compactMap { $0 }.joined(separator: " · ")
+        services.play(WatchRequest(target: target,
                                    meta: PlaybackMeta(title: show.title, subtitle: subtitle, artworkURL: still ?? show.backdropUrl, logoURL: show.logoUrl),
                                    candidateId: candidateId, startMs: startMs))
     }
@@ -618,18 +619,21 @@ struct ShowDetailView: View {
     }
 
     private func load(force: Bool = false) async {
-        await services.loadCached(force: force, { try await $0.show(ref, $1) }) { result in
+        await services.loadCached(force: force, { try await $0.showPage(ref, $1) }) { result in
             // Fades in over the skeleton the first time; later reloads swap in place.
             if case .loading = detail {
-                withAnimation(.easeOut(duration: 0.25)) { detail = result }
+                withAnimation(.easeOut(duration: 0.25)) { loaded(result) }
             } else {
-                detail = result
-            }
-            if let show = result.value {
-                inWatchlist = show.inWatchlist
-                if selectedSeason == nil { selectedSeason = show.upNext?.season ?? show.orderedSeasons.first?.season }
+                loaded(result)
             }
         }
+    }
+
+    private func loaded(_ result: Loadable<ShowDetail>) {
+        detail = result
+        guard let show = result.value else { return }
+        inWatchlist = show.inWatchlist
+        if selectedSeason == nil { selectedSeason = show.openingSeason }
     }
 
     /// `quietly` keeps the current episodes on screen while refreshing their progress.

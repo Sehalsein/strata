@@ -139,8 +139,8 @@ public final class AppServices {
     /// asks. False when there's nothing to resume.
     @discardableResult
     public func resumeLatest() async -> Bool {
-        guard case .loaded(let shelves) = await load({ try await $0.homeProfile() }) else { return false }
-        let card = (shelves.first { $0.id == "continue" } ?? shelves.first { $0.id == "nextUp" })?.items.first
+        guard case .loaded(let shelves) = await load({ try await $0.myRails() }) else { return false }
+        let card = (shelves.first { $0.id == Shelf.Key.continueWatching } ?? shelves.first { $0.id == Shelf.Key.upNext })?.items.first
         guard let request = card?.watchRequest() else { return false }
         play(request)
         return true
@@ -156,7 +156,7 @@ public final class AppServices {
         }
         let target: PlaybackTarget
         if let season = item.season, let episode = item.episode {
-            target = .episode(show: ref, season: season, episode: episode)
+            target = .episode(show: ref, season: season, episode: episode, id: item.episodeId)
         } else {
             target = .movie(ref)
         }
@@ -183,6 +183,30 @@ public final class AppServices {
             }
             return .failed(StrataError.wrap(error).message)
         }
+    }
+
+    #if os(tvOS)
+    /// The page of the cover highlighted last, and whose it is: opened, it's drawn filled in
+    /// from its first frame instead of over a placeholder.
+    @ObservationIgnored private var readyPage: (ref: TitleRef, signIn: String?, page: TitlePage)?
+
+    /// Gets a title's page ready while its cover is highlighted.
+    func preload(_ ref: TitleRef) async {
+        let signIn = store.active?.id
+        guard let page = await client?.preload(ref), !Task.isCancelled, signIn == store.active?.id else { return }
+        readyPage = (ref, signIn, page)
+    }
+    #endif
+
+    /// A title's page, if it was made ready for this person (Apple TV). It may be a little
+    /// old: the page still loads as usual, and swaps in what's new.
+    func readyPage(_ ref: TitleRef) -> TitlePage? {
+        #if os(tvOS)
+        guard let ready = readyPage, ready.ref == ref, ready.signIn == store.active?.id else { return nil }
+        return ready.page
+        #else
+        return nil
+        #endif
     }
 
     /// Stale-while-revalidate: hands `show` what this device kept, however old, at once,
@@ -256,16 +280,11 @@ public struct WatchRequest: Identifiable, Hashable {
 public enum Route: Hashable {
     /// A movie's or a show's page, as its ref says.
     case title(TitleRef)
-    case browse(TitleType, BrowseList)
     /// The Movies or Shows page with a genre chosen (from Search's genre tiles).
-    case genre(TitleType, Genre)
-    /// An Anime tab list in full: its id and title.
-    case animeList(String, String)
-    /// A row in full, from the server: the path its shelf names and its title.
-    case rowList(String, String)
-    /// Every title of a shelf the server sent, past what its rail shows.
-    case shelf(Shelf)
-    case person(Int)
+    case genre(BrowseType, Genre)
+    /// A rail in full ("See all"): its key and title.
+    case rail(String, String)
+    case person(String)
     case myList
     case calendar
 }

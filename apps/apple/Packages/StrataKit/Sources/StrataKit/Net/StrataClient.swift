@@ -46,7 +46,8 @@ public final class StrataClient: Sendable {
 
     /// Drops the kept page of the title `target` belongs to (and its seasons).
     public func forget(_ target: PlaybackTarget) async {
-        await cache.remove(Self.titlePaths(target.title))
+        guard let id = try? await titleId(target.title) else { return }
+        await drop(id)
     }
 
     /// Erases what was kept on disk for a token that's no longer used (a forgotten server,
@@ -248,173 +249,144 @@ public final class StrataClient: Sendable {
         let _: OKResponse = try await send("POST", "/api/auth/device/deny", body: UserCodeBody(userCode: DeviceCode.normalize(userCode)))
     }
 
+    // MARK: - Catalogue ids
+
+    /// What the server calls a title or episode named the old way ("tmdb:show:1399").
+    private struct Lookup: Decodable {
+        var ref: String
+        var type: TitleType
+        /// The film's or episode's id; nil for a show asked about without an episode.
+        var itemId: String?
+    }
+
+    private func lookup(_ ref: TitleRef, season: Int? = nil, episode: Int? = nil, _ policy: CachePolicy = .fresh) async throws -> Lookup {
+        var query = [URLQueryItem(name: "ref", value: ref.id)]
+        if let season { query.append(URLQueryItem(name: "season", value: String(season))) }
+        if let episode { query.append(URLQueryItem(name: "episode", value: String(episode))) }
+        // An id never changes: a pull to refresh needn't ask for it again.
+        return try await get("/api/v2/lookup", query: query, policy: policy == .cachedOnly ? .cachedOnly : .fresh)
+    }
+
+    /// The title by its catalogue id: itself, unless it's from an old link or download.
+    private func titleId(_ ref: TitleRef, _ policy: CachePolicy = .fresh) async throws -> String {
+        ref.isLegacy ? try await lookup(ref, policy).ref : ref.id
+    }
+
+    /// The ids of what's watched: the film's or episode's own, and the title's whose page it's on.
+    private func ids(_ target: PlaybackTarget) async throws -> (item: String, title: String) {
+        if target.mediaType == .movie {
+            let id = try await titleId(target.title)
+            return (id, id)
+        }
+        if let id = target.episodeId, !target.title.isLegacy { return (id, target.title.id) }
+        let found = try await lookup(target.title, season: target.season, episode: target.episode)
+        guard let id = found.itemId else {
+            throw StrataError(kind: .http, status: 404, message: String(localized: "That episode isn't in the catalog.", bundle: .module))
+        }
+        return (id, found.ref)
+    }
+
+    private func itemId(_ target: PlaybackTarget) async throws -> String { try await ids(target).item }
+
+    /// A path's part that may hold anything (an add-on's rail key), "/" included.
+    private static func encoded(_ part: String) -> String {
+        part.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%"))) ?? part
+    }
+
+    private static func titlePath(_ id: String) -> String { "/api/v2/titles/\(id)" }
+    private static let calendarPath = "/api/v2/calendar"
+
+    /// Drops the kept page of a title (and its seasons), and whatever else `paths` names.
+    private func drop(_ titleId: String, _ paths: [String] = []) async {
+        await cache.remove(paths + [Self.titlePath(titleId)])
+    }
+
     // MARK: - Catalog
 
-    /// Home in one answer (the hero, the profile's rails, then the catalog's). Not kept.
-    public func home() async throws -> [Shelf] {
-        let res: ShelvesResponse = try await get("/api/home", cached: false)
-        return res.shelves
+    /// Home's rails (this person's and everyone's), as the server lays them out.
+    public func home(_ policy: CachePolicy = .fresh) async throws -> [Shelf] {
+        try await items("/api/v2/rails", policy: policy)
     }
 
-    /// Home's rails that are the same for everyone: the hero, new, trending.
-    /// A server from before Home came in parts answers with all of Home.
-    public func homeCatalog(_ policy: CachePolicy = .fresh) async throws -> [Shelf] {
-        do {
-            let res: ShelvesResponse = try await get("/api/home/catalog", policy: policy)
-            // A kept empty Home (from before the server had its TMDB key, say) isn't one to
-            // trust: ask again. Servers now don't let an empty one be kept.
-            if res.shelves.isEmpty, policy == .fresh {
-                let again: ShelvesResponse = try await get("/api/home/catalog", policy: .reload)
-                return again.shelves
-            }
-            return res.shelves
-        } catch let error as StrataError where error.isUnsupportedHere {
-            return try await home()
-        }
+    /// Home's rails that are this person's alone (Continue Watching, Up Next, My List, their
+    /// picks), as they are now. Never kept here: they change as the account watches.
+    public func myRails() async throws -> [Shelf] {
+        try await items("/api/v2/me/rails", cached: false)
     }
 
-    /// Continue Watching, Up Next and My List. Never kept here: they change as the account
-    /// watches (on any device). Empty from a server from before Home came in parts (its
-    /// `homeCatalog` has them).
-    public func homeProfile() async throws -> [Shelf] {
-        do {
-            let res: ShelvesResponse = try await get("/api/home/profile", cached: false)
-            return res.shelves
-        } catch let error as StrataError where error.isUnsupportedHere {
-            return []
-        }
+    /// The rails of the Movies, Shows or Anime tab.
+    public func rails(_ type: BrowseType, _ policy: CachePolicy = .fresh) async throws -> [Shelf] {
+        try await items("/api/v2/rails", query: [URLQueryItem(name: "type", value: type.rawValue)], policy: policy)
     }
 
-    /// My List: the titles on this account's list, newest first. A server from before
-    /// `GET /api/watchlist` has it only as a shelf on Home.
+    /// One rail in full, for "See all" (`Shelf.id`).
+    public func rail(_ key: String, _ policy: CachePolicy = .fresh) async throws -> Shelf {
+        try await get("/api/v2/rails/\(Self.encoded(key))", policy: policy)
+    }
+
+    /// My List: the titles on this account's list, newest first.
     public func watchlist() async throws -> [TitleCard] {
-        do {
-            let res: ItemsResponse<TitleCard> = try await get("/api/watchlist", cached: false)
-            return res.items
-        } catch let error as StrataError where error.isUnsupportedHere {
-            return try await home().first { $0.id == "watchlist" }?.items ?? []
-        }
+        try await items("/api/v2/me/watchlist", cached: false)
     }
 
-    public func browse(_ type: TitleType, list: BrowseList, _ policy: CachePolicy = .fresh) async throws -> [TitleCard] {
-        let res: ItemsResponse<TitleCard> = try await get("/api/browse/\(type.rawValue)/\(list.rawValue)", policy: policy)
-        return res.items
+    /// The genres a tab can be narrowed to, in the server's language.
+    public func genres(_ type: BrowseType, _ policy: CachePolicy = .fresh) async throws -> [Genre] {
+        try await items("/api/v2/genres", query: [URLQueryItem(name: "type", value: type.rawValue)], policy: policy)
     }
 
-    /// TMDB genres for movies or shows, in the server's language.
-    public func genres(_ type: TitleType, _ policy: CachePolicy = .fresh) async throws -> [Genre] {
-        let res: ItemsResponse<Genre> = try await get("/api/genres/\(type.rawValue)", policy: policy)
-        return res.items
+    /// A genre's rails: Popular, Top Rated, New.
+    public func genreRails(_ type: BrowseType, genreId: String, _ policy: CachePolicy = .fresh) async throws -> [Shelf] {
+        try await items("/api/v2/genres/\(genreId)", query: [URLQueryItem(name: "type", value: type.rawValue)], policy: policy)
     }
 
-    /// Rails for one genre: In Your Library, New, Popular, Top Rated.
-    public func genreShelves(_ type: TitleType, genreId: Int, _ policy: CachePolicy = .fresh) async throws -> [Shelf] {
-        let res: ShelvesResponse = try await get("/api/browse/\(type.rawValue)/genre/\(genreId)", policy: policy)
-        return res.shelves
+    /// Episodes and film releases for this account, the last week and the next month, as the
+    /// server words them.
+    public func calendar(_ policy: CachePolicy = .fresh) async throws -> [CalendarEntry] {
+        try await items(Self.calendarPath, policy: policy)
     }
 
-    /// `GET /api/shows`: the Shows tab's spotlight and rails (servers from 0.1.5).
-    public func shows(_ policy: CachePolicy = .fresh) async throws -> [Shelf] {
-        let res: ShelvesResponse = try await get("/api/shows", policy: policy)
-        return res.shelves
-    }
-
-    /// `GET /api/movies`: the Movies tab's spotlight and rails, as the server lays it out (newer servers).
-    public func movies(_ policy: CachePolicy = .fresh) async throws -> [Shelf] {
-        let res: ShelvesResponse = try await get("/api/movies", policy: policy)
-        return res.shelves
-    }
-
-    public func animeCategories(_ policy: CachePolicy = .fresh) async throws -> [AnimeCategory] {
-        let res: ItemsResponse<AnimeCategory> = try await get("/api/anime/categories", policy: policy)
-        return res.items
-    }
-
-    /// The Anime tab's rails, for every category or just one.
-    public func anime(category: String? = nil, _ policy: CachePolicy = .fresh) async throws -> [Shelf] {
-        let res: ShelvesResponse = try await get("/api/anime", query: category.map { [URLQueryItem(name: "category", value: $0)] } ?? [], policy: policy)
-        return res.shelves
-    }
-
-    /// One of the Anime tab's lists in full, for its rail's "See all".
-    /// A row in full, from the path its shelf's `seeAll` names (the rail shows only so many).
-    public func rowList(_ path: String, _ policy: CachePolicy = .fresh) async throws -> [TitleCard] {
-        let res: ItemsResponse<TitleCard> = try await get(path, policy: policy)
-        return res.items
-    }
-
-    public func animeList(_ id: String, _ policy: CachePolicy = .fresh) async throws -> [TitleCard] {
-        let res: ItemsResponse<TitleCard> = try await get("/api/anime/list/\(id)", policy: policy)
-        return res.items
-    }
-
-    /// Episodes of the shows on this account's list: the last week and the next month.
-    public func calendar(_ policy: CachePolicy = .fresh) async throws -> [CalendarEpisode] {
-        let res: ItemsResponse<CalendarEpisode> = try await get("/api/calendar", policy: policy)
-        return res.items
-    }
-
-    /// The calendar as the server words it (episodes and film releases). Older servers send
-    /// episodes only: those are turned into entries the way the app used to word them.
-    public func calendarEntries(_ policy: CachePolicy = .fresh) async throws -> [CalendarEntry] {
-        let res: CalendarResponse = try await get("/api/calendar", policy: policy)
-        if let entries = res.entries { return entries }
-        return res.items.map { e in
-            let label = [e.code, e.name].compactMap { $0 }.joined(separator: " · ")
-            return CalendarEntry(
-                id: e.id, kind: "episode", ref: e.ref, title: e.title, posterUrl: e.posterUrl, backdropUrl: e.backdropUrl, label: label,
-                date: e.airDate, airsAt: e.airsAt, ready: e.available, play: e.season.map { .init(season: $0, episode: e.episode) },
-                alert: .init(title: e.title, body: e.hasTime ? String(localized: "\(label) is out now.", bundle: .module) : String(localized: "\(label) airs today.", bundle: .module))
-            )
-        }
-    }
-
-    public func person(_ id: Int, _ policy: CachePolicy = .fresh) async throws -> PersonDetail {
-        try await get("/api/person/\(id)", policy: policy)
+    public func person(_ id: String, _ policy: CachePolicy = .fresh) async throws -> PersonDetail {
+        try await get("/api/v2/people/\(id)", policy: policy)
     }
 
     public func search(_ query: String) async throws -> [TitleCard] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
-        let res: ItemsResponse<TitleCard> = try await get("/api/search", query: [URLQueryItem(name: "q", value: q)])
-        return res.items
+        return try await items("/api/v2/search", query: [URLQueryItem(name: "q", value: q)])
     }
 
     /// A movie's page (`ref` names a movie).
     public func movie(_ ref: TitleRef, _ policy: CachePolicy = .fresh) async throws -> MovieDetail {
-        try await title(ref, "", policy)
+        try await get(Self.titlePath(titleId(ref, policy)), policy: policy)
     }
 
     /// A show's page (`ref` names a show).
     public func show(_ ref: TitleRef, _ policy: CachePolicy = .fresh) async throws -> ShowDetail {
-        try await title(ref, "", policy)
+        try await get(Self.titlePath(titleId(ref, policy)), policy: policy)
     }
 
-    public func season(show ref: TitleRef, _ season: Int, _ policy: CachePolicy = .fresh) async throws -> SeasonDetail {
-        try await title(ref, "/seasons/\(season)", policy)
+    /// A show's page, with the season it opens on (`ShowDetail.openingSeason`) asked for as
+    /// soon as the show says which: `season(show:_:_:)` then has it, or joins that request.
+    public func showPage(_ ref: TitleRef, _ policy: CachePolicy = .fresh) async throws -> ShowDetail {
+        let show = try await show(ref, policy)
+        if policy != .cachedOnly, let season = show.openingSeason {
+            Task { _ = try? await self.season(show: ref, season, policy) }
+        }
+        return show
     }
 
-    /// `GET /api/titles/<ref>` (and what's under it). A server from before refs knows a
-    /// TMDB title only by type and id.
-    private func title<T: Decodable>(_ ref: TitleRef, _ suffix: String, _ policy: CachePolicy) async throws -> T {
-        do {
-            return try await get(Self.titlePath(ref) + suffix, policy: policy)
-        } catch let error as StrataError where error.isNotFound || error.kind == .notCached {
-            guard let old = Self.oldTitlePath(ref) else { throw error }
-            return try await get(old + suffix, policy: policy)
+    /// Gets a title's page ready before it's opened: the page, and a show's opening season.
+    /// Nil when it couldn't be had; opening the page then says why.
+    @discardableResult
+    public func preload(_ ref: TitleRef) async -> TitlePage? {
+        switch ref.type {
+        case .movie: (try? await movie(ref)).map(TitlePage.movie)
+        case .show: (try? await showPage(ref)).map(TitlePage.show)
         }
     }
 
-    static func titlePath(_ ref: TitleRef) -> String { "/api/titles/\(ref.id)" }
-
-    /// Where a server from before refs has a TMDB title.
-    static func oldTitlePath(_ ref: TitleRef) -> String? {
-        ref.tmdbId.map { "/api/titles/\(ref.type.rawValue)/\($0)" }
-    }
-
-    /// Every path a title's page may be kept under (and its seasons, under them).
-    static func titlePaths(_ ref: TitleRef) -> [String] {
-        [titlePath(ref)] + (oldTitlePath(ref).map { [$0] } ?? [])
+    public func season(show ref: TitleRef, _ season: Int, _ policy: CachePolicy = .fresh) async throws -> SeasonDetail {
+        try await get(Self.titlePath(titleId(ref, policy)) + "/seasons/\(season)", policy: policy)
     }
 
     /// What the server can play a title from. `discover` asks it to look further than its
@@ -426,10 +398,11 @@ public final class StrataClient: Sendable {
     /// The sources with the filters the server offers for them (Choose Source). `refresh`
     /// (with `discover`) has the server search again instead of answering from its last look.
     public func sourceList(_ target: PlaybackTarget, discover: Bool = false, refresh: Bool = false) async throws -> SourceList {
-        var query = target.queryItems
-        if discover { query.append(URLQueryItem(name: "discover", value: "1")) }
-        if discover && refresh { query.append(URLQueryItem(name: "refresh", value: "1")) }
-        return try await get("/api/sources", query: query, cached: false)
+        var query: [URLQueryItem] = []
+        if target.mediaType == .episode { query.append(URLQueryItem(name: "episode", value: try await itemId(target))) }
+        if discover { query.append(URLQueryItem(name: "discover", value: "true")) }
+        if discover && refresh { query.append(URLQueryItem(name: "refresh", value: "true")) }
+        return try await get(Self.titlePath(titleId(target.title)) + "/sources", query: query, cached: false)
     }
 
     // MARK: - Playback
@@ -443,53 +416,69 @@ public final class StrataClient: Sendable {
                      startMs: Int? = nil,
                      audioStreamIndex: Int? = nil,
                      caps: ClientCaps = .current) async throws -> PlayOutcome {
-        let body = Targeted(target, PlayBody(candidateId: candidateId, startMs: startMs, audioStreamIndex: audioStreamIndex,
-                                             preferMaxHeight: candidateId == nil ? NetworkConditions.shared.preferredMaxHeight : nil, caps: caps))
-        let (data, response) = try await rawData(request("POST", "/api/play", body: body))
-        let status = response.statusCode
-        if status == 428 {
+        let body = PlayBody(itemId: try await itemId(target), candidateId: candidateId, startMs: startMs, audioStreamIndex: audioStreamIndex,
+                            preferMaxHeight: candidateId == nil ? NetworkConditions.shared.preferredMaxHeight : nil, caps: caps)
+        switch try await prepare("/api/v2/playback-sessions", body) {
+        case .needsProbe(let fileId, let url): return .needsProbe(fileId: fileId, url: url)
+        case .preparing(let status): return .preparing(status)
+        case .ready(let data):
+            var res = try decode(PlayResponse.self, from: data)
+            res.url = resolve(res.url)
+            for i in res.subtitleTracks.indices {
+                res.subtitleTracks[i].url = res.subtitleTracks[i].url.map(resolve)
+            }
+            return .started(res)
+        }
+    }
+
+    /// What asking for something to play or download answers.
+    private enum Prepared {
+        case ready(Data)
+        case preparing(PreparingStatus)
+        case needsProbe(fileId: Int, url: URL)
+    }
+
+    private func prepare(_ path: String, _ body: PlayBody) async throws -> Prepared {
+        let req = try request("POST", path, body: body)
+        let (data, response) = try await rawData(req)
+        switch response.statusCode {
+        case 428:
             let probe = try decode(NeedsProbeResponse.self, from: data).needsProbe
             return .needsProbe(fileId: probe.fileId, url: probe.url)
+        // The server is getting the source ready; repeat the call to follow it.
+        case 202: return .preparing(try decode(PreparingStatus.self, from: data))
+        case 200..<300: return .ready(data)
+        default: throw await failure(req, response.statusCode, data)
         }
-        guard (200..<300).contains(status) else { throw httpError(status, data) }
-        // 202: the server is getting the source ready; repeat the call to follow it.
-        if response.statusCode == 202 {
-            return .preparing(try decode(PreparingStatus.self, from: data))
-        }
-        var res = try decode(PlayResponse.self, from: data)
-        res.url = resolve(res.url)
-        for i in res.subtitleTracks.indices {
-            res.subtitleTracks[i].url = res.subtitleTracks[i].url.map(resolve)
-        }
-        return .started(res)
     }
 
     /// Remembers the copy you played of `target`, for Play to go back to on every device;
-    /// nil forgets it (it stopped playing). Servers before this answer 404: ignored.
+    /// nil forgets it (it stopped playing).
     public func setPick(_ target: PlaybackTarget, candidateId: String?) async throws {
-        do {
-            let _: OKResponse = try await send("POST", "/api/play/pick", body: Targeted(target, PickBody(candidateId: candidateId)))
-        } catch let error as StrataError where error.status == 404 {
-            return
+        let path = "/api/v2/me/picks/\(try await itemId(target))"
+        if let candidateId {
+            try await send("PUT", path, body: PickBody(candidateId: candidateId))
+        } else {
+            try await send("DELETE", path)
         }
     }
 
     /// Sends the media info the app read from a file (answering `.needsProbe`). `info` is
     /// in the server's `MediaInfo` shape, as StrataPlayerUI's `MediaInfo` encodes.
     public func reportProbe<Info: Encodable & Sendable>(fileId: Int, info: Info) async throws {
-        let _: OKResponse = try await send("POST", "/api/files/\(fileId)/probe", body: info)
+        try await send("PUT", "/api/v2/files/\(fileId)/media-info", body: info)
     }
 
     /// A fresh link to a device-mode file whose link stopped working mid-play.
     public func refreshLink(sessionId: String) async throws -> URL {
-        let res: LinkResponse = try await send("POST", "/api/play/\(sessionId)/link", body: Empty())
+        let res: LinkResponse = try await send("POST", "/api/v2/playback-sessions/\(sessionId)/links", body: Empty())
         return resolve(res.url)
     }
 
     /// Tells the household's admins what went wrong with a play (it failed, or only played
     /// after switching copies or file servers). Best-effort: callers ignore errors.
     public func reportPlay(_ target: PlaybackTarget, _ report: PlayReport) async throws {
-        let _: OKResponse = try await send("POST", "/api/play/report", body: Targeted(target, report))
+        try await send("POST", "/api/v2/playback-reports", body: ReportBody(itemId: itemId(target), report: report))
     }
 
     // MARK: Downloads
@@ -497,24 +486,21 @@ public final class StrataClient: Sendable {
     /// A file to download and watch offline: its link and how to play it on the device.
     /// Like `play`, the server may first need the file's media info, or time to get it ready.
     public func prepareDownload(_ target: PlaybackTarget, candidateId: String? = nil, caps: ClientCaps = .current) async throws -> DownloadOutcome {
-        let body = Targeted(target, PlayBody(candidateId: candidateId, startMs: nil, audioStreamIndex: nil,
-                                             preferMaxHeight: candidateId == nil ? NetworkConditions.shared.preferredMaxHeight : nil, caps: caps))
-        let (data, response) = try await rawData(request("POST", "/api/downloads", body: body))
-        let status = response.statusCode
-        if status == 428 {
-            let probe = try decode(NeedsProbeResponse.self, from: data).needsProbe
-            return .needsProbe(fileId: probe.fileId, url: probe.url)
+        let body = PlayBody(itemId: try await itemId(target), candidateId: candidateId, startMs: nil, audioStreamIndex: nil,
+                            preferMaxHeight: candidateId == nil ? NetworkConditions.shared.preferredMaxHeight : nil, caps: caps)
+        switch try await prepare("/api/v2/downloads", body) {
+        case .needsProbe(let fileId, let url): return .needsProbe(fileId: fileId, url: url)
+        case .preparing(let status): return .preparing(status)
+        case .ready(let data):
+            var res = try decode(DownloadResponse.self, from: data)
+            res.url = resolve(res.url)
+            return .ready(res)
         }
-        guard (200..<300).contains(status) else { throw httpError(status, data) }
-        if status == 202 { return .preparing(try decode(PreparingStatus.self, from: data)) }
-        var res = try decode(DownloadResponse.self, from: data)
-        res.url = resolve(res.url)
-        return .ready(res)
     }
 
     /// A fresh link for a download whose link stopped working.
     public func fileLink(fileId: Int) async throws -> URL {
-        let res: LinkResponse = try await send("POST", "/api/files/\(fileId)/link", body: Empty())
+        let res: LinkResponse = try await send("POST", "/api/v2/files/\(fileId)/links", body: Empty())
         return resolve(res.url)
     }
 
@@ -529,60 +515,67 @@ public final class StrataClient: Sendable {
 
     /// Ends a session (stops its ffmpeg job). Best-effort callers can ignore errors.
     public func stopPlayback(sessionId: String) async throws {
-        let _: OKResponse = try await send("DELETE", "/api/play/\(sessionId)")
+        try await send("DELETE", "/api/v2/playback-sessions/\(sessionId)")
     }
 
     @discardableResult
     public func reportProgress(_ target: PlaybackTarget, positionMs: Int, durationMs: Int, sessionId: String? = nil) async throws -> WatchProgress {
-        let body = Targeted(target, ProgressBody(positionMs: max(0, positionMs), durationMs: max(0, durationMs), sessionId: sessionId))
-        let res: WatchProgress = try await send("POST", "/api/progress", body: body)
-        await cache.remove(Self.titlePaths(target.title))
+        let body = ProgressBody(positionMs: max(0, positionMs), durationMs: max(0, durationMs), sessionId: sessionId)
+        let ids = try await ids(target)
+        let res: WatchProgress = try await send("PUT", "/api/v2/me/progress/\(ids.item)", body: body)
+        await drop(ids.title)
         return res
     }
 
     public func setWatched(_ target: PlaybackTarget, _ watched: Bool) async throws {
-        let body = Targeted(target, WatchedBody(watched: watched))
-        let _: OKResponse = try await send("POST", "/api/watched", body: body)
-        await cache.remove(Self.titlePaths(target.title))
+        let ids = try await ids(target)
+        try await send(watched ? "PUT" : "DELETE", "/api/v2/me/watched/\(ids.item)")
+        await drop(ids.title)
     }
 
-    /// Takes a title off Continue Watching and Next Up (until it's watched again); its
+    /// Takes a title off Continue Watching and Up Next (until it's watched again); its
     /// progress is kept.
     public func hideFromContinue(_ ref: TitleRef) async throws {
-        let path = ref.tmdbId.map { "/api/continue/\(ref.type.rawValue)/\($0)" } ?? "/api/continue/\(ref.id)"
-        let _: OKResponse = try await send("DELETE", path)
+        try await send("DELETE", "/api/v2/me/continue-watching/\(titleId(ref))")
     }
 
     public func setWatchlist(_ ref: TitleRef, _ on: Bool) async throws {
-        let body = ref.tmdbId.map { WatchlistBody(type: ref.type, tmdbId: $0, on: on) } ?? WatchlistBody(ref: ref.id, on: on)
-        let _: OKResponse = try await send("PUT", "/api/watchlist", body: body)
-        await cache.remove(["/api/calendar"] + Self.titlePaths(ref))
+        let id = try await titleId(ref)
+        try await send(on ? "PUT" : "DELETE", "/api/v2/me/watchlist/\(id)")
+        await drop(id, [Self.calendarPath])
     }
 
     /// "Remind me" when a title comes out, or not: the calendar lists it up to a year ahead.
     public func setReminder(_ ref: TitleRef, _ on: Bool) async throws {
-        let _: OKResponse = try await send("PUT", "/api/reminders", body: ReminderBody(ref: ref.id, on: on))
-        await cache.remove(["/api/calendar"] + Self.titlePaths(ref))
+        let id = try await titleId(ref)
+        try await send(on ? "PUT" : "DELETE", "/api/v2/me/reminders/\(id)")
+        await drop(id, [Self.calendarPath])
     }
 
     // MARK: - Ratings, history, stats
 
     /// Thumbs down, up or love on a title; nil takes the rating away.
     public func setRating(_ ref: TitleRef, _ rating: UserRating?) async throws {
-        let _: OKResponse = try await send("PUT", "/api/ratings", body: RatingBody(ref: ref.id, rating: rating))
-        await cache.remove(Self.titlePaths(ref))
+        let id = try await titleId(ref)
+        let path = "/api/v2/me/ratings/\(id)"
+        if let rating {
+            try await send("PUT", path, body: RatingBody(rating: rating))
+        } else {
+            try await send("DELETE", path)
+        }
+        await drop(id)
     }
 
     /// What this person watched, newest first: pass the last page's `next` as `before`.
     public func history(before: Int? = nil, limit: Int = 30) async throws -> HistoryPage {
         var query = [URLQueryItem(name: "limit", value: String(limit))]
         if let before { query.append(URLQueryItem(name: "before", value: String(before))) }
-        return try await get("/api/history", query: query, cached: false)
+        return try await get("/api/v2/me/history", query: query, cached: false)
     }
 
     /// This person's watching in numbers.
     public func stats() async throws -> WatchStats {
-        try await get("/api/stats", cached: false)
+        try await get("/api/v2/me/stats", cached: false)
     }
 
     // MARK: - Profile PIN
@@ -661,7 +654,7 @@ public final class StrataClient: Sendable {
             if response.statusCode == 304, let kept {
                 return ResponseCache.Fetched(body: kept.body, maxAge: ResponseCache.maxAge(response), etag: kept.etag)
             }
-            guard (200..<300).contains(response.statusCode) else { throw self.httpError(response.statusCode, data) }
+            guard (200..<300).contains(response.statusCode) else { throw await self.failure(conditional, response.statusCode, data) }
             return ResponseCache.Fetched(body: data, maxAge: ResponseCache.maxAge(response), etag: response.value(forHTTPHeaderField: "ETag"))
         }
         let result: ResponseCache.Fetched
@@ -678,9 +671,24 @@ public final class StrataClient: Sendable {
         return try decode(T.self, from: result.body)
     }
 
+    /// A list answer's items.
+    private func items<T: Codable & Sendable>(_ path: String, query: [URLQueryItem] = [], cached: Bool = true, policy: CachePolicy = .fresh) async throws -> [T] {
+        let res: ItemsResponse<T> = try await get(path, query: query, cached: cached, policy: policy)
+        return res.items
+    }
+
     private func send<T: Decodable>(_ method: String, _ path: String) async throws -> T {
         let (data, _) = try await perform(request(method, path))
         return try decode(T.self, from: data)
+    }
+
+    /// For what answers with nothing (204).
+    private func send(_ method: String, _ path: String) async throws {
+        _ = try await perform(request(method, path))
+    }
+
+    private func send<B: Encodable>(_ method: String, _ path: String, body: B) async throws {
+        _ = try await perform(request(method, path, body: body))
     }
 
     private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B) async throws -> T {
@@ -696,8 +704,7 @@ public final class StrataClient: Sendable {
         guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw StrataError(kind: .invalidInput, message: String(localized: "That doesn't look like a valid server address.", bundle: .module))
         }
-        // A path the server gave (a row's `seeAll`, "/api/rows/home/because%3Amovie%3A27205")
-        // is already encoded: encoding it again sends "%253A", and the server can't find the row.
+        // A path with an id put in it is already encoded (`encoded`): not again ("%253A").
         if path.contains("%"), path.removingPercentEncoding != nil {
             comps.percentEncodedPath = path
         } else {
@@ -719,9 +726,6 @@ public final class StrataClient: Sendable {
         // demand a browser's Origin header (403 "Missing or null Origin").
         req.httpShouldHandleCookies = false
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        // This app knows titles by the server's id for them (its catalogue id); a server from
-        // before catalogue ids sends its refs ("tmdb:show:1399") whatever this says.
-        req.setValue("2", forHTTPHeaderField: "X-Strata-Refs")
         // What this device is, for the server's Devices page.
         for (name, value) in DeviceInfo.headers { req.setValue(value, forHTTPHeaderField: name) }
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -741,8 +745,17 @@ public final class StrataClient: Sendable {
     /// `perform`, keeping the response for its headers.
     private func performWithResponse(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await rawData(req)
-        guard (200..<300).contains(response.statusCode) else { throw httpError(response.statusCode, data) }
+        guard (200..<300).contains(response.statusCode) else { throw await failure(req, response.statusCode, data) }
         return (data, response)
+    }
+
+    /// What a refused request throws. A server from before `/api/v2` has nothing at its
+    /// paths (404), so then this says the server needs updating, not that something's missing.
+    private func failure(_ req: URLRequest, _ status: Int, _ data: Data) async -> StrataError {
+        if status == 404, req.url?.path.hasPrefix("/api/v2/") == true, let info = try? await info() {
+            do { try info.requireCompatible() } catch { return StrataError.wrap(error) }
+        }
+        return httpError(status, data)
     }
 
     private func rawData(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -826,25 +839,7 @@ private struct DeviceCodeBody: Encodable { var client_id: String }
 private struct DeviceTokenBody: Encodable { var grant_type: String; var device_code: String; var client_id: String }
 private struct DeviceAccessToken: Decodable { var access_token: String }
 private struct UserCodeBody: Encodable { var userCode: String }
-/// `{ref, on}` (the server's id for the title); `{type, tmdbId, on}` for a title an old server named by TMDB's id.
-private struct WatchlistBody: Encodable {
-    var type: TitleType?
-    var tmdbId: Int?
-    var ref: String?
-    var on: Bool
-}
-
-/// `rating: null` is sent, not left out: that's how a rating is taken away.
-private struct RatingBody: Encodable {
-    var ref: String
-    var rating: UserRating?
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(ref, forKey: .ref)
-        try c.encode(rating, forKey: .rating)
-    }
-    enum CodingKeys: String, CodingKey { case ref, rating }
-}
+private struct RatingBody: Encodable { var rating: UserRating }
 /// `pin: null` removes the PIN.
 private struct SetPinBody: Encodable {
     var pin: String?
@@ -859,65 +854,29 @@ private struct SetPinBody: Encodable {
 private struct VerifyPinBody: Encodable { var pin: String }
 private struct PinResponse: Decodable { var hasPin: Bool }
 
-private struct ReminderBody: Encodable {
-    var ref: String
-    var on: Bool
-}
-
 private struct LinkResponse: Decodable {
     var url: URL
 }
 
-/// Which movie or episode a body is about: `ref`, the server's id for the title; `mediaType`
-/// and `tmdbId` for a title an old server named by TMDB's id (every server reads those).
-private struct TargetFields: Encodable {
-    var mediaType: MediaKind?
-    var tmdbId: Int?
-    var ref: String?
-    var season: Int?
-    var episode: Int?
+private struct PickBody: Encodable { var candidateId: String }
 
-    init(_ target: PlaybackTarget) {
-        if let tmdbId = target.title.tmdbId {
-            mediaType = target.mediaType
-            self.tmdbId = tmdbId
-        } else {
-            ref = target.title.id
-        }
-        season = target.season
-        episode = target.episode
-    }
-}
-
-/// A body about a movie or episode: the target's fields, then the body's own, in one object.
-private struct Targeted<Body: Encodable>: Encodable {
-    var target: TargetFields
-    var body: Body
-
-    init(_ target: PlaybackTarget, _ body: Body) {
-        self.target = TargetFields(target)
-        self.body = body
-    }
+/// What went wrong with a play, and of what: the report's own fields with `itemId`, in one object.
+private struct ReportBody: Encodable {
+    var itemId: String
+    var report: PlayReport
 
     func encode(to encoder: Encoder) throws {
-        try target.encode(to: encoder)
-        try body.encode(to: encoder)
-    }
-}
-
-private struct PickBody: Encodable {
-    var candidateId: String?
-
-    func encode(to encoder: Encoder) throws {
-        // Sent as null to forget, not left out.
+        try report.encode(to: encoder)
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(candidateId, forKey: .candidateId)
+        try c.encode(itemId, forKey: .itemId)
     }
 
-    private enum CodingKeys: String, CodingKey { case candidateId }
+    private enum CodingKeys: String, CodingKey { case itemId }
 }
 
 private struct PlayBody: Encodable {
+    /// The film's or the episode's id.
+    var itemId: String
     var candidateId: String?
     var startMs: Int?
     var audioStreamIndex: Int?
@@ -930,10 +889,6 @@ private struct ProgressBody: Encodable {
     var positionMs: Int
     var durationMs: Int
     var sessionId: String?
-}
-
-private struct WatchedBody: Encodable {
-    var watched: Bool
 }
 
 // MARK: - Cache
@@ -1019,7 +974,7 @@ actor ResponseCache {
         pruneOnce()
     }
 
-    /// Drops these paths and everything under them (`/api/titles/show/1` takes its seasons).
+    /// Drops these paths and everything under them (`/api/v2/titles/<id>` takes its seasons).
     func remove(_ paths: [String]) {
         func matches(_ key: String) -> Bool {
             paths.contains { key == $0 || key.hasPrefix($0 + "/") || key.hasPrefix($0 + "?") }

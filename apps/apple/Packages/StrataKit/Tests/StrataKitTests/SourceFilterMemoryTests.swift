@@ -8,7 +8,7 @@ final class SourceFilterMemoryTests: XCTestCase {
         let defaults = UserDefaults(suiteName: "SourceFilterMemoryTests-\(UUID().uuidString)")!
         let memory = SourceFilterMemory(defaults: defaults)
         XCTAssertTrue(memory.filters(server: server).isEmpty)
-        memory.set(.init(picked: ["quality": "2160p"], quality: nil), server: server)
+        memory.set(.init(picked: ["quality": "2160p"]), server: server)
         XCTAssertEqual(SourceFilterMemory(defaults: defaults).filters(server: server).picked, ["quality": "2160p"], "kept across launches")
         XCTAssertTrue(memory.filters(server: URL(string: "https://other.example")!).isEmpty)
         memory.set(.init(), server: server)

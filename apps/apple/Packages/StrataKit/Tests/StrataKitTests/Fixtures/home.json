@@ -1,13 +1,13 @@
 {
-  "shelves": [
+  "items": [
     {
-      "id": "continue",
+      "key": "me:continueWatching",
       "title": "Continue Watching",
       "kind": "continue",
       "items": [
         {
+          "ref": "01938c4e-0000-7000-8000-000000009001",
           "type": "show",
-          "tmdbId": 9001,
           "title": "Test Show",
           "year": 2020,
           "posterUrl": null,
@@ -16,6 +16,7 @@
             "local"
           ],
           "episode": {
+            "id": "01938c4e-0000-7000-8000-000900100101",
             "season": 1,
             "episode": 1,
             "name": "Pilot",
@@ -27,13 +28,13 @@
       ]
     },
     {
-      "id": "watchlist",
+      "key": "me:watchlist",
       "title": "My List",
       "kind": "titles",
       "items": [
         {
+          "ref": "01938c4e-0000-7000-8000-000000010378",
           "type": "movie",
-          "tmdbId": 10378,
           "title": "Big Buck Bunny",
           "year": 2008,
           "posterUrl": "https://image.tmdb.org/t/p/w342/bbb.jpg",
@@ -45,13 +46,13 @@
       ]
     },
     {
-      "id": "libraryMovies",
-      "title": "Recently Added Movies",
+      "key": "movie:new",
+      "title": "New Movies",
       "kind": "titles",
       "items": [
         {
+          "ref": "01938c4e-0000-7000-8000-000000010378",
           "type": "movie",
-          "tmdbId": 10378,
           "title": "Big Buck Bunny",
           "year": 2008,
           "posterUrl": "https://image.tmdb.org/t/p/w342/bbb.jpg",
@@ -63,13 +64,13 @@
       ]
     },
     {
-      "id": "libraryShows",
-      "title": "Recently Added Shows",
+      "key": "show:latestEpisodes",
+      "title": "Latest Episodes",
       "kind": "titles",
       "items": [
         {
+          "ref": "01938c4e-0000-7000-8000-000000009001",
           "type": "show",
-          "tmdbId": 9001,
           "title": "Test Show",
           "year": 2020,
           "posterUrl": "https://image.tmdb.org/t/p/w342/ts.jpg",
@@ -81,13 +82,13 @@
       ]
     },
     {
-      "id": "trendingMovies",
+      "key": "movie:trending",
       "title": "Trending Movies",
       "kind": "titles",
       "items": [
         {
+          "ref": "01938c4e-0000-7000-8000-000000010378",
           "type": "movie",
-          "tmdbId": 10378,
           "title": "Big Buck Bunny",
           "year": 2008,
           "posterUrl": null,
@@ -99,13 +100,13 @@
       ]
     },
     {
-      "id": "trendingShows",
+      "key": "show:trending",
       "title": "Trending Shows",
       "kind": "titles",
       "items": [
         {
+          "ref": "01938c4e-0000-7000-8000-000001010378",
           "type": "show",
-          "tmdbId": 10378,
           "title": "Big Buck Bunny",
           "year": 2008,
           "posterUrl": null,

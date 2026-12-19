@@ -5,54 +5,56 @@ import Foundation
 /// What to play / report progress for: a movie, or an episode of a show.
 ///
 /// Kept on disk (downloads, progress waiting to be sent) as `{mediaType, ref, season?,
-/// episode?}`, `ref` the server's id for the title (an old ref, "tmdb:show:1399", from
-/// before catalogue ids); what was kept before refs, `{mediaType, tmdbId, ...}`, reads as TMDB's.
+/// episode?, episodeId?}`, `ref` the server's id for the title (an old ref,
+/// "tmdb:show:1399", from before catalogue ids); what was kept before refs, `{mediaType,
+/// tmdbId, ...}`, reads as TMDB's.
 public struct PlaybackTarget: Codable, Sendable, Hashable {
     public var mediaType: MediaKind
     /// The movie, or the episode's show.
     public var title: TitleRef
     public var season: Int?
     public var episode: Int?
+    /// The server's id for the episode, when the app has it; without it, `StrataClient` asks.
+    /// Not part of which target this is: the same episode is equal with and without it.
+    public var episodeId: String?
 
-    public init(mediaType: MediaKind, title: TitleRef, season: Int? = nil, episode: Int? = nil) {
+    public init(mediaType: MediaKind, title: TitleRef, season: Int? = nil, episode: Int? = nil, episodeId: String? = nil) {
         self.mediaType = mediaType
         self.title = title
         self.season = season
         self.episode = episode
+        self.episodeId = episodeId
+    }
+
+    public static func == (a: PlaybackTarget, b: PlaybackTarget) -> Bool {
+        a.mediaType == b.mediaType && a.title == b.title && a.season == b.season && a.episode == b.episode
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(mediaType)
+        hasher.combine(title)
+        hasher.combine(season)
+        hasher.combine(episode)
     }
 
     public static func movie(_ movie: TitleRef) -> PlaybackTarget {
         PlaybackTarget(mediaType: .movie, title: movie)
     }
 
-    public static func episode(show: TitleRef, season: Int, episode: Int) -> PlaybackTarget {
-        PlaybackTarget(mediaType: .episode, title: show, season: season, episode: episode)
+    public static func episode(show: TitleRef, season: Int, episode: Int, id: String? = nil) -> PlaybackTarget {
+        PlaybackTarget(mediaType: .episode, title: show, season: season, episode: episode, episodeId: id)
     }
 
     /// The title this target belongs to (a movie, or the episode's show).
     public var titleType: TitleType { mediaType == .movie ? .movie : .show }
 
     /// The next episode of the same show.
-    public func with(season: Int, episode: Int) -> PlaybackTarget {
-        .episode(show: title, season: season, episode: episode)
-    }
-
-    /// By `ref`, the server's id for the title; a title an old server named by TMDB's id goes
-    /// the way every server understands (`mediaType` and `tmdbId`).
-    public var queryItems: [URLQueryItem] {
-        var items: [URLQueryItem]
-        if let tmdbId = title.tmdbId {
-            items = [URLQueryItem(name: "mediaType", value: mediaType.rawValue), URLQueryItem(name: "tmdbId", value: String(tmdbId))]
-        } else {
-            items = [URLQueryItem(name: "ref", value: title.id)]
-        }
-        if let season { items.append(URLQueryItem(name: "season", value: String(season))) }
-        if let episode { items.append(URLQueryItem(name: "episode", value: String(episode))) }
-        return items
+    public func with(_ next: NextEpisode) -> PlaybackTarget {
+        .episode(show: title, season: next.season, episode: next.episode, id: next.id)
     }
 
     enum CodingKeys: String, CodingKey {
-        case mediaType, ref, tmdbId, season, episode
+        case mediaType, ref, tmdbId, season, episode, episodeId
     }
 
     public init(from decoder: Decoder) throws {
@@ -60,6 +62,7 @@ public struct PlaybackTarget: Codable, Sendable, Hashable {
         mediaType = try c.decode(MediaKind.self, forKey: .mediaType)
         season = try c.decodeIfPresent(Int.self, forKey: .season)
         episode = try c.decodeIfPresent(Int.self, forKey: .episode)
+        episodeId = try c.decodeIfPresent(String.self, forKey: .episodeId)
         if let ref = try c.decodeIfPresent(String.self, forKey: .ref) {
             title = TitleRef(id: ref, type: mediaType == .movie ? .movie : .show)
         } else {
@@ -71,9 +74,9 @@ public struct PlaybackTarget: Codable, Sendable, Hashable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(mediaType, forKey: .mediaType)
         try c.encode(title.id, forKey: .ref)
-        try c.encodeIfPresent(title.tmdbId, forKey: .tmdbId)
         try c.encodeIfPresent(season, forKey: .season)
         try c.encodeIfPresent(episode, forKey: .episode)
+        try c.encodeIfPresent(episodeId, forKey: .episodeId)
     }
 }
 
@@ -129,7 +132,7 @@ public struct Candidate: Codable, Sendable, Hashable, Identifiable {
     /// server says: the app only matches them, it never works them out.
     public var filterTags: [String]?
     /// The copy you played last of this title, as the server remembers it for you (Choose
-    /// Source marks it; Play goes back to it on every device). Older servers don't say.
+    /// Source marks it; Play goes back to it on every device).
     public var picked: Bool? = nil
 
     public var readiness: Readiness { Readiness(availability) }
@@ -206,8 +209,7 @@ public struct SourceFilterGroup: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// `GET /api/sources`: the sources, best first, and the filters worth offering for them.
-/// Older servers send no filters.
+/// `GET /api/v2/titles/:id/sources`: the sources, best first, and the filters worth offering for them.
 public struct SourceList: Codable, Sendable, Hashable {
     public var items: [Candidate]
     public var filters: [SourceFilterGroup]
@@ -215,12 +217,6 @@ public struct SourceList: Codable, Sendable, Hashable {
     public init(items: [Candidate], filters: [SourceFilterGroup] = []) {
         self.items = items
         self.filters = filters
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        items = try c.decode([Candidate].self, forKey: .items)
-        filters = (try? c.decodeIfPresent([SourceFilterGroup].self, forKey: .filters)) ?? []
     }
 
     /// The sources that match every picked option (by group id → option id).
@@ -233,7 +229,7 @@ public struct SourceList: Codable, Sendable, Hashable {
 
 // MARK: - Play
 
-/// Device capabilities sent with `POST /api/play` (see server `capsSchema`).
+/// Device capabilities sent with `POST /api/v2/playback-sessions` (see server `capsSchema`).
 public struct ClientCaps: Codable, Sendable, Hashable {
     public var containers: [String]
     public var videoCodecs: [String]
@@ -310,8 +306,8 @@ public struct SubtitleTrack: Codable, Sendable, Hashable, Identifiable {
     public var embedded: Bool?
     /// The track's stream index in the file (device mode).
     public var streamIndex: Int?
-    /// The name to show, written by the server ("French · OpenSubtitles v3"). Older servers
-    /// don't send one, so `displayTitle` falls back to naming it from its fields.
+    /// The name to show, written by the server ("French · OpenSubtitles v3").
+    /// Without one (a download from before servers named them), it's named from its fields.
     public var label: String?
 
     public var isEmbedded: Bool { embedded == true && streamIndex != nil }
@@ -330,6 +326,8 @@ public struct SubtitleTrack: Codable, Sendable, Hashable, Identifiable {
 }
 
 public struct NextEpisode: Codable, Sendable, Hashable {
+    /// The server's id for the episode; nil when it doesn't have it yet.
+    public var id: String?
     public var season: Int
     public var episode: Int
     public var name: String
@@ -340,7 +338,7 @@ public struct NextEpisode: Codable, Sendable, Hashable {
     public var code: String { Formatting.episodeCode(season: season, episode: episode) }
 }
 
-/// `POST /api/play` (200).
+/// `POST /api/v2/playback-sessions` (201).
 public struct PlayResponse: Codable, Sendable, Hashable {
     public enum Mode: String, Codable, Sendable, Hashable {
         case direct, device, remux, transcode
@@ -359,8 +357,8 @@ public struct PlayResponse: Codable, Sendable, Hashable {
 
     /// Device mode: how the app repackages the file.
     public struct RemuxPlan: Codable, Sendable, Hashable {
-        /// "copy", or "lossless" (DTS/TrueHD decoded to ALAC). Older servers may say
-        /// "aac"/"eac3"; the app treats anything but "copy" as lossless.
+        /// "copy", or "lossless" (DTS/TrueHD decoded to ALAC): the app
+        /// treats anything but "copy" as lossless.
         public var audio: String
         public var audioStreamIndex: Int?
         public var videoStreamIndex: Int?
@@ -380,7 +378,7 @@ public struct PlayResponse: Codable, Sendable, Hashable {
     public var durationMs: Int
     public var candidate: Candidate
     /// The server chose the copy you played before (no copy was named): if it won't play,
-    /// the app has it forgotten. Older servers don't say.
+    /// the app has it forgotten.
     public var remembered: Bool? = nil
     public var audioTracks: [AudioTrack]
     public var subtitleTracks: [SubtitleTrack]
@@ -389,8 +387,7 @@ public struct PlayResponse: Codable, Sendable, Hashable {
     public var chapters: [Chapter]
     public var reasons: [String]
     public var nextEpisode: NextEpisode?
-    /// Intro, recap, credits and preview, where the server knows them (older servers don't
-    /// send any). The player adds what the chapter names say: see `SkipPlan`.
+    /// Intro, recap, credits and preview, where the server knows them. The player adds what the chapter names say: see `SkipPlan`.
     public var segments: [SkipSegment]? = nil
 
     public var duration: TimeInterval { TimeInterval(durationMs) / 1000 }
@@ -398,7 +395,7 @@ public struct PlayResponse: Codable, Sendable, Hashable {
     public var selectedAudio: AudioTrack? { audioTracks.first(where: \.selected) ?? audioTracks.first }
 }
 
-/// What `POST /api/play` answers while the server gets a source ready (HTTP 202). Shown as
+/// What `POST /api/v2/playback-sessions` answers while the server gets a source ready (HTTP 202). Shown as
 /// sent; the request is repeated until it starts.
 public struct PreparingStatus: Codable, Sendable, Hashable {
     public var title: String?
@@ -422,7 +419,7 @@ public struct PreparingStatus: Codable, Sendable, Hashable {
     }
 }
 
-/// What `POST /api/play` answers (HTTP 428) when the server has no media info for the
+/// What `POST /api/v2/playback-sessions` answers (HTTP 428) when the server has no media info for the
 /// file it chose: the server can't read files itself, so the app reads the file's header
 /// from `url`, sends what it found (`StrataClient.reportProbe`) and asks to play again.
 public struct NeedsProbe: Codable, Sendable, Hashable {
@@ -448,7 +445,7 @@ public enum PlayOutcome: Sendable, Hashable {
     case needsProbe(fileId: Int, url: URL)
 }
 
-/// `POST /api/progress` response.
+/// `PUT /api/v2/me/progress/:itemId` response.
 public typealias ProgressResult = WatchProgress
 
 // MARK: - Language names

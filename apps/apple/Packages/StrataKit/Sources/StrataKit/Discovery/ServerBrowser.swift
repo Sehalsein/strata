@@ -9,11 +9,12 @@ public struct DiscoveredServer: Sendable, Hashable, Identifiable {
     /// Bonjour instance name (the server's display name).
     public var name: String
     public var version: String?
-    public var apiVersion: Int?
+    /// The APIs it advertised (TXT `apis`); nil from a server too old for this app.
+    public var apis: [Int]?
     /// Connectable base URL, e.g. `http://192.168.1.20:8420`.
     public var url: URL
 
-    public var isCompatible: Bool { apiVersion.map { $0 == ServerInfo.supportedAPIVersion } ?? true }
+    public var isCompatible: Bool { apis?.contains(ServerInfo.requiredAPI) ?? false }
 }
 
 /// Finds Strata servers advertised over Bonjour (`_strata._tcp`).
@@ -150,7 +151,7 @@ public final class ServerBrowser {
                 id: txt["id"].flatMap { $0.isEmpty ? nil : $0 } ?? name,
                 name: name,
                 version: txt["version"],
-                apiVersion: txt["api"].flatMap(Int.init),
+                apis: txt["apis"]?.split(separator: ",").compactMap { Int($0) },
                 url: url
             )
             publish()

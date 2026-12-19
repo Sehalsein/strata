@@ -43,7 +43,6 @@ final class TitleRefTests: XCTestCase {
         let items = try cards(#"{"items":[{"ref":"\#(frierenId)","type":"show","title":"Frieren","available":[]}]}"#)
         let card = try XCTUnwrap(items.first)
         XCTAssertEqual(card.ref, TitleRef(id: frierenId, type: .show))
-        XCTAssertNil(card.tmdbId)
         XCTAssertEqual(card.id, "show:\(frierenId)")
     }
 
@@ -53,27 +52,19 @@ final class TitleRefTests: XCTestCase {
         try JSONDecoder().decode(ItemsResponse<TitleCard>.self, from: Data(json.utf8)).items
     }
 
-    func testCardWithRefAndNoTmdbId() throws {
-        let items = try cards(#"{"items":[{"ref":"anilist:show:154587","type":"show","title":"Frieren","available":[]}]}"#)
-        let card = try XCTUnwrap(items.first)
-        XCTAssertEqual(card.ref, TitleRef(id: "anilist:show:154587", type: .show))
-        XCTAssertNil(card.tmdbId)
-        XCTAssertEqual(card.id, "anilist:show:154587")
-        XCTAssertEqual(card.playbackTarget, nil, "a show card without an episode opens its page")
-    }
-
-    func testCardFromAnOlderServerIsTMDBs() throws {
-        let card = try XCTUnwrap(try cards(#"{"items":[{"type":"movie","tmdbId":603,"title":"The Matrix","available":[]}]}"#).first)
-        XCTAssertEqual(card.ref, .tmdb(.movie, 603))
-        XCTAssertEqual(card.tmdbId, 603)
-        XCTAssertEqual(card.playbackTarget, .movie(.tmdb(.movie, 603)))
+    func testAShowsCardOpensItsPage() throws {
+        let card = try XCTUnwrap(try cards(#"{"items":[{"ref":"\#(frierenId)","type":"show","title":"Frieren","available":[]}]}"#).first)
+        XCTAssertNil(card.playbackTarget, "without an episode there's nothing to play yet")
+        let movie = try XCTUnwrap(try cards(#"{"items":[{"ref":"\#(TitleRef.bunny.id)","type":"movie","title":"Big Buck Bunny","available":[]}]}"#).first)
+        XCTAssertEqual(movie.playbackTarget, .bunny)
     }
 
     func testContinueCardIdKeepsTheEpisode() throws {
-        let json = #"{"items":[{"ref":"anilist:show:5","type":"show","title":"X","available":[],"episode":{"season":1,"episode":3,"name":"Three"}}]}"#
+        let json = #"{"items":[{"ref":"\#(frierenId)","type":"show","title":"X","available":[],"episode":{"id":"\#(PlaybackTarget.secondID)","season":1,"episode":3,"name":"Three"}}]}"#
         let card = try XCTUnwrap(try cards(json).first)
-        XCTAssertEqual(card.id, "anilist:show:5-s1e3")
-        XCTAssertEqual(card.playbackTarget, .episode(show: TitleRef(id: "anilist:show:5", type: .show), season: 1, episode: 3))
+        XCTAssertEqual(card.id, "show:\(frierenId)-s1e3")
+        XCTAssertEqual(card.playbackTarget, .episode(show: TitleRef(id: frierenId, type: .show), season: 1, episode: 3))
+        XCTAssertEqual(card.playbackTarget?.episodeId, PlaybackTarget.secondID)
     }
 
     /// Broken items are dropped; a title with any id is kept (the server decides what's a title).
@@ -85,50 +76,31 @@ final class TitleRefTests: XCTestCase {
           {"type":"show","title":"No id at all","available":[]},
           {"title":"Not a card"},
           "nonsense",
-          {"ref":"tmdb:movie:603","tmdbId":603,"type":"movie","title":"Kept","available":[]},
+          {"ref":"tmdb:movie:603","type":"movie","title":"Kept","available":[]},
           {"ref":"anilist:movie:21519","type":"movie","title":"Also kept","available":[]}
         ]}
         """
         XCTAssertEqual(try cards(json).map(\.title), ["Unknown source", "Any id", "Kept", "Also kept"])
 
-        let shelves = try JSONDecoder().decode(ShelvesResponse.self, from: Data("""
-        {"shelves":[{"id":"a","title":"A","kind":"titles","items":[
+        let shelves = try JSONDecoder().decode(ItemsResponse<Shelf>.self, from: Data("""
+        {"items":[{"key":"a","title":"A","kind":"titles","items":[
           {"ref":"imdb:movie:1","type":"movie","title":"Gone","available":[]},
           {"ref":"anilist:show:2","type":"show","title":"Here","available":[]}]}]}
-        """.utf8)).shelves
+        """.utf8)).items
         XCTAssertEqual(shelves.first?.items.map(\.title), ["Gone", "Here"])
     }
 
-    func testCalendarByRef() throws {
-        let json = """
-        {"items":[
-          {"ref":"anilist:show:154587","title":"Frieren","season":null,"episode":32,"airDate":"2026-11-07","available":false},
-          {"tmdbId":2,"title":"Older server","season":2,"episode":3,"airDate":"2026-11-03","available":true},
-          {"ref":"imdb:show:3","title":"Unknown","episode":1,"airDate":"2026-11-03","available":true}
-        ]}
-        """
-        let items = try JSONDecoder().decode(ItemsResponse<CalendarEpisode>.self, from: Data(json.utf8)).items
-        XCTAssertEqual(items.map(\.ref), [TitleRef(id: "anilist:show:154587", type: .show), .tmdb(.show, 2), TitleRef(id: "imdb:show:3", type: .show)])
-        XCTAssertNil(items[0].tmdbId)
-        XCTAssertEqual(items[0].id, "anilist:show:154587-x-32-2026-11-07")
-    }
-
-    func testShowPageByRefWithOtherSeasons() throws {
+    func testShowPageWithOtherSeasons() throws {
         var show = try JSONSerialization.jsonObject(with: Fixture.data("show")) as! [String: Any]
-        show["ref"] = "anilist:show:154587"
-        show.removeValue(forKey: "tmdbId")
-        show["related"] = [["ref": "anilist:show:182255", "type": "show", "title": "Season 2", "available": []],
-                           ["ref": "imdb:show:1", "type": "show", "title": "Unknown", "available": []]]
+        show["related"] = [["ref": frierenId, "type": "show", "title": "Season 2", "available": []],
+                           ["type": "show", "title": "No id", "available": []]]
         let detail = try JSONDecoder().decode(ShowDetail.self, from: JSONSerialization.data(withJSONObject: show))
-        XCTAssertEqual(detail.ref, TitleRef(id: "anilist:show:154587", type: .show))
-        XCTAssertNil(detail.tmdbId)
-        XCTAssertEqual(detail.related.map(\.title), ["Season 2", "Unknown"])
-        XCTAssertEqual(detail.upNextTarget?.title, detail.ref)
-
-        let old = try Fixture.decode(ShowDetail.self, "show")
-        XCTAssertEqual(old.ref, .tmdb(.show, 9001))
-        XCTAssertEqual(old.related, [], "older servers send no related titles")
-        XCTAssertEqual(try Fixture.decode(MovieDetail.self, "movie").target, .movie(.tmdb(.movie, 10378)))
+        XCTAssertEqual(detail.ref, .testShow)
+        XCTAssertEqual(detail.related.map(\.title), ["Season 2"])
+        XCTAssertEqual(detail.upNextTarget, .pilot)
+        XCTAssertEqual(detail.upNextTarget?.episodeId, PlaybackTarget.pilotID)
+        XCTAssertEqual(try Fixture.decode(ShowDetail.self, "show").related, [], "none sent")
+        XCTAssertEqual(try Fixture.decode(MovieDetail.self, "movie").target, .bunny)
     }
 
     // MARK: - Playback targets
@@ -141,11 +113,19 @@ final class TitleRefTests: XCTestCase {
     }
 
     func testTargetRoundTrips() throws {
-        for target in [PlaybackTarget.movie(.tmdb(.movie, 603)),
+        for target in [PlaybackTarget.bunny, .second,
                        .episode(show: TitleRef(id: "anilist:show:154587", type: .show), season: 1, episode: 28)] {
-            let data = try JSONEncoder().encode(target)
-            XCTAssertEqual(try JSONDecoder().decode(PlaybackTarget.self, from: data), target)
+            let back = try JSONDecoder().decode(PlaybackTarget.self, from: JSONEncoder().encode(target))
+            XCTAssertEqual(back, target)
+            XCTAssertEqual(back.episodeId, target.episodeId, "a download kept on this device knows its episode offline")
         }
+    }
+
+    /// The same episode is the same target, whether or not its id came with it.
+    func testTargetIsTheSameWithOrWithoutItsEpisodesId() {
+        let bare = PlaybackTarget.episode(show: .testShow, season: 1, episode: 2)
+        XCTAssertEqual(bare, .second)
+        XCTAssertEqual(Set([bare, .second]).count, 1)
     }
 
     func testDownloadKeptBeforeRefsStillMatches() throws {
@@ -165,134 +145,80 @@ final class TitleRefTests: XCTestCase {
         let queue = ProgressQueue(url: url)
         let kept = await queue.isEmpty
         XCTAssertFalse(kept)
-        StubProtocol.reset { _ in .fixture("progress") }
+        StubProtocol.reset { req in
+            req.url?.path == "/api/v2/lookup" ? .json(200, ["ref": TitleRef.bunny.id, "type": "movie", "itemId": TitleRef.bunny.id]) : .fixture("progress")
+        }
         await queue.flush(client: StrataClient(baseURL: URL(string: "http://strata.test:8420")!, token: "tok", session: StubProtocol.session(), cacheTTL: 0), signInID: "me")
-        XCTAssertEqual(StubProtocol.recorded.first?.jsonBody?["tmdbId"] as? Int, 42)
+        XCTAssertEqual(StubProtocol.recorded.map { $0.url!.path + ($0.url!.query.map { "?\($0)" } ?? "") },
+                       ["/api/v2/lookup?ref=tmdb:movie:42", "/api/v2/me/progress/\(TitleRef.bunny.id)"])
         let sent = await queue.isEmpty
         XCTAssertTrue(sent)
     }
 }
 
-final class TitleRefClientTests: XCTestCase {
-    private let base = URL(string: "http://strata.test:8420")!
-    private let frieren = TitleRef(id: "anilist:show:154587", type: .show)
+/// Links, Shortcuts and downloads kept by older versions name titles by their source
+/// ("tmdb:show:9001"): the server says what they are in its catalogue.
+final class LegacyRefClientTests: XCTestCase {
+    private let old = TitleRef.tmdb(.show, 9001)
     private func client(ttl: TimeInterval = 0) -> StrataClient {
-        StrataClient(baseURL: base, token: "tok", session: StubProtocol.session(), cacheTTL: ttl)
+        StrataClient(baseURL: URL(string: "http://strata.test:8420")!, token: "tok", session: StubProtocol.session(), cacheTTL: ttl)
+    }
+    private var requests: [String] {
+        StubProtocol.recorded.map { "\($0.httpMethod!) \($0.url!.path)" + ($0.url!.query.map { "?\($0)" } ?? "") }
     }
 
-    func testEveryRequestSaysItKnowsRefs() async throws {
-        StubProtocol.reset { req in req.url?.path == "/api/home" ? .fixture("home") : .fixture("info") }
-        _ = try await client().info()
-        _ = try await client().home()
-        XCTAssertEqual(StubProtocol.recorded.count, 2)
-        for req in StubProtocol.recorded { XCTAssertEqual(req.value(forHTTPHeaderField: "X-Strata-Refs"), "2") }
-    }
-
-    func testTMDBTitlesSendTheFieldsEveryServerReads() async throws {
+    private func stub() {
         StubProtocol.reset { req in
-            switch req.url?.path {
-            case "/api/progress": .fixture("progress")
-            case "/api/play": .fixture("play_direct")
-            default: .json(200, ["ok": true])
+            let path = req.url!.path
+            if path == "/api/v2/lookup" {
+                let episode: Any = req.url!.query!.contains("episode=2") ? PlaybackTarget.secondID : NSNull()
+                return .json(200, ["ref": TitleRef.testShow.id, "type": "show", "itemId": episode])
             }
+            if path.contains("/seasons/") { return .fixture("season") }
+            if path.contains("/titles/") { return .fixture("show") }
+            if path.contains("/progress/") { return .fixture("progress") }
+            return .noContent
         }
-        let c = client()
-        let episode = PlaybackTarget.episode(show: .tmdb(.show, 9001), season: 1, episode: 2)
-        _ = try await c.play(episode)
-        try await c.reportProgress(episode, positionMs: 1, durationMs: 2)
-        try await c.setWatched(episode, true)
-        try await c.setWatchlist(.tmdb(.show, 9001), true)
-        try await c.hideFromContinue(.tmdb(.show, 9001))
-        let reqs = StubProtocol.recorded
-        for body in reqs.prefix(3).map(\.jsonBody) {
-            XCTAssertEqual(body?["mediaType"] as? String, "episode")
-            XCTAssertEqual(body?["tmdbId"] as? Int, 9001)
-            XCTAssertEqual(body?["season"] as? Int, 1)
-            XCTAssertEqual(body?["episode"] as? Int, 2)
-            XCTAssertNil(body?["ref"])
-        }
-        XCTAssertEqual(reqs[3].jsonBody?["type"] as? String, "show")
-        XCTAssertEqual(reqs[3].jsonBody?["tmdbId"] as? Int, 9001)
-        XCTAssertNil(reqs[3].jsonBody?["ref"])
-        XCTAssertEqual(reqs[4].url?.path, "/api/continue/show/9001")
     }
 
-    func testOtherSourcesSendTheirRef() async throws {
-        StubProtocol.reset { req in
-            switch req.url?.path {
-            case "/api/progress": .fixture("progress")
-            case "/api/play": .fixture("play_direct")
-            case "/api/sources": .fixture("sources")
-            default: .json(200, ["ok": true])
-            }
-        }
-        let c = client()
-        let episode = PlaybackTarget.episode(show: frieren, season: 1, episode: 2)
-        _ = try await c.play(episode, candidateId: "file:1")
-        try await c.reportProgress(episode, positionMs: 1, durationMs: 2, sessionId: "s")
-        try await c.setWatched(episode, false)
-        try await c.setWatchlist(frieren, true)
-        try await c.hideFromContinue(frieren)
-        _ = try await c.sources(episode)
-        let reqs = StubProtocol.recorded
-        for body in reqs.prefix(3).map(\.jsonBody) {
-            XCTAssertEqual(body?["ref"] as? String, "anilist:show:154587")
-            XCTAssertEqual(body?["season"] as? Int, 1)
-            XCTAssertEqual(body?["episode"] as? Int, 2)
-            XCTAssertNil(body?["tmdbId"])
-            XCTAssertNil(body?["mediaType"])
-        }
-        XCTAssertEqual(reqs[0].jsonBody?["candidateId"] as? String, "file:1")
-        XCTAssertEqual(reqs[1].jsonBody?["sessionId"] as? String, "s")
-        XCTAssertEqual(reqs[2].jsonBody?["watched"] as? Bool, false)
-        XCTAssertEqual(reqs[3].jsonBody?.keys.sorted(), ["on", "ref"])
-        XCTAssertEqual(reqs[3].jsonBody?["ref"] as? String, "anilist:show:154587")
-        XCTAssertEqual(reqs[4].httpMethod, "DELETE")
-        XCTAssertEqual(reqs[4].url?.path, "/api/continue/anilist:show:154587")
-        XCTAssertEqual(reqs[5].url?.query, "ref=anilist:show:154587&season=1&episode=2")
-    }
-
-    func testTitlePagesByRefFallBackToTheOldRoutes() async throws {
-        // A server from before refs: only the old routes.
-        StubProtocol.reset { req in
-            switch req.url?.path {
-            case "/api/titles/show/9001": .fixture("show")
-            case "/api/titles/show/9001/seasons/1": .fixture("season")
-            default: .fixture("error_404", status: 404)
-            }
-        }
-        let c = client()
-        let show = try await c.show(.tmdb(.show, 9001))
-        XCTAssertEqual(show.ref, .tmdb(.show, 9001))
-        _ = try await c.season(show: .tmdb(.show, 9001), 1)
-        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path), [
-            "/api/titles/tmdb:show:9001", "/api/titles/show/9001",
-            "/api/titles/tmdb:show:9001/seasons/1", "/api/titles/show/9001/seasons/1",
-        ])
-
-        // Nothing to fall back to for other sources.
-        StubProtocol.reset { _ in .fixture("error_404", status: 404) }
-        do { _ = try await c.show(frieren); XCTFail("expected 404") } catch let e as StrataError { XCTAssertTrue(e.isNotFound) }
-        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path), ["/api/titles/anilist:show:154587"])
-    }
-
-    func testChangesDropTheTitleWhereverItWasKept() async throws {
-        StubProtocol.reset { req in
-            switch req.url?.path {
-            case "/api/progress": .fixture("progress")
-            case "/api/titles/tmdb:show:9001": .fixture("error_404", status: 404)
-            default: .fixture("show")
-            }
-        }
+    func testAnOldRefIsLookedUpOnce() async throws {
+        stub()
         let c = client(ttl: 60)
-        _ = try await c.show(.tmdb(.show, 9001)) // kept under the old route
-        _ = try await c.show(frieren)
-        try await c.reportProgress(.episode(show: .tmdb(.show, 9001), season: 1, episode: 1), positionMs: 1, durationMs: 2)
-        try await c.reportProgress(.episode(show: frieren, season: 1, episode: 1), positionMs: 1, durationMs: 2)
-        _ = try await c.show(.tmdb(.show, 9001))
-        _ = try await c.show(frieren)
-        XCTAssertEqual(StubProtocol.recorded.map(\.url!.path).suffix(3), [
-            "/api/titles/tmdb:show:9001", "/api/titles/show/9001", "/api/titles/anilist:show:154587",
+        let show = try await c.show(old)
+        XCTAssertEqual(show.ref, .testShow, "from here on it's known by its catalogue id")
+        _ = try await c.season(show: old, 1)
+        try await c.setWatchlist(old, true)
+        XCTAssertEqual(requests, [
+            "GET /api/v2/lookup?ref=tmdb:show:9001",
+            "GET /api/v2/titles/\(TitleRef.testShow.id)",
+            "GET /api/v2/titles/\(TitleRef.testShow.id)/seasons/1",
+            "PUT /api/v2/me/watchlist/\(TitleRef.testShow.id)",
         ])
+        // Adding it to My List dropped the page that was kept under its catalogue id.
+        _ = try await c.show(.testShow)
+        XCTAssertEqual(requests.last, "GET /api/v2/titles/\(TitleRef.testShow.id)")
+        XCTAssertEqual(requests.count, 5)
+    }
+
+    func testAnEpisodeWithoutItsIdIsLookedUp() async throws {
+        stub()
+        try await client().reportProgress(.episode(show: old, season: 1, episode: 2), positionMs: 1, durationMs: 2)
+        // One from the catalogue, whose episode id wasn't kept with it.
+        try await client().setWatched(.episode(show: .testShow, season: 1, episode: 2), true)
+        XCTAssertEqual(requests, [
+            "GET /api/v2/lookup?ref=tmdb:show:9001&season=1&episode=2",
+            "PUT /api/v2/me/progress/\(PlaybackTarget.secondID)",
+            "GET /api/v2/lookup?ref=\(TitleRef.testShow.id)&season=1&episode=2",
+            "PUT /api/v2/me/watched/\(PlaybackTarget.secondID)",
+        ])
+    }
+
+    func testAnEpisodeTheCatalogueHasntGot() async throws {
+        stub()
+        do {
+            try await client().setWatched(.episode(show: old, season: 1, episode: 9), true)
+            XCTFail("expected 404")
+        } catch let e as StrataError { XCTAssertTrue(e.isNotFound) }
+        XCTAssertEqual(requests, ["GET /api/v2/lookup?ref=tmdb:show:9001&season=1&episode=9"])
     }
 }

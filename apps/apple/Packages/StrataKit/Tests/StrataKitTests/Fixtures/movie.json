@@ -1,6 +1,6 @@
 {
+  "ref": "01938c4e-0000-7000-8000-000000010378",
   "type": "movie",
-  "tmdbId": 10378,
   "imdbId": "tt1254207",
   "title": "Big Buck Bunny",
   "tagline": null,
@@ -47,7 +47,7 @@
   "myRating": null,
   "crew": [
     {
-      "id": 7,
+      "id": "01938c4e-0000-7000-8000-000000500007",
       "name": "Director Name",
       "character": "Director",
       "profileUrl": null
