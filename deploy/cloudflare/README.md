@@ -73,7 +73,7 @@ Set secrets with `npx wrangler secret put <NAME>`. Plain vars live in `wrangler.
 | `STRATA_OPERATOR`, `STRATA_PRIVACY_CONTACT` | Secrets | The privacy page |
 | `STRATA_ADMIN_EMAILS` | Secret | Emails whose accounts run the server (comma-separated) |
 | `SENTRY_DSN` | Secret | Error reports |
-| `ANILIST_RELAY_URL`, `ANILIST_RELAY_SECRET` | Secrets | Reaching AniList (see [anilist-relay](../anilist-relay/README.md)) |
+| `STRATA_RELAY_URL`, `STRATA_RELAY_SECRET` | Secrets | Reaching AniList, Torrentio and the add-ons that turn Cloudflare away (see [relay](../relay/README.md)) |
 
 Setting up Google, Resend email and the privacy page works the same as for Docker: see [deploy/cloud](../cloud/README.md#sign-in-with-google-and-passkeys). Google and passkeys stay off unless set up, and the sign-in page only shows what's on.
 

@@ -16,7 +16,7 @@ function anilistAt() {
     asked.push(variables.id!);
     return Response.json({ data: { Media: { id: variables.id, title: { romaji: `Entry ${variables.id}` } } } });
   }) as unknown as typeof fetch;
-  return { asked, client: new Anilist(null, fetchImpl, undefined, anilistLane(30)) };
+  return { asked, client: new Anilist(null, fetchImpl, anilistLane(30)) };
 }
 
 test("AniList's lane serves a request someone is waiting for before the background work queued", async () => {
