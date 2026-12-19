@@ -16,9 +16,10 @@
     // The demo used to run in a container.
     { "tag": "v2", "deleted_classes": ["StrataDemo", "Gate"], "new_sqlite_classes": ["DemoRecord"] }
   ],
-  // Per address and Cloudflare location.
+  // Per address and Cloudflare location. Workers in one account that use the same
+  // namespace_id share its counts: 4102 is the cloud server's (deploy/cloudflare), 4110 the docs'.
   "ratelimits": [
     { "name": "REQUESTS", "namespace_id": "4101", "simple": { "limit": 300, "period": 60 } },
-    { "name": "SIGN_INS", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
+    { "name": "SIGN_INS", "namespace_id": "4103", "simple": { "limit": 10, "period": 60 } }
   ]
 }
