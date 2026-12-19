@@ -127,11 +127,13 @@ export class CatalogServiceV2 extends CatalogService {
   /**
    * Everyone's rails (GENERAL_RAILS and the Anime tab's AniList lists) for the job, in the
    * service's region: the ones `want` asks for, each put together as v1's pages put it
-   * together, in full (See all's longer lists too). One whose source failed is null.
+   * together, in full (See all's longer lists too). One whose source failed is null. Waits
+   * for the anime id list, unless told it's `late`: anime is then told by TMDB's language
+   * and genre alone.
    */
-  async buildGeneralRails(want: (key: string) => boolean): Promise<BuiltRail[]> {
+  async buildGeneralRails(want: (key: string) => boolean, late = false): Promise<BuiltRail[]> {
     const region = this.settings().region;
-    await this.anime?.ids.ready().catch(() => {});
+    if (!late) await this.anime?.ids.ready().catch(() => {});
     const film = (i: TmdbListItem) => !this.isAnimeItem("movie", i);
     const show = (i: TmdbListItem) => !this.isAnimeItem("show", i);
     const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
@@ -216,7 +218,8 @@ export class CatalogServiceV2 extends CatalogService {
    *
    * With `animeWaitMs` (Home), anime rails not built by then are left out this time: each
    * title new to the catalogue waits its turn at AniList. They're still put together in
-   * full, in the background, and kept for next time.
+   * full, in the background, and kept for next time. The other rails don't wait longer than
+   * that for the anime id list either (`buildBeforeAnimeList`).
    */
   private async kept(keys: string[], owner?: string, animeWaitMs?: number): Promise<Map<string, FastRail>> {
     const read = await this.fastTmdb.rails(keys, owner);
@@ -227,13 +230,14 @@ export class CatalogServiceV2 extends CatalogService {
     const people = new Set(keys.filter((k) => k.startsWith("user:") && due(k)).map((k) => k.split(":")[1]!));
     if (owner && due(`${userRailPrefix(owner)}forYou`)) people.add(owner);
     if (!general.length && !people.size) return read;
-    const build = (rails: string[]) => (rails.length ? [missingRails.get(`general:${rails.join(",")}`, () => this.buildMissing(rails, () => this.buildGeneralRails((k) => rails.includes(k))))] : []);
+    const inFull = (rails: string[]) => this.buildMissing(rails, () => this.buildGeneralRails((k) => rails.includes(k)));
+    const build = (rails: string[], how = inFull) => (rails.length ? [missingRails.get(`general:${rails.join(",")}`, () => how(rails))] : []);
     const isAnime = (key: string) => key.startsWith("anime:");
     const builds = [
       ...(animeWaitMs === undefined
         ? build(general)
         : [
-            ...build(general.filter((k) => !isAnime(k))),
+            ...build(general.filter((k) => !isAnime(k)), (rails) => this.buildBeforeAnimeList(rails, animeWaitMs)),
             ...build(general.filter(isAnime)).map((work) => {
               runtime.background(work);
               return Promise.race([work, runtime.sleep(animeWaitMs).then(() => false)]);
@@ -243,6 +247,26 @@ export class CatalogServiceV2 extends CatalogService {
     ];
     const kept = await Promise.all(builds);
     return kept.some(Boolean) ? this.fastTmdb.rails(keys, owner) : read;
+  }
+
+  /**
+   * Home's rails that aren't anime: the anime id list only says what to leave out of them,
+   * so they wait `waitMs` for it at most. Put together without it, they're put together
+   * again in the background once it's in, rather than standing as they are until the job.
+   */
+  private async buildBeforeAnimeList(rails: string[], waitMs: number): Promise<boolean> {
+    const ids = this.anime?.ids;
+    const late = !!ids && !(await ids.readyWithin(waitMs));
+    const want = (key: string) => rails.includes(key);
+    const kept = await this.buildMissing(rails, () => this.buildGeneralRails(want, late));
+    if (ids && late) {
+      const again = async () => {
+        await ids.ready().catch(() => {});
+        if (ids.size) await this.buildMissing(rails, () => this.buildGeneralRails(want));
+      };
+      runtime.background(again());
+    }
+    return kept;
   }
 
   /**
