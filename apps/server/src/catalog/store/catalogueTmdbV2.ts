@@ -100,6 +100,7 @@ export class CatalogueTmdbV2 extends CatalogueTmdb {
   private async built(id: string, found: FastTitle): Promise<CatalogueTitle> {
     const language = this.language;
     const { rows, tmdbId } = found;
+    this.reader.importer.detailsRead(id, rows.t.detailsAt);
     const seasonNames = rows.t.kind === "show" && !english(language) ? await this.reader.seasonNames(tmdbId ? this : undefined, id, tmdbId, language) : new Map();
     const built = { ...assembleTitle({ ...rows, seasonNames }, tmdbId, language), strata_id: id } as CatalogueTitle;
     return this.localGenres(built.media_type === "movie" ? "movie" : "tv", built);
@@ -248,6 +249,7 @@ export class CatalogueTmdbV2 extends CatalogueTmdb {
       const showTmdbId = found.showTmdbId;
       this.refresh(`show ${showTmdbId} season ${season}`, () => this.reader.season(this, showTmdbId, season, language));
     }
+    this.reader.importer.detailsRead(id, found.rows.season.detailsAt);
     return assembleSeason({ ...found.rows, local: undefined, names: new Map() });
   }
 

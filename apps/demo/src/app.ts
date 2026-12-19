@@ -309,7 +309,8 @@ export function createDemo({ store, bucket, home = false }: DemoOptions) {
     const answer = (error: string, error_description: string) => c.json({ error, error_description }, 400);
     if (!asked || asked.secret !== secret) return answer("expired_token", "That code has expired.");
     if (asked.status === "pending") return answer("authorization_pending", "Not approved yet.");
-    await store.remove(`code:${code}`);
+    // Once only: of two polls at the same moment, the one that takes the code gets the answer.
+    if (!(await store.remove(`code:${code}`))) return answer("expired_token", "That code has expired.");
     if (asked.status !== "approved") return answer("access_denied", "It was declined.");
     return c.json({ access_token: asked.token, token_type: "Bearer", expires_in: SIGNED_IN_SECONDS });
   });

@@ -210,6 +210,8 @@ const SCORES_WAIT_MS = 1_500;
 const ANIME_LIST_WAIT_MS = 1_500;
 /** How long after the last of a title's details came in it still counts as `unsettled`: a page read just before mustn't pass for whole. */
 const SETTLED_AFTER_MS = 5_000;
+/** How long after a title's or season's details were fetched its scores may still be coming, whichever of the server's instances fetched them: OMDb has 5 seconds a key. */
+const SETTLING_MS = 60_000;
 /** The anime sites a title's fetched from; a TMDB title's, by the animeEntries job. */
 const ANIME_SITES = ["anilist", "kitsu"];
 
@@ -340,7 +342,7 @@ export class CatalogueImporter {
 
   // MARK: - Details that come late
 
-  /** Titles whose fetch didn't wait for all of their details: how many are still to come, and when the last came. */
+  /** Titles whose page may be without details: how many this instance is still waiting for, and until when the page isn't whole for certain. */
   private readonly unsettled = new Map<string, { pending: number; until: number }>();
 
   /**
@@ -352,16 +354,32 @@ export class CatalogueImporter {
     return !!late && (late.pending > 0 || late.until > Date.now());
   }
 
-  /** Work on a title's details carrying on after its page is answered; it doesn't throw. */
-  private comingLate(titleId: string, work: Promise<unknown>) {
+  /**
+   * A title or one of its seasons was read for a page, fetched at `detailsAt`. Its scores are
+   * written after it, maybe by another instance of the server, which only the time tells.
+   */
+  detailsRead(titleId: string, detailsAt: number | null) {
+    const until = (detailsAt ?? 0) + SETTLING_MS;
+    if (until <= Date.now()) return;
+    const late = this.lateOf(titleId);
+    late.until = Math.max(late.until, until);
+  }
+
+  private lateOf(titleId: string) {
     for (const [id, l] of this.unsettled) if (!l.pending && l.until <= Date.now()) this.unsettled.delete(id);
     const late = this.unsettled.get(titleId) ?? { pending: 0, until: 0 };
     this.unsettled.set(titleId, late);
+    return late;
+  }
+
+  /** Work on a title's details carrying on after its page is answered; it doesn't throw. */
+  private comingLate(titleId: string, work: Promise<unknown>) {
+    const late = this.lateOf(titleId);
     late.pending++;
     runtime.background(
       work.then(() => {
         late.pending--;
-        late.until = Date.now() + SETTLED_AFTER_MS;
+        late.until = Math.max(late.until, Date.now() + SETTLED_AFTER_MS);
       }),
     );
   }

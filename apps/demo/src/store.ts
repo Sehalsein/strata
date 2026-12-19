@@ -12,7 +12,8 @@ export interface Store {
   read(id: string): Promise<Fields | null>;
   /** Sets one field, or takes it away (null). Fields are set one by one, so two requests at once can't undo each other. */
   set(id: string, field: string, value: unknown): Promise<void>;
-  remove(id: string): Promise<void>;
+  /** Takes the record away; whether there was one. Of two requests at once, only one is told there was. */
+  remove(id: string): Promise<boolean>;
 }
 
 export class MemoryStore implements Store {
@@ -38,6 +39,6 @@ export class MemoryStore implements Store {
   }
 
   async remove(id: string) {
-    this.records.delete(id);
+    return this.records.delete(id);
   }
 }

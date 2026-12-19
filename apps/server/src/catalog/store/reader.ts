@@ -584,6 +584,7 @@ export class CatalogueReader {
   private async seasonShape(seasonId: string, language: string, tmdb?: Tmdb, showTmdbId?: number): Promise<TmdbSeason> {
     const [season] = await this.db.select().from(seasons).where(eq(seasons.id, seasonId));
     if (!season) throw new TmdbError("That season isn't in the catalog.", 404);
+    this.importer.detailsRead(season.titleId, season.detailsAt);
     if (!english(language) && tmdb && showTmdbId) await this.seasonInLanguage(tmdb, season, showTmdbId, language);
     const [rows, pictures, [local]] = await Promise.all([
       this.db

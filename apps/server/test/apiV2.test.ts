@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { setUp, startTestServer, type TestServer } from "./helpers";
 import { ApiCache, NoApiCache } from "../src/catalog/apiCache";
 import { Omdb } from "../src/catalog/omdb";
 import { rowsOf } from "../src/db";
-import { titleScores } from "../src/db/schema";
+import { seasonScores, titles, titleScores } from "../src/db/schema";
 
 // The v2 API (/api/v2, routes/v2.ts): resources by catalogue id, the method says what's done.
 let server: TestServer;
@@ -87,6 +87,11 @@ describe("titles", () => {
     const { importer } = server.services.catalogue;
     const kept = async (path: string) => (await send("GET", path)).headers.get("Cache-Control");
     const aDay = expect.stringContaining("max-age=86400");
+    // What another of the server's instances knows: only what's in the database.
+    const elsewhere = () => (importer as unknown as { unsettled: Map<string, unknown> }).unsettled.clear();
+    // Everything here was fetched a moment ago.
+    const start = Date.now() + 120_000;
+    setSystemTime(start);
     expect(await kept(`/titles/${show}`)).toEqual(aDay);
 
     let answer!: () => void;
@@ -97,8 +102,17 @@ describe("titles", () => {
     }) as unknown as typeof fetch);
     importer.scoresFrom(async () => [omdb]);
     try {
-      await importer.fromTmdb((await server.household()).tmdb, "show", 9001, { seasons: "none" });
+      const { tmdb } = await server.household();
+      const fetchedAt = async () => (await server.services.db.select({ at: titles.detailsAt }).from(titles).where(eq(titles.id, show)))[0]!.at!;
+      const importing = importer.fromTmdb(tmdb, "show", 9001, { seasons: "none" });
+      // As soon as its details are there to read, before the import stops waiting for the scores.
+      while ((await fetchedAt()) < start) await Bun.sleep(1);
       expect(await kept(`/titles/${show}`)).toBe("private, no-cache");
+      await importing;
+      elsewhere();
+      expect(await kept(`/titles/${show}`)).toBe("private, no-cache");
+      await importer.fromTmdbSeason(tmdb, 9001, 1);
+      elsewhere();
       expect(await kept(`/titles/${show}/seasons/1`)).toBe("private, no-cache");
       expect(await kept(`/titles/${bunny}`)).toEqual(aDay);
 
@@ -107,13 +121,14 @@ describe("titles", () => {
       for (let i = 0; i < 200 && !(await get(`/titles/${show}`)).ratings?.imdb; i++) await Bun.sleep(10);
       expect((await get(`/titles/${show}`)).ratings).toEqual({ imdb: 7.3 });
       expect(await kept(`/titles/${show}`)).toBe("private, no-cache");
-      setSystemTime(Date.now() + 10_000);
+      setSystemTime(Date.now() + 120_000);
       expect(await kept(`/titles/${show}`)).toEqual(aDay);
     } finally {
       setSystemTime();
       answer();
       importer.scoresFrom(async () => []);
       await server.services.db.delete(titleScores);
+      await server.services.db.delete(seasonScores);
     }
   });
 

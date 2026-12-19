@@ -66,6 +66,15 @@ describe("signing in", () => {
     expect((await poll()).body.error).toBe("expired_token");
   });
 
+  test("two polls at the same moment: one gets the token", async () => {
+    const code = (await call("/api/auth/device/code", { json: {}, token: null })).body;
+    await call("/api/auth/device/approve", { json: { userCode: code.user_code } });
+    const poll = () => call("/api/auth/device/token", { json: { device_code: code.device_code }, token: null });
+    const answers = await Promise.all([poll(), poll()]);
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 400]);
+    expect(answers.find((a) => a.status === 400)!.body.error).toBe("expired_token");
+  });
+
   test("a declined code says so", async () => {
     const code = (await call("/api/auth/device/code", { json: {}, token: null })).body;
     await call("/api/auth/device/deny", { json: { userCode: code.user_code } });

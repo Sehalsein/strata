@@ -30,9 +30,12 @@ export class DemoRecord extends DurableObject<Env> {
     else await this.ctx.storage.put(field, value);
   }
 
-  async clear() {
+  /** Whether there was anything. No other request gets in between: the object waits for its storage. */
+  async clear(): Promise<boolean> {
+    const had = (await this.ctx.storage.list({ limit: 1 })).size > 0;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    return had;
   }
 
   override async alarm() {
