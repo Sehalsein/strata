@@ -272,3 +272,15 @@ describe("add-ons that aren't set up", () => {
     expect(called).toBe(false);
   });
 });
+
+describe("busy add-ons", () => {
+  test("a public add-on's rate-limit stand-in is a failure, not an answer", async () => {
+    const fetchImpl = (async () =>
+      json({ streams: [{ name: "[🐢] Comet", description: "ElfHosted public rate-limit exceeded 🐢", url: "https://comet.example/rate-limited.mp4" }] })) as unknown as typeof fetch;
+    await expect(addonStreams(addon({ name: "Comet" }), "series", "tt1:1:1", fetchImpl)).rejects.toThrow("Comet is rate-limiting this server");
+    // A release that only mentions it among others is still a release.
+    const mixed = (async () =>
+      json({ streams: [{ name: "Torrentio", title: "Show.S01E01.1080p.WEB", infoHash: H("a") }, { name: "Note", title: "rate limit info", url: "https://x.example/a.mp4" }] })) as unknown as typeof fetch;
+    expect(await addonStreams(addon(), "series", "tt1:1:1", mixed)).toHaveLength(2);
+  });
+});

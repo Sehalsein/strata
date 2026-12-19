@@ -323,3 +323,33 @@ describe("an add-on's word on what's cached", () => {
     expect((await fallback.releases(target))[0]!.cached).toBe(true);
   });
 });
+
+describe("add-ons' kept answers", () => {
+  test("a new instance reuses an add-on's kept answer; Refresh asks it again", async () => {
+    const { Discovery } = await import("../src/sources/discovery");
+    const { AddonAnswers } = await import("../src/sources/addonAnswers");
+    const { settingsSchema } = await import("../src/settings");
+    const { setResolverForTests } = await import("../src/sources/addons");
+    setResolverForTests(async () => ["93.184.215.14"]);
+    const kept = new Map<string, { fetchedAt: number; json: string }>();
+    const edge = { get: async (k: string) => kept.get(k) ?? null, put: async (k: string, e: { fetchedAt: number; json: string }) => void kept.set(k, e) };
+    let asked = 0;
+    const fetchImpl = (async () => (asked++, Response.json({ streams: [{ name: "[TB+] Comet", title: "Show.S01E01.1080p.WEB", infoHash: "a".repeat(40) }] }))) as unknown as typeof fetch;
+    const ids = { ...catalogueIds({ show: { type: "show", tmdb: 1, imdb: "tt1" } }), airDate: async () => "2012-05-27" };
+    const settings = settingsSchema.parse({ useTorboxSearch: false });
+    const addons = [{ id: "comet", url: "https://comet.example/KEY/manifest.json", name: "Comet", enabled: true, resources: ["stream" as const], idPrefixes: ["tt"], subtitleIdPrefixes: null, catalogs: [], kind: "stremio" as const, configurable: false, allowPrivate: false }];
+    // Each stands for a Worker instance: its own memory, the data center's cache shared.
+    const instance = () => new Discovery(ids, {} as never, () => settings as never, () => null, fetchImpl, () => {}, async () => {}, () => addons, undefined, undefined, new AddonAnswers(edge));
+    const target = { mediaType: "episode" as const, titleId: "show", season: 1, episode: 1 };
+
+    expect((await instance().releases(target)).map((r) => r.hash[0])).toEqual(["a"]);
+    await Bun.sleep(5);
+    expect((await instance().releases(target)).map((r) => r.hash[0])).toEqual(["a"]);
+    expect(asked).toBe(1);
+
+    const refreshed = instance();
+    refreshed.forgetTitle(target);
+    await refreshed.releases(target);
+    expect(asked).toBe(2);
+  });
+});
