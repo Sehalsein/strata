@@ -40,7 +40,7 @@ don't work it out again.
 | Jobs | In-process timers | Cron Triggers on Workers |
 | Updates | Self-update (binaries) | Deploy a new version |
 
-The public demo runs with the profile marked read-only: nobody may change anything in it.
+A profile marked read-only lets nobody change anything.
 
 ## Architecture
 
@@ -772,8 +772,8 @@ aren't queued, and nothing is queued while 20,000 wait.
 - **Mac app** (`apps/macos`): Strata.app runs the server with its own ffmpeg. It is updated
   by installing a new version, not by self-update.
 - **Cloud**: `deploy/cloudflare` (the server Worker, Neon), `deploy/cloud` (the same server
-  as a container), `deploy/cloudflare-demo` (the public demo: a Worker in front of a
-  container), `deploy/landing` (the landing page).
+  as a container), `apps/demo` (the public demo: its own small Worker, which
+  answers `/api/v2` from static data), `deploy/landing` (the landing page).
 - **Portability rules**:
   - OS- and runtime-specific behaviour sits behind small adapters: `#runtime`, service
     install (launchd / systemd), keep-awake (`caffeinate` / no-op), hardware transcoding.

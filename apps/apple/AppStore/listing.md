@@ -80,17 +80,12 @@ so the Sources button doesn't appear there. For review:
 
 iPhone and iPad: type the server address (including https://) on the Connect screen, then
 sign in. Apple TV: choose **Enter Address**, type the address, then sign in.
-The demo server sleeps when idle, so the first connection can take a few seconds. It is
-viewer-only: server settings aren't available to this account.
-
-The demo server is rate limited, per network: about 10 plays and 20 sign-ins an hour,
-60 requests a minute, and a few viewers at once across the whole demo. If the app says to
-try again later, please wait a few minutes. This limit is on our demo server only; a
-user's own server has no such limits.
+The demo is viewer-only: server settings aren't available to this account. It needs
+version 0.8 or later of the app.
 
 ## Screenshots
 
-Generated from the demo server (`apps/server/scripts/demo`), which plays public-domain
+Generated from the demo server (`apps/demo`, run with `--home`), which plays public-domain
 films and shows only. Files go in `AppStore/screenshots/<device>/` (not in git; Apple TV shots come from `testAppStoreScreenshots` in the tvOS UI tests):
 
 | Device | Size | Shots |
