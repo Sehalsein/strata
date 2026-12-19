@@ -19,8 +19,15 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// A cover that opens `route` when tapped: the page grows out of it.
-    func zoomSource(_ route: Route) -> some View { modifier(ZoomSource(route: route, marksOnTap: true)) }
+    /// A cover that opens `route` when tapped: the page grows out of it. On the Apple TV,
+    /// where it's highlighted before it's pressed, its page loads meanwhile.
+    func zoomSource(_ route: Route) -> some View {
+        #if os(tvOS)
+        modifier(PreloadOnFocus(route: route))
+        #else
+        modifier(ZoomSource(route: route, marksOnTap: true))
+        #endif
+    }
 
     /// A view a page grows out of, when it's opened with `id` (`pushRoute(_:zoomFrom:)`).
     func zoomSource(id: UUID) -> some View { modifier(ZoomSource(route: nil, id: id, marksOnTap: false)) }
@@ -53,6 +60,27 @@ private struct ZoomSource: ViewModifier {
         #endif
     }
 }
+
+#if os(tvOS)
+/// Loads the title's page once the cover has been highlighted for a moment (not while
+/// moving past it), so it's there when it's pressed.
+private struct PreloadOnFocus: ViewModifier {
+    @Environment(AppServices.self) private var services
+    let route: Route
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($focused)
+            .task(id: focused) {
+                guard focused, case .title(let ref) = route else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                await services.preload(ref)
+            }
+    }
+}
+#endif
 
 private struct ZoomDestination: ViewModifier {
     @Environment(\.titleZoom) private var zoom

@@ -1,6 +1,6 @@
 {
+  "ref": "01938c4e-0000-7000-8000-000000009001",
   "type": "show",
-  "tmdbId": 9001,
   "imdbId": "tt9000001",
   "title": "Test Show",
   "tagline": null,
@@ -31,6 +31,7 @@
     "local"
   ],
   "upNext": {
+    "id": "01938c4e-0000-7000-8000-000900100101",
     "season": 1,
     "episode": 1,
     "positionMs": 120000

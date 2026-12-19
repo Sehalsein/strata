@@ -37,7 +37,7 @@ import { Tmdb, TmdbError, type PageInfo, type SearchInfo, type TmdbListItem, typ
 import { bestFit, SLOT_RULES, type Slot } from "./artwork";
 import type { CatalogueImporter, TmdbFound } from "./importer";
 import { seasonName } from "./numbering";
-import { FETCHED_LINKS, ownGenres } from "./sources";
+import { awaitsTmdb, FETCHED_LINKS, ownGenres } from "./sources";
 
 const log = logger("catalogue");
 const DAY = 86_400_000;
@@ -111,19 +111,23 @@ export class CatalogueReader {
     return { ...(await this.build(titleId, tmdbId ?? 0, language, tmdbId ? tmdb : undefined)), strata_id: titleId } as CatalogueTitle;
   }
 
-  /** @internal Also FastReader's. */
-  ensureFetched(tmdb: Tmdb | undefined, titleId: string): Promise<boolean> {
+  /**
+   * @internal Also CatalogueTmdbV2's: with `whole`, a title TMDB hasn't been asked about yet
+   * (`awaitsTmdb`) is fetched first too, not only one no site has been.
+   */
+  ensureFetched(tmdb: Tmdb | undefined, titleId: string, { whole = false } = {}): Promise<boolean> {
     return this.once.get(`title:${titleId}`, {
       read: async () => {
         const [row] = await this.db.select({ refreshAfter: titles.refreshAfter }).from(titles).where(eq(titles.id, titleId));
         if (!row) throw new TmdbError("That title isn't in the catalog.", 404);
-        const links = (await this.db.select({ source: titleLinks.source, fetchedAt: titleLinks.fetchedAt }).from(titleLinks).where(eq(titleLinks.titleId, titleId))).filter(
+        const links = (await this.db.select({ source: titleLinks.source, fetchedAt: titleLinks.fetchedAt, refreshAfter: titleLinks.refreshAfter }).from(titleLinks).where(eq(titleLinks.titleId, titleId))).filter(
           (l) => FETCHED_LINKS[l.source],
         );
         // Made by hand, nothing to fetch it from.
         if (!links.length) return { value: true, fresh: true };
         // A stub: its details are fetched before it's shown.
         if (links.every((l) => l.fetchedAt === null)) return undefined;
+        if (whole && tmdb?.configured && links.some(awaitsTmdb)) return undefined;
         return { value: true, fresh: (row.refreshAfter ?? 0) > Date.now() };
       },
       fetch: async () => {
@@ -580,6 +584,7 @@ export class CatalogueReader {
   private async seasonShape(seasonId: string, language: string, tmdb?: Tmdb, showTmdbId?: number): Promise<TmdbSeason> {
     const [season] = await this.db.select().from(seasons).where(eq(seasons.id, seasonId));
     if (!season) throw new TmdbError("That season isn't in the catalog.", 404);
+    this.importer.detailsRead(season.titleId, season.detailsAt);
     if (!english(language) && tmdb && showTmdbId) await this.seasonInLanguage(tmdb, season, showTmdbId, language);
     const [rows, pictures, [local]] = await Promise.all([
       this.db

@@ -36,12 +36,25 @@
   "subtitleTracks": [],
   "chapters": [],
   "segments": [
-    { "kind": "intro", "startMs": 60000, "endMs": 90000 },
-    { "kind": "credits", "startMs": 1300000, "endMs": 1400000 },
-    { "kind": "sponsor", "startMs": 10000, "endMs": 20000 }
+    {
+      "kind": "intro",
+      "startMs": 60000,
+      "endMs": 90000
+    },
+    {
+      "kind": "credits",
+      "startMs": 1300000,
+      "endMs": 1400000
+    },
+    {
+      "kind": "sponsor",
+      "startMs": 10000,
+      "endMs": 20000
+    }
   ],
   "reasons": [],
   "nextEpisode": {
+    "id": "01938c4e-0000-7000-8000-000900100102",
     "season": 1,
     "episode": 2,
     "name": "Second",

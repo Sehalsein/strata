@@ -14,10 +14,10 @@ final class TopShelfTests: XCTestCase {
                                 episode: EpisodeRef(season: 2, episode: 4, name: "Pilot II", stillUrl: still))
         let other = TitleCard(ref: .tmdb(.movie, 1), title: "Trending")
         return [
-            Shelf(id: "featured", title: "Featured", kind: .titles, items: [other]),
-            Shelf(id: "continue", title: "Continue Watching", kind: .continue, items: [movie]),
-            Shelf(id: "nextUp", title: "Up Next", kind: .continue, items: [episode, movie]),
-            Shelf(id: "trendingMovies", title: "Trending", kind: .titles, items: [other]),
+            Shelf(id: Shelf.Key.featured, title: "Featured", kind: .titles, items: [other]),
+            Shelf(id: Shelf.Key.continueWatching, title: "Continue Watching", kind: .continue, items: [movie]),
+            Shelf(id: Shelf.Key.upNext, title: "Up Next", kind: .continue, items: [episode, movie]),
+            Shelf(id: Shelf.Key.trendingMovies, title: "Trending", kind: .titles, items: [other]),
         ]
     }
 
@@ -56,7 +56,7 @@ final class TopShelfTests: XCTestCase {
         var show = TitleCard(ref: .tmdb(.show, 9001), title: "Test Show", backdropUrl: backdrop,
                              episode: EpisodeRef(season: 2, episode: 4, name: "Pilot II", stillUrl: still))
         show.logoUrl = URL(string: "https://img.test/logo.png")
-        let item = try XCTUnwrap(TopShelf.items(from: [Shelf(id: "nextUp", title: "Up Next", kind: .continue, items: [show])]).first)
+        let item = try XCTUnwrap(TopShelf.items(from: [Shelf(id: Shelf.Key.upNext, title: "Up Next", kind: .continue, items: [show])]).first)
         XCTAssertEqual(item.imageURL, backdrop)
         XCTAssertEqual(item.logoURL, show.logoUrl)
         // The art's name follows its images: the same art keeps its file, new art gets a new one.
@@ -72,6 +72,6 @@ final class TopShelfTests: XCTestCase {
 
     func testAtMostTwelveItems() {
         let many = (1...30).map { TitleCard(ref: .tmdb(.movie, $0), title: "M\($0)", positionMs: 60_000, durationMs: 600_000) }
-        XCTAssertEqual(TopShelf.items(from: [Shelf(id: "continue", title: "C", kind: .continue, items: many)]).count, TopShelf.limit)
+        XCTAssertEqual(TopShelf.items(from: [Shelf(id: Shelf.Key.continueWatching, title: "C", kind: .continue, items: many)]).count, TopShelf.limit)
     }
 }

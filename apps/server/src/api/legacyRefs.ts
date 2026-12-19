@@ -3,6 +3,7 @@ import { HTTPException } from "hono/http-exception";
 import { formatLegacyRef, isCatalogueId, parseLegacyRef, type LegacyRef, type TitleRef, type TitleTarget } from "../catalog/ref";
 import type { TitleType } from "../catalog/service";
 import { CatalogueError } from "../catalog/store/errors";
+import type { CatalogueTmdb } from "../catalog/store/reader";
 import { TmdbError } from "../catalog/tmdb";
 import type { Household } from "../household";
 import type { Env } from "./context";
@@ -41,7 +42,7 @@ async function placed<T>(work: Promise<T>): Promise<T> {
 }
 
 /** A title as an app names it: its catalogue id, or a legacy ref (with the ref, to read its seasons by). */
-export async function titleOf(h: Household, text: string): Promise<{ ref: TitleRef; legacy?: LegacyRef }> {
+export async function titleOf(h: Household, text: string, tmdb: CatalogueTmdb = h.tmdb): Promise<{ ref: TitleRef; legacy?: LegacyRef }> {
   if (isCatalogueId(text)) {
     const ref = await h.ids.ref(text);
     if (!ref) throw notListed();
@@ -49,7 +50,7 @@ export async function titleOf(h: Household, text: string): Promise<{ ref: TitleR
   }
   const legacy = parseLegacyRef(text);
   if (!legacy) throw new HTTPException(400, { message: "Invalid title ref" });
-  return { ref: await legacyTitle(h, legacy), legacy };
+  return { ref: await legacyTitle(h, legacy, tmdb), legacy };
 }
 
 /** A TMDB title, as the oldest apps name it. */
@@ -57,8 +58,8 @@ export function tmdbTitle(h: Household, type: TitleType, tmdbId: number): Promis
   return legacyTitle(h, { source: "tmdb", type, id: tmdbId });
 }
 
-async function legacyTitle(h: Household, legacy: LegacyRef): Promise<TitleRef> {
-  const titleId = await placed(legacy.source === "tmdb" ? h.ids.tmdb(h.tmdb, legacy.type, legacy.id) : h.ids.anilist(h.tmdb, legacy.id).then((p) => p.titleId));
+async function legacyTitle(h: Household, legacy: LegacyRef, tmdb: CatalogueTmdb = h.tmdb): Promise<TitleRef> {
+  const titleId = await placed(legacy.source === "tmdb" ? h.ids.tmdb(tmdb, legacy.type, legacy.id) : h.ids.anilist(tmdb, legacy.id).then((p) => p.titleId));
   return (await h.ids.ref(titleId)) ?? { id: titleId, type: legacy.type };
 }
 
@@ -67,12 +68,12 @@ async function legacyTitle(h: Household, legacy: LegacyRef): Promise<TitleRef> {
  * only AniList has as a show whose seasons are its AniList entries, each numbered from 1:
  * the entry for that season is placed, and its episode numbered as the catalogue numbers it.
  */
-export async function targetOf(h: Household, title: { ref: TitleRef; legacy?: LegacyRef }, season?: number, episode?: number): Promise<TitleTarget> {
+export async function targetOf(h: Household, title: { ref: TitleRef; legacy?: LegacyRef }, season?: number, episode?: number, tmdb: CatalogueTmdb = h.tmdb): Promise<TitleTarget> {
   const mediaType = title.ref.type === "movie" ? "movie" : "episode";
   if (mediaType === "movie") return { mediaType, titleId: title.ref.id };
   if (season === undefined || episode === undefined) throw new HTTPException(400, { message: "season and episode are required for episodes" });
   if (title.legacy?.source !== "anilist") return { mediaType, titleId: title.ref.id, season, episode };
-  const at = await anilistSeason(h, title.legacy.id, season);
+  const at = await anilistSeason(h, title.legacy.id, season, tmdb);
   const numbered = await h.ids.placeEpisode(at, episode);
   return { mediaType, titleId: at.titleId, ...numbered };
 }
@@ -85,11 +86,11 @@ export async function legacySeason(h: Household, title: { ref: TitleRef; legacy?
 }
 
 /** The AniList entry for an old app's season `season` of the show `anilistId` is (any of its seasons' ids), placed. */
-async function anilistSeason(h: Household, anilistId: number, season: number) {
+async function anilistSeason(h: Household, anilistId: number, season: number, tmdb: CatalogueTmdb = h.tmdb) {
   const anime = await h.animeIds();
   const entry = anime.seasonEntry(anime.showOf(anilistId).id, season) ?? (season === 1 ? anilistId : undefined);
   if (entry === undefined) throw new HTTPException(404, { message: "That season isn't in the catalogue." });
-  return placed(h.ids.anilist(h.tmdb, entry));
+  return placed(h.ids.anilist(tmdb, entry));
 }
 
 /**

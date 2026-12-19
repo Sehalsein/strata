@@ -15,6 +15,20 @@ enum Fixture {
     }
 }
 
+/// The titles and episodes in the fixtures, by their catalogue ids.
+extension TitleRef {
+    static let bunny = TitleRef(id: "01938c4e-0000-7000-8000-000000010378", type: .movie)
+    static let testShow = TitleRef(id: "01938c4e-0000-7000-8000-000000009001", type: .show)
+}
+
+extension PlaybackTarget {
+    static let pilotID = "01938c4e-0000-7000-8000-000900100101"
+    static let secondID = "01938c4e-0000-7000-8000-000900100102"
+    static let bunny = PlaybackTarget.movie(.bunny)
+    static let pilot = PlaybackTarget.episode(show: .testShow, season: 1, episode: 1, id: pilotID)
+    static let second = PlaybackTarget.episode(show: .testShow, season: 1, episode: 2, id: secondID)
+}
+
 /// URLProtocol stub: tests set `handler` to answer requests.
 final class StubProtocol: URLProtocol, @unchecked Sendable {
     struct Reply {
@@ -85,6 +99,8 @@ extension StubProtocol.Reply {
     static func json(_ status: Int = 200, _ object: Any) -> Self {
         Self(status: status, body: try! JSONSerialization.data(withJSONObject: object))
     }
+
+    static var noContent: Self { Self(status: 204, body: Data()) }
 
     static func fixture(_ name: String, status: Int = 200) -> Self {
         Self(status: status, body: try! Fixture.data(name))

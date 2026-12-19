@@ -135,7 +135,7 @@ struct CalendarView: View {
     }
 
     private func load(force: Bool = false) async {
-        await services.loadCached(force: force, { try await $0.calendarEntries($1) }) { episodes = $0 }
+        await services.loadCached(force: force, { try await $0.calendar($1) }) { episodes = $0 }
         if case .loaded(let list) = episodes { await EpisodeAlerts.schedule(list) }
     }
 
@@ -198,7 +198,7 @@ private struct CalendarRow: View {
             Spacer(minLength: Metrics.space2)
             if entry.hasTime {
                 Text(entry.when.formatted(date: .omitted, time: .shortened))
-                    .font(.stCallout.monospacedDigit()).foregroundStyle(Theme.ink3)
+                    .font(.stCallout.monospacedDigit()).foregroundStyle(Theme.ink3, focused: Theme.ink2)
             }
         }
         .padding(inset)

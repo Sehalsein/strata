@@ -1,0 +1,21 @@
+{
+  "name": "strata-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/serve.ts",
+    "start": "bun src/serve.ts",
+    "dev:worker": "wrangler dev",
+    "deploy": "bash deploy.sh",
+    "snapshot": "bun scripts/snapshot.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "aws4fetch": "1.0.20",
+    "hono": "^4.13.14"
+  },
+  "devDependencies": {
+    "wrangler": "4.156.0"
+  }
+}

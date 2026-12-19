@@ -25,7 +25,7 @@ public struct PlayerInfoPanel: View {
     let onSources: (() -> Void)?
     let onDone: () -> Void
     /// A person in Cast: their page, leaving the player.
-    let onOpenPerson: ((Int) -> Void)?
+    let onOpenPerson: ((String) -> Void)?
     /// An episode in Up Next: plays it.
     let onPlayEpisode: ((EpisodeItem) -> Void)?
     /// A film in More Like This: its page, leaving the player.
@@ -42,7 +42,7 @@ public struct PlayerInfoPanel: View {
     /// `onDone`: back to the controls (iPhone and iPad; the TV's Back button does it there).
     public init(engine: PlayerEngine, client: StrataClient?, onFromBeginning: @escaping () -> Void,
                 onGoToTitle: @escaping () -> Void, onSources: (() -> Void)? = nil, onDone: @escaping () -> Void = {},
-                onOpenPerson: ((Int) -> Void)? = nil, onPlayEpisode: ((EpisodeItem) -> Void)? = nil,
+                onOpenPerson: ((String) -> Void)? = nil, onPlayEpisode: ((EpisodeItem) -> Void)? = nil,
                 onOpenTitle: ((TitleCard) -> Void)? = nil) {
         self.engine = engine
         self.client = client
@@ -298,7 +298,7 @@ public struct PlayerInfoPanel: View {
     }
 
     private func castItem(_ person: CastMember) -> some View {
-        Button { onOpenPerson?(person.id) } label: {
+        Button { if let id = person.personId { onOpenPerson?(id) } } label: {
             VStack(spacing: Metrics.space2) {
                 RemoteImage(url: person.profileUrl, maxPixel: Int(avatarSize * 3)) {
                     Color.white.opacity(0.15).overlay {

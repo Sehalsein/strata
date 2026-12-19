@@ -154,7 +154,7 @@ final class TVFocusTests: XCTestCase {
         snapshot("person-02-credits")
     }
 
-    /// App Store screenshots from the demo server (apps/server/scripts/demo). Runs only with
+    /// App Store screenshots from the demo server (apps/demo, run with --home). Runs only with
     /// TEST_RUNNER_STRATA_DEMO_SERVER=<address>, on a fresh simulator, and writes to
     /// TEST_RUNNER_STRATA_SHOTS.
     func testAppStoreScreenshots() throws {

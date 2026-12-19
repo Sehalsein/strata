@@ -6,19 +6,11 @@ import StrataPlayerUI
 struct HomeView: View {
     @Environment(AppServices.self) private var services
     @Environment(\.showsSidebar) private var showsSidebar
-    /// The rails that are the same for everyone, kept on this device (see `loadCached`).
-    @State private var catalog: Loadable<[Shelf]> = .loading
-    /// Continue Watching, Up Next and My List: asked for on every visit, never kept.
-    @State private var mine: [Shelf] = []
-    /// Set when the profile's rails couldn't be refreshed; the last good ones stay up.
-    @State private var mineFailed = false
-    @State private var upcoming: [CalendarEpisode] = []
-
-    /// The hero, then the account's rails, then the catalog's.
-    private var shelves: Loadable<[Shelf]> {
-        guard case .loaded(let list) = catalog else { return catalog }
-        return .loaded(list.filter { $0.id == "featured" } + mine + list.filter { $0.id != "featured" })
-    }
+    /// Home as the server lays it out: the hero, this person's rails, then everyone's.
+    @State private var shelves: Loadable<[Shelf]> = .loading
+    /// Set when Home couldn't be brought up to date; the last good one stays up.
+    @State private var refreshFailed = false
+    @State private var upcoming: [CalendarEntry] = []
 
     var body: some View {
         ScrollView {
@@ -34,15 +26,15 @@ struct HomeView: View {
                     }
                     .frame(minHeight: 400)
                 case .loaded(let list):
-                    if let featured = list.first(where: { $0.id == "featured" }), !featured.items.isEmpty {
+                    if let featured = list.first(where: \.isHero), !featured.items.isEmpty {
                         HeroCarousel(cards: featured.items, watchlist: watchlistKeys(list), takesLaunchFocus: true)
                     } else {
                         #if os(tvOS)
                         Color.clear.frame(height: 120) // clear the sidebar button when there's no hero
                         #endif
                     }
-                    if mineFailed {
-                        RailsRefreshFailedRow { Task { await loadMine() } }
+                    if refreshFailed {
+                        RailsRefreshFailedRow { Task { await load(force: true) } }
                     }
                     if list.isEmpty {
                         MessageView(systemImage: "film.stack", title: String(localized: "Nothing here yet", bundle: .module),
@@ -50,7 +42,7 @@ struct HomeView: View {
                             .frame(minHeight: 400)
                     }
                     ForEach(Self.rails(list)) { shelf in
-                        ShelfRail(shelf: shelf)
+                        ShelfRail(shelf: shelf, ranked: Self.ranked.contains(shelf.id))
                         // What's airing soon for shows on My List, after the list itself.
                         if shelf.id == Self.comingUpAfter(list) { ComingUpRail(episodes: upcoming) }
                     }
@@ -90,55 +82,75 @@ struct HomeView: View {
     /// The rails under the hero. Continue Watching and Next Up are one rail, like the TV
     /// app's: what you're partway through, then the next episode of what you finished.
     private static func rails(_ list: [Shelf]) -> [Shelf] {
-        let resume = list.filter { $0.id == "continue" || $0.id == "nextUp" }
-        var rails = list.filter { $0.id != "featured" }
+        let resume = list.filter { $0.id == Shelf.Key.continueWatching || $0.id == Shelf.Key.upNext }
+        var rails = list.filter { !$0.isHero }
         guard let first = rails.firstIndex(where: { resume.map(\.id).contains($0.id) }) else { return rails }
         rails.removeAll { resume.map(\.id).contains($0.id) }
-        rails.insert(Shelf(id: "continue", title: String(localized: "Continue Watching", bundle: .module), kind: .continue, items: resume.flatMap(\.items)), at: first)
+        rails.insert(Shelf(id: Shelf.Key.continueWatching, title: String(localized: "Continue Watching", bundle: .module), kind: .continue, items: resume.flatMap(\.items)), at: first)
         return rails
     }
 
     /// The rail Coming Up follows: My List, else Continue Watching; `nil` puts it first.
     private static func comingUpAfter(_ list: [Shelf]) -> String? {
         let ids = rails(list).map(\.id)
-        return ids.contains("watchlist") ? "watchlist" : ids.contains("continue") ? "continue" : nil
+        return [Shelf.Key.watchlist, Shelf.Key.continueWatching].first(where: ids.contains)
     }
 
+    /// What's trending, ranked: the first ten carry their place, like the TV app's Top 10.
+    private static let ranked: Set<String> = [Shelf.Key.trendingMovies, Shelf.Key.trendingShows, Shelf.Key.trendingAnime]
+
     private func watchlistKeys(_ list: [Shelf]) -> Set<String> {
-        Set(list.first { $0.id == "watchlist" }?.items.map(\.ref.description) ?? [])
+        Set(list.first { $0.id == Shelf.Key.watchlist }?.items.map(\.ref.description) ?? [])
     }
 
     /// Episodes airing from today on; the rail stays hidden if the calendar can't load.
     private func loadUpcoming() async {
         guard let client = services.client, let all = try? await client.calendar() else { return }
         let today = Calendar.current.startOfDay(for: .now)
-        upcoming = Array(all.filter { $0.date >= today }.sorted { $0.date < $1.date }.prefix(20))
+        upcoming = Array(all.filter { $0.kind == "episode" && $0.when >= today }.sorted { $0.when < $1.when }.prefix(20))
     }
 
     private var hasHero: Bool {
         #if os(tvOS)
         true // the sidebar button floats over the page either way
         #else
-        shelves.value?.contains { $0.id == "featured" && !$0.items.isEmpty } ?? false
+        shelves.value?.contains { $0.isHero && !$0.items.isEmpty } ?? false
         #endif
     }
 
-    private func load(force: Bool) async {
-        async let profile: Void = loadMine()
-        await services.loadCached(force: force, { try await $0.homeCatalog($1) }) { catalog = $0 }
-        await profile
-    }
-
-    private func loadMine() async {
-        let result = await services.load({ try await $0.homeProfile() })
+    /// Opens on the Home this device kept, then the server's. Only the first time: later, what
+    /// is up is newer than what was kept (`loadMine`).
+    private func load(force: Bool = false) async {
+        if case .loading = shelves, !force, let kept = try? await services.client?.home(.cachedOnly), !kept.isEmpty {
+            shelves = .loaded(kept)
+        }
+        let result = await services.load { try await $0.home(force ? .reload : .fresh) }
         switch result {
         case .loaded(let list):
-            mineFailed = false
-            mine = list
+            refreshFailed = false
+            shelves = result
             // The Apple TV's Top Shelf shows the same Continue Watching and Up Next.
             services.updateTopShelf(list)
         case .failed:
-            mineFailed = true
+            // Kept up while the client still has it: it drops what the server turned down.
+            let stillKept = (try? await services.client?.home(.cachedOnly)) != nil
+            if shelves.value != nil, stillKept { refreshFailed = true } else { shelves = result }
+        case .loading:
+            break
+        }
+    }
+
+    /// This person's rails as they are now, in place of the ones up.
+    private func loadMine() async {
+        guard shelves.value != nil else { return await load() }
+        switch await services.load({ try await $0.myRails() }) {
+        case .loaded(let mine):
+            refreshFailed = false
+            let others = (shelves.value ?? []).filter { !$0.isPersonal }
+            shelves = .loaded(others.filter(\.isHero) + mine + others.filter { !$0.isHero })
+            services.updateTopShelf(mine)
+        case .failed:
+            refreshFailed = true
         case .loading:
             break
         }
@@ -181,12 +193,14 @@ struct PageStack<Content: View>: View {
     }
 }
 
-/// One server shelf as a rail of the right card type. A rail of titles shows the first
-/// `Metrics.railLimit`; the rest (or the bigger list behind it) are behind its title's "›".
+/// One server shelf as a rail of the right card type, as long as the server sent it; the
+/// full list is behind its title's "›".
 struct ShelfRail: View {
     @Environment(AppServices.self) private var services
     @Environment(\.pushRoute) private var pushRoute
     let shelf: Shelf
+    /// The first ten carry their place in big numerals.
+    var ranked = false
 
     var body: some View {
         #if os(tvOS)
@@ -204,18 +218,9 @@ struct ShelfRail: View {
         #endif
     }
 
-    /// A server that sends `seeAll` has cut the rail to the household's length already.
-    private var shown: [TitleCard] {
-        shelf.kind == .continue || shelf.seeAll != nil ? shelf.items : Array(shelf.items.prefix(Metrics.railLimit))
-    }
-
-    /// What's trending, ranked: the first ten carry their place, like the TV app's Top 10.
-    private var ranked: Bool { shelf.kind == .titles && Self.rankedShelves.contains(shelf.id) }
-    private static let rankedShelves: Set<String> = ["trending", "trendingMovies", "trendingShows", "trendingAnime"]
-
     private var rail: some View {
         Rail(shelf.title, link: seeAll) {
-            ForEach(Array(shown.enumerated()), id: \.element.id) { index, card in
+            ForEach(Array(shelf.items.enumerated()), id: \.element.id) { index, card in
                 if shelf.kind == .continue {
                     // The title's own art and logo, not the episode's still: the line says which episode.
                     ContinueCard(id: card.id,
@@ -243,11 +248,7 @@ struct ShelfRail: View {
                     .contextMenu { actions(for: card) }
                 } else {
                     NavigationLink(value: card.route) {
-                        if ranked && index < 10 {
-                            RankedPosterLabel(card: card, rank: index + 1)
-                        } else {
-                            PosterCardLabel(card: card)
-                        }
+                        PosterCardLabel(card: card, rank: ranked && index < 10 ? index + 1 : nil)
                     }
                     .cardButtonStyle()
                     .zoomSource(card.route)
@@ -256,14 +257,10 @@ struct ShelfRail: View {
         }
     }
 
-    /// Where the title's "›" goes: My List (it lives on Home now), the server's full list, or a
-    /// grid of what this shelf has past the rail.
+    /// Where the title's "›" goes: My List's own page, or the rail in full.
     private var seeAll: Route? {
         guard shelf.kind == .titles else { return nil }
-        if shelf.id == "watchlist" { return .myList }
-        if let more = shelf.more { return .animeList(more, shelf.title) }
-        if let path = shelf.seeAll { return .rowList(path, shelf.title) }
-        return shelf.items.count > Metrics.railLimit ? .shelf(shelf) : nil
+        return shelf.id == Shelf.Key.watchlist ? .myList : .rail(shelf.id, shelf.title)
     }
 
     /// "S1 E2 · 26m left" for an episode; the time left for a movie.
@@ -300,23 +297,41 @@ struct PosterCardLabel: View {
     let card: TitleCard
     /// Fixed width in rails; `nil` fills the cell in a grid.
     var width: CGFloat? = Metrics.posterWidth
+    /// Its place in a ranked rail, in big numerals on the art's top left, as the TV app's Top 10.
+    var rank: Int?
+
+    private var rankSize: CGFloat { Metrics.posterWidth * 0.34 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.cardCaptionGap) {
-            // No title on the placeholder: the caption below already names it.
-            ArtworkImage(url: card.posterUrl, aspectRatio: 2 / 3, seed: card.id)
-                .overlay(alignment: .bottomLeading) {
-                    // The server's label ("Episode 12"), on the art.
-                    if let badge = card.badge {
-                        Text(badge)
-                            .font(.stFootnote.weight(.semibold))
-                            .foregroundStyle(Theme.onArtwork)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.55), in: Capsule())
-                            .padding(Metrics.space2)
+            // No title on the placeholder: the caption below already names it. What's on the
+            // art is drawn in it, so on Apple TV it grows and tilts with it in focus.
+            ArtworkImage(url: card.posterUrl, aspectRatio: 2 / 3, seed: card.id) {
+                Color.clear
+                    .overlay(alignment: .topLeading) {
+                        if let rank {
+                            Text(rank, format: .number)
+                                .font(.system(size: rankSize, weight: .heavy))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.onArtwork)
+                                .shadow(color: .black.opacity(0.55), radius: rankSize * 0.15, y: rankSize * 0.04)
+                                .padding(.leading, rankSize * 0.2)
+                                .padding(.top, rankSize * 0.06)
+                        }
                     }
-                }
+                    .overlay(alignment: .bottomLeading) {
+                        // The server's label ("Episode 12").
+                        if let badge = card.badge {
+                            Text(badge)
+                                .font(.stFootnote.weight(.semibold))
+                                .foregroundStyle(Theme.onArtwork)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.55), in: Capsule())
+                                .padding(Metrics.space2)
+                        }
+                    }
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                 // On a person's page the role ("Tony Lip", "Director") says more than the year.
@@ -333,40 +348,16 @@ struct PosterCardLabel: View {
         .contentShape(Rectangle())
         // One element: the title, then what the caption and the badge say.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(card.title)
+        .accessibilityLabel(rank.map { Text("Number \($0), \(card.title)", bundle: .module) } ?? Text(card.title))
         .accessibilityValue([card.role, card.yearText, card.badge, card.providerKinds.first.map { String(localized: "on \($0.label)", bundle: .module) }]
             .compactMap { $0 }.joined(separator: ", "))
-    }
-}
-
-/// A poster in a ranked rail: its place in big numerals on the art's top left, as the TV
-/// app's Top 10.
-struct RankedPosterLabel: View {
-    let card: TitleCard
-    let rank: Int
-
-    private var size: CGFloat { Metrics.posterWidth * 0.34 }
-
-    var body: some View {
-        PosterCardLabel(card: card)
-            .overlay(alignment: .topLeading) {
-                Text(rank, format: .number)
-                    .font(.system(size: size, weight: .heavy))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.onArtwork)
-                    .shadow(color: .black.opacity(0.55), radius: size * 0.15, y: size * 0.04)
-                    .padding(.leading, size * 0.2)
-                    .padding(.top, size * 0.06)
-                    .accessibilityHidden(true)
-            }
-            .accessibilityLabel(Text("Number \(rank), \(card.title)", bundle: .module))
     }
 }
 
 /// Upcoming episodes of shows on My List, soonest first; the title opens the Calendar.
 struct ComingUpRail: View {
     @Environment(\.pushRoute) private var pushRoute
-    let episodes: [CalendarEpisode]
+    let episodes: [CalendarEntry]
 
     var body: some View {
         if !episodes.isEmpty {
@@ -382,16 +373,16 @@ struct ComingUpRail: View {
 }
 
 private struct ComingUpCard: View {
-    let episode: CalendarEpisode
+    let episode: CalendarEntry
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.cardCaptionGap) {
             ArtworkImage(url: episode.backdropUrl, aspectRatio: 16 / 9, seed: episode.ref.description,
                          title: episode.backdropUrl == nil ? episode.title : nil)
             VStack(alignment: .leading, spacing: 2) {
-                Text(when).eyebrowStyle(Calendar.current.isDateInToday(episode.date) ? Theme.accentText : Theme.ink3)
+                Text(when).eyebrowStyle(Calendar.current.isDateInToday(episode.when) ? Theme.accentText : Theme.ink3)
                 Text(episode.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                Text([episode.code, episode.name].compactMap { $0 }.joined(separator: " · "))
+                Text(episode.label)
                     .font(.stFootnote).foregroundStyle(Theme.ink3).lineLimit(1)
             }
         }
@@ -403,11 +394,11 @@ private struct ComingUpCard: View {
     /// "Today 9:00 PM", "Tomorrow", "Friday".
     private var when: String {
         let calendar = Calendar.current
-        let time = episode.hasTime ? " " + episode.date.formatted(date: .omitted, time: .shortened) : ""
-        if calendar.isDateInToday(episode.date) { return String(localized: "Today", bundle: .module) + time }
-        if calendar.isDateInTomorrow(episode.date) { return String(localized: "Tomorrow", bundle: .module) + time }
-        let inWeek = episode.date < calendar.date(byAdding: .day, value: 6, to: calendar.startOfDay(for: .now))!
-        return episode.date.formatted(inWeek ? .dateTime.weekday(.wide) : .dateTime.month(.abbreviated).day())
+        let time = episode.hasTime ? " " + episode.when.formatted(date: .omitted, time: .shortened) : ""
+        if calendar.isDateInToday(episode.when) { return String(localized: "Today", bundle: .module) + time }
+        if calendar.isDateInTomorrow(episode.when) { return String(localized: "Tomorrow", bundle: .module) + time }
+        let inWeek = episode.when < calendar.date(byAdding: .day, value: 6, to: calendar.startOfDay(for: .now))!
+        return episode.when.formatted(inWeek ? .dateTime.weekday(.wide) : .dateTime.month(.abbreviated).day())
     }
 }
 
@@ -428,8 +419,9 @@ struct HeroCarousel: View {
     @MainActor private static var tookLaunchFocus = false
     /// Taps on + not yet reflected in `watchlist`.
     @State private var listed: [String: Bool] = [:]
-    /// What Play does for each title the carousel has shown, once the server has said.
-    @State private var plays: [String: PlayOptions] = [:]
+    /// What Play does for each title the carousel has shown, and the one after, once the
+    /// server has said.
+    @State private var plays = PlayLookups()
     /// Counts your My List taps, for the haptic (not reloads or a failed save).
     @State private var listTaps = 0
     @State private var index = 0
@@ -526,7 +518,6 @@ struct HeroCarousel: View {
                 // After the buttons are in place, so the focus engine can find them.
                 try? await Task.sleep(for: .milliseconds(150))
                 guard visible, services.coordinator.pendingRoute == nil else { return }
-                // Play is the button to start on; until it's known, "+" holds focus for it.
                 if focus == nil {
                     chosen = .play
                     place(available(.play, on: cards[min(index, cards.count - 1)]))
@@ -534,13 +525,16 @@ struct HeroCarousel: View {
             }
             #endif
             .onDisappear { onScreen = false }
-            // Only the title on screen: asking about all of them would send the server
-            // looking for sources for ten titles at once.
-            // After watching, Up Next moves on: ask again.
-            .onChange(of: services.progressRevision) { plays = [:] }
+            // The title on screen, then the next, so its button is there when it comes up.
+            // Not all of them: that would send the server looking for sources for ten
+            // titles at once. After watching, Up Next moves on: ask again.
             .task(id: cards.isEmpty ? nil : "\(cards[min(index, cards.count - 1)].id)|\(services.progressRevision)") {
+                plays.catchUp(to: services.progressRevision)
                 guard !cards.isEmpty else { return }
-                await resolvePlay(cards[min(index, cards.count - 1)])
+                let current = min(index, cards.count - 1)
+                await resolvePlay(cards[current])
+                guard !Task.isCancelled, cards.count > 1 else { return }
+                await resolvePlay(cards[(current + 1) % cards.count], ahead: true)
             }
             // The titles either side's art, so it's there when the carousel moves on.
             .onChange(of: index, initial: true) {
@@ -602,16 +596,12 @@ struct HeroCarousel: View {
         focus = button
     }
 
-    /// Remembers the button you moved to, and puts you back on Play once the title on
-    /// screen turns out to have one.
+    /// Remembers the button you moved to.
     private func trackChoice() -> some View {
         Color.clear
             .onChange(of: focus) { _, new in
                 guard let new else { return }
                 if new == placed { placed = nil } else { chosen = new }
-            }
-            .onChange(of: plays) {
-                if chosen == .play, focus == .add, hasPrimary(cards[min(index, cards.count - 1)]) { place(.play) }
             }
     }
     #elseif os(iOS)
@@ -728,13 +718,8 @@ struct HeroCarousel: View {
     /// button opens the title.
     private func playChoice(_ card: TitleCard) -> PlayChoice? {
         // A movie in the library plays straight away, before the server has been asked.
-        (plays[card.id] ?? TitleActions.libraryPlay(card)).choice
+        (plays.answers[card.id] ?? TitleActions.libraryPlay(card)).choice
     }
-
-    private func hasPlay(_ card: TitleCard) -> Bool { playChoice(card) != nil }
-
-    /// Whether we know what Play does for the title: the library said, or the server answered.
-    private func isResolved(_ card: TitleCard) -> Bool { plays[card.id] != nil || hasPlay(card) }
 
     /// The hero's wide button where there's nothing to play: "Go to Movie ›".
     private func goToLabel(_ card: TitleCard) -> some View {
@@ -746,29 +731,60 @@ struct HeroCarousel: View {
     }
 
     #if os(tvOS)
-    /// The wide button is there: Play, or Go to Movie for a title with nothing to play.
-    private func hasPrimary(_ card: TitleCard) -> Bool { hasPlay(card) || isResolved(card) }
+    private func hasPlay(_ card: TitleCard) -> Bool { playChoice(card) != nil }
+
+    /// The wide button: Go to Movie, which becomes Play once the server has something to
+    /// play. One button whose label changes, there from the start, so focus stays on it.
+    private func primaryButton(_ card: TitleCard) -> some View {
+        let choice = playChoice(card)
+        return Button {
+            if let choice {
+                services.play(choice, title: card.title, artworkURL: card.backdropUrl, logoURL: card.logoUrl)
+            } else {
+                pushRoute(card.route)
+            }
+        } label: {
+            ZStack {
+                if let choice {
+                    Label(choice.label, systemImage: "play.fill")
+                        .font(.buttonLabel(heroControlSize))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, Metrics.space2)
+                } else {
+                    goToLabel(card)
+                }
+            }
+            .frame(minWidth: primaryWidth, minHeight: labelHeight)
+            .animation(.easeInOut(duration: 0.25), value: plays.answers[card.id])
+        }
+        .buttonStyle(.strataGlass)
+        .controlSize(heroControlSize)
+        .tint(Theme.ink)
+        .focused($focus, equals: .play)
+    }
 
     /// Where focus goes on a title for the kind of button you were on: the same, when the
     /// title has it.
     private func available(_ button: HeroButton, on card: TitleCard) -> HeroButton {
         switch button {
-        case .play: hasPrimary(card) ? .play : .add
-        case .info: hasPlay(card) ? .info : (hasPrimary(card) ? .play : .add)
-        case .add, .next: button
+        case .info: hasPlay(card) ? .info : .play
+        case .play, .add, .next: button
         }
     }
     #endif
 
-    /// Asks the server what Play does for the title on screen, unless the library already said.
-    private func resolvePlay(_ card: TitleCard) async {
-        guard plays[card.id] == nil, TitleActions.libraryPlay(card).choice == nil else { return }
-        // A moment on screen first, so swiping past titles doesn't set off lookups.
-        try? await Task.sleep(for: .milliseconds(600))
-        guard !Task.isCancelled else { return }
-        let options = await services.titles.play(card)
-        guard !Task.isCancelled else { return }
-        withAnimation(.easeInOut(duration: 0.25)) { plays[card.id] = options }
+    /// Asks the server what Play does for a title, unless the library already said. One
+    /// you've moved on to has to stay on screen a moment first, so skipping past titles
+    /// doesn't set off a lookup for each.
+    private func resolvePlay(_ card: TitleCard, ahead: Bool = false) async {
+        guard TitleActions.libraryPlay(card).choice == nil else { return }
+        if !ahead, !plays.isEmpty, !plays.hasAsked(card) {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+        }
+        let titles = services.titles
+        await plays.ask(card, keep: { change in withAnimation(.easeInOut(duration: 0.25)) { change() } }) { await titles.play($0) }
     }
 
     private func key(_ card: TitleCard) -> String { card.ref.description }
@@ -811,31 +827,18 @@ struct HeroCarousel: View {
                       meta: meta(card), badges: roomy ? card.badge.map { [$0] } ?? [] : [],
                       overview: roomy ? card.overview : nil, paged: true, featured: true, layers: layers) {
             // Play when the server can play it now; otherwise the wide button opens it.
+            #if os(tvOS)
+            primaryButton(card)
+            #else
             if let choice = playChoice(card) {
                 PlayButton(choice.label, maxWidth: primaryWidth, size: heroControlSize, minHeight: labelHeight) { services.play(choice, title: card.title, artworkURL: card.backdropUrl, logoURL: card.logoUrl) }
-                #if os(tvOS)
-                .focused($focus, equals: .play)
-                #endif
             } else {
-                #if os(tvOS)
-                // Nothing to play (not out yet): once the server has said so, a wide button
-                // to its page in Play's place, so focus lands on words rather than bare
-                // icons. Until then, nothing, so it doesn't swap under focus for Play.
-                if isResolved(card) {
-                    NavigationLink(value: card.route) { goToLabel(card) }
-                        .buttonStyle(.strataGlass)
-                        .controlSize(heroControlSize)
-                        .tint(Theme.ink)
-                        .focused($focus, equals: .play)
-                }
-                #else
-                // Nothing to play here: the wide button opens the title instead.
                 Button { pushRoute(card.route) } label: { goToLabel(card) }
                     .buttonStyle(.strataGlass)
                     .controlSize(heroControlSize)
                     .tint(Theme.ink)
-                #endif
             }
+            #endif
             let on = isListed(card)
             // Ink: glass labels take the tint.
             Button { toggleList(card) } label: {

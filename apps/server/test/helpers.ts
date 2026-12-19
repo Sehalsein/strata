@@ -58,7 +58,7 @@ export const fakeTmdb: typeof fetch = (async (input: string | URL | Request) => 
     return json({ id: 990001, title: "Future Film", release_date: "2099-03-01", genres: [], poster_path: "/ff.jpg", credits: { cast: [], crew: [] }, recommendations: { page: 1, results: [], total_pages: 1, total_results: 0 }, videos: { results: [] }, release_dates: { results: [{ iso_3166_1: "US", release_dates: [{ type: 3, certification: "", release_date: "2099-03-01T00:00:00.000Z" }, { type: 4, certification: "", release_date: "2099-05-01T00:00:00.000Z" }] }] } });
   }
   if (path === "/movie/10378") {
-    return json({ id: 10378, imdb_id: "tt1254207", title: "Big Buck Bunny", release_date: "2008-05-30", runtime: 10, genres: [{ id: 16, name: "Animation" }], poster_path: "/bbb.jpg", credits: { cast: [], crew: [] }, recommendations: { page: 1, results: [], total_pages: 1, total_results: 0 }, videos: { results: [
+    return json({ id: 10378, imdb_id: "tt1254207", title: "Big Buck Bunny", release_date: "2008-05-30", vote_average: 6.4, runtime: 10, genres: [{ id: 16, name: "Animation" }], poster_path: "/bbb.jpg", credits: { cast: [], crew: [] }, recommendations: { page: 1, results: [], total_pages: 1, total_results: 0 }, videos: { results: [
       { key: "clip1", site: "YouTube", type: "Clip", name: "Opening", official: true },
       { key: "fan", site: "YouTube", type: "Trailer", name: "Fan trailer", official: false },
       { key: "vimeo1", site: "Vimeo", type: "Trailer", name: "Elsewhere", official: true },

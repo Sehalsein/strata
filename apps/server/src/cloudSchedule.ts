@@ -27,7 +27,9 @@ export const JOB_SCHEDULE: Record<string, JobSchedule> = {
   backupDatabase: { needs: "localState", everyMs: DAY, firstAfterMs: 20 * MINUTE },
   // The bundled database has no autovacuum: without fresh statistics its planner guesses
   // row counts, and the catalogue's reads take the wrong index (Neon analyzes on its own).
-  analyzeDatabase: { needs: "localState", everyMs: 60 * MINUTE, firstAfterMs: 5_000 },
+  // Looked at often, since a new server's catalogue goes from empty to thousands of titles
+  // in its first minutes; only tables that changed enough are analyzed (db/statistics.ts).
+  analyzeDatabase: { needs: "localState", everyMs: MINUTE, firstAfterMs: 5_000 },
   // The daily one runs with a rails run (00:41), while the database is awake for it anyway.
   // TODO(next release): remove pruneCatalogCache with api_cache (v1's TMDB answers). It also
   // drops v2's lists and searches two weeks unused (CatalogueReader.prune): give that a

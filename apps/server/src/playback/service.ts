@@ -127,7 +127,7 @@ export interface PlayResponse {
   segments: SkipSegment[];
   reasons: string[];
   /** For episodes: what Up Next should offer, and whether it can play right away. */
-  nextEpisode: { season: number; episode: number; name: string; stillUrl: string | null; available: boolean } | null;
+  nextEpisode: { id?: string; season: number; episode: number; name: string; stillUrl: string | null; available: boolean } | null;
 }
 
 /** A subtitle track before the server names it for the apps. */
@@ -331,7 +331,7 @@ export class PlaybackService {
       chapters: info.chapters,
       segments,
       reasons: plan.reasons,
-      nextEpisode: next ? { season: next.season, episode: next.episode, name: next.name, stillUrl: next.stillUrl, available: nextInLibrary.length > 0 || this.discovery.available } : null,
+      nextEpisode: next ? { ...(next.id ? { id: next.id } : {}), season: next.season, episode: next.episode, name: next.name, stillUrl: next.stillUrl, available: nextInLibrary.length > 0 || this.discovery.available } : null,
     };
   }
 

@@ -6,7 +6,7 @@ import StrataDesign
 /// they've been in, most popular first.
 struct PersonView: View {
     @Environment(AppServices.self) private var services
-    let personId: Int
+    let personId: String
     @State private var person: Loadable<PersonDetail> = .loading
     @State private var bioExpanded = false
 

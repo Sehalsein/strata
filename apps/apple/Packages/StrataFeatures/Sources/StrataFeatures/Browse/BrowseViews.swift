@@ -2,30 +2,30 @@ import SwiftUI
 import StrataKit
 import StrataDesign
 
-/// Movies or Shows tab: genre chips, then rails for the library and TMDB lists,
-/// or for the chosen genre. Shows, from a server that has its page, are laid out like
-/// the Anime tab: a spotlight, then Trending, Latest Episodes and more.
+/// The Movies, Shows or Anime tab as the server lays it out (a spotlight, then Trending,
+/// Latest Episodes and more), or the rails of the genre chosen.
 struct BrowseView: View {
     @Environment(AppServices.self) private var services
     @Environment(\.pushRoute) private var pushRoute
-    let type: TitleType
-    @State private var lists: [BrowseList: [TitleCard]] = [:]
-    @State private var error: String?
+    let type: BrowseType
+    @State private var page: Loadable<[Shelf]> = .loading
     @State private var genres: [Genre] = []
     @State private var genre: Genre?
     @State private var genreShelves: Loadable<[Shelf]> = .loading
-    /// The server's Shows page; `nil` before it loads, or from an older server.
-    @State private var page: [Shelf]?
 
     /// `genre`: the page opens with that genre chosen, as Search's genre tiles open it.
-    init(type: TitleType, genre: Genre? = nil) {
+    init(type: BrowseType, genre: Genre? = nil) {
         self.type = type
         _genre = State(initialValue: genre)
     }
 
-    /// Movies have what's newly out to rent or buy after Trending, and what's in cinemas last.
-    private var order: [BrowseList] { type == .movie ? [.trending, .latestReleases, .popular, .topRated, .inTheaters] : [.trending, .popular, .topRated] }
-    private var title: String { type == .movie ? String(localized: "Movies", bundle: .module) : String(localized: "Shows", bundle: .module) }
+    private var title: String {
+        switch type {
+        case .movie: String(localized: "Movies", bundle: .module)
+        case .show: String(localized: "Shows", bundle: .module)
+        case .anime: String(localized: "Anime", bundle: .module)
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -45,7 +45,8 @@ struct BrowseView: View {
                         if !genres.isEmpty { GenreMenu(genres: genres, selected: $genre) }
                     }
                 } else if !genres.isEmpty {
-                    // Full width, so down from the hero reaches it (see AnimeView).
+                    // A full-width section: pressing down from the tab bar (or the hero)
+                    // lands here first, rather than on whichever poster sits under it.
                     HStack { GenreMenu(genres: genres, selected: $genre); Spacer() }
                         .padding(.horizontal, Metrics.gutter)
                         .focusSection()
@@ -95,7 +96,7 @@ struct BrowseView: View {
 
     private func loadGenreShelves(force: Bool = false) async {
         guard let genre else { return }
-        await services.loadCached(force: force, { try await $0.genreShelves(type, genreId: genre.id, $1) }) { genreShelves = $0 }
+        await services.loadCached(force: force, { try await $0.genreRails(type, genreId: genre.id, $1) }) { genreShelves = $0 }
     }
 
     @ViewBuilder private func genreContent(_ genre: Genre) -> some View {
@@ -105,7 +106,7 @@ struct BrowseView: View {
             SkeletonRail(width: Metrics.posterWidth)
         case .failed(let message):
             MessageView(systemImage: "wifi.exclamationmark", title: String(localized: "Couldn't load \(genre.name)", bundle: .module), message: message, actionTitle: String(localized: "Try Again", bundle: .module)) {
-                Task { await loadGenre(genre) }
+                Task { genreShelves = .loading; await loadGenreShelves() }
             }
             .frame(minHeight: 300)
         case .loaded(let shelves) where shelves.isEmpty:
@@ -115,112 +116,60 @@ struct BrowseView: View {
         }
     }
 
-    /// The spotlight, when the server sends a Shows page with one.
-    private var hero: Shelf? { page?.first { $0.style == .hero && !$0.items.isEmpty } }
+    private var hero: Shelf? { page.value?.first { $0.isHero && !$0.items.isEmpty } }
     private var showsHero: Bool { (hero != nil || loadingSpotlight) && genre == nil }
 
-    /// Shows has a spotlight, from the server's Shows page: its shape while that loads,
-    /// rather than the page title the spotlight then replaces.
-    private var loadingSpotlight: Bool { genre == nil && page == nil && lists.isEmpty && error == nil }
+    /// The spotlight's shape while the page loads, rather than the page title it would replace.
+    private var loadingSpotlight: Bool {
+        if genre == nil, case .loading = page { return true }
+        return false
+    }
 
     @ViewBuilder private var allContent: some View {
-                if let page {
-                    ForEach(page.filter { $0.style != .hero }) { shelf in ShelfRail(shelf: shelf) }
-                } else {
-                    listContent
-                }
-    }
-
-    @ViewBuilder private var listContent: some View {
-                if lists.isEmpty, error == nil {
-                    SkeletonRail(width: Metrics.posterWidth)
-                    SkeletonRail(width: Metrics.posterWidth)
-                }
-                if let error, lists.isEmpty {
-                    MessageView(systemImage: "wifi.exclamationmark", title: String(localized: "Couldn't load \(title)", bundle: .module), message: error, actionTitle: String(localized: "Try Again", bundle: .module)) {
-                        Task { await load() }
-                    }
-                    .frame(minHeight: 400)
-                }
-                ForEach(order, id: \.self) { list in
-                    if let items = lists[list], !items.isEmpty {
-                        Rail(railTitle(list), link: items.count > Metrics.railLimit ? Route.browse(type, list) : nil) {
-                            ForEach(items.prefix(Metrics.railLimit)) { card in
-                                NavigationLink(value: card.route) { PosterCardLabel(card: card) }
-                                    .cardButtonStyle()
-                                    .zoomSource(card.route)
-                            }
-                        }
-                    }
-                }
-    }
-
-    private func loadGenres(force: Bool = false) async {
-        await services.loadCached(force: force, { try await $0.genres(type, $1) }) { if case .loaded(let items) = $0 { genres = items } }
-    }
-
-    private func railTitle(_ list: BrowseList) -> String {
-        switch list {
-        case .library: String(localized: "In Your Library", bundle: .module)
-        case .latestReleases, .inTheaters, .popular, .topRated: list.title
-        case .trending: String(localized: "Trending", bundle: .module)
+        switch page {
+        case .loading:
+            SkeletonRail(width: Metrics.posterWidth)
+            SkeletonRail(width: Metrics.posterWidth)
+        case .failed(let message):
+            MessageView(systemImage: "wifi.exclamationmark", title: String(localized: "Couldn't load \(title)", bundle: .module), message: message, actionTitle: String(localized: "Try Again", bundle: .module)) {
+                Task { page = .loading; await load() }
+            }
+            .frame(minHeight: 400)
+        case .loaded(let list) where list.isEmpty:
+            MessageView(systemImage: "film.stack", title: String(localized: "Nothing in \(title) yet", bundle: .module)).frame(minHeight: 400)
+        case .loaded(let list):
+            ForEach(list.filter { !$0.isHero }) { shelf in ShelfRail(shelf: shelf) }
         }
     }
 
-    private func loadGenre(_ genre: Genre) async {
-        genreShelves = .loading
-        await loadGenreShelves()
+    private func loadGenres() async {
+        await services.loadCached({ try await $0.genres(type, $1) }) { if case .loaded(let items) = $0 { genres = items } }
     }
 
     private func load(force: Bool = false) async {
-        // Try Again shows the skeleton again while it loads.
-        if lists.isEmpty { error = nil }
-        // The server lays out the page (its spotlight, lists, picks for this person, add-on
-        // rows). Older servers have no such page: they get the lists below.
-        let policy: CachePolicy = force ? .reload : .fresh
-        if let shelves = try? await (type == .show ? services.client?.shows(policy) : services.client?.movies(policy)), !shelves.isEmpty {
-            page = shelves
-            return
-        }
-        await withTaskGroup(of: Void.self) { group in
-            for list in order {
-                group.addTask { @MainActor in
-                    await services.loadCached(force: force, { try await $0.browse(type, list: list, $1) }) { result in
-                        switch result {
-                        case .loaded(let items): lists[list] = items; error = nil
-                        case .failed(let message): if list != .library { error = message }
-                        case .loading: break
-                        }
-                    }
-                }
-            }
-        }
+        await services.loadCached(force: force, { try await $0.rails(type, $1) }) { page = $0 }
     }
 }
 
 /// One button that names the active genre ("All Genres", "Comedy") and opens the list,
 /// so the current filter is always on screen instead of somewhere in a scrolling row.
-/// Also the Anime tab's category menu.
-struct GenreMenu<Item: Hashable & Identifiable>: View {
-    let genres: [Item]
-    @Binding var selected: Item?
-    let name: (Item) -> String
-    var noun = String(localized: "Genre", bundle: .module)
-    var allTitle = String(localized: "All Genres", bundle: .module)
+struct GenreMenu: View {
+    let genres: [Genre]
+    @Binding var selected: Genre?
 
     var body: some View {
         Menu {
-            Picker(noun, selection: $selected) {
-                Text(allTitle).tag(Item?.none)
-                ForEach(genres) { genre in Text(name(genre)).tag(Item?.some(genre)) }
+            Picker(String(localized: "Genre", bundle: .module), selection: $selected) {
+                Text("All Genres", bundle: .module).tag(Genre?.none)
+                ForEach(genres) { genre in Text(genre.name).tag(Genre?.some(genre)) }
             }
             .pickerStyle(.inline)
         } label: {
             #if os(tvOS)
-            Label(selected.map(name) ?? allTitle, systemImage: "line.3.horizontal.decrease")
+            Label(selected?.name ?? String(localized: "All Genres", bundle: .module), systemImage: "line.3.horizontal.decrease")
                 .font(.system(size: 26, weight: .semibold))
             #else
-            Label(selected.map(name) ?? noun, systemImage: selected == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+            Label(selected?.name ?? String(localized: "Genre", bundle: .module), systemImage: selected == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
             #endif
         }
         #if os(tvOS)
@@ -229,13 +178,7 @@ struct GenreMenu<Item: Hashable & Identifiable>: View {
         .controlSize(.small)
         .tint(Theme.ink)
         #endif
-        .accessibilityLabel(selected.map { String(localized: "\(noun): \(name($0))", bundle: .module) } ?? String(localized: "Filter by \(noun.lowercased())", bundle: .module))
-    }
-}
-
-extension GenreMenu where Item == Genre {
-    init(genres: [Genre], selected: Binding<Genre?>) {
-        self.init(genres: genres, selected: selected, name: \.name)
+        .accessibilityLabel(selected.map { String(localized: "Genre: \($0.name)", bundle: .module) } ?? String(localized: "Filter by genre", bundle: .module))
     }
 }
 
@@ -253,28 +196,28 @@ extension View {
     }
 }
 
-/// A full grid of one list ("See all").
-struct BrowseListView: View {
+/// A rail in full ("See all"), in the server's order.
+struct RailListView: View {
     @Environment(AppServices.self) private var services
-    let type: TitleType
-    let list: BrowseList
-    @State private var items: Loadable<[TitleCard]> = .loading
+    let key: String
+    let title: String
+    @State private var rail: Loadable<Shelf> = .loading
 
     var body: some View {
         ScrollView {
-            TVPageHeader(title: list.title)
-            switch items {
+            TVPageHeader(title: title)
+            switch rail {
             case .loading: SkeletonGrid().padding(.vertical, Metrics.space4)
             case .failed(let message):
-                MessageView(systemImage: "exclamationmark.triangle", title: String(localized: "Couldn't load \(list.title)", bundle: .module), message: message, actionTitle: String(localized: "Try Again", bundle: .module)) {
-                    Task { items = .loading; await load() }
+                MessageView(systemImage: "exclamationmark.triangle", title: String(localized: "Couldn't load \(title)", bundle: .module), message: message, actionTitle: String(localized: "Try Again", bundle: .module)) {
+                    Task { rail = .loading; await load() }
                 }
                 .frame(minHeight: 400)
-            case .loaded(let cards) where cards.isEmpty:
+            case .loaded(let shelf) where shelf.items.isEmpty:
                 MessageView(systemImage: "film.stack", title: String(localized: "Nothing here yet", bundle: .module)).frame(minHeight: 400)
-            case .loaded(let cards):
+            case .loaded(let shelf):
                 PosterGrid {
-                    ForEach(cards) { card in
+                    ForEach(shelf.items) { card in
                         NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
                     }
                 }
@@ -283,7 +226,7 @@ struct BrowseListView: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .fullBleedOnTV()
-        .pageTitle(list.title)
+        .pageTitle(title)
         #if os(iOS)
         .refreshable { await load(force: true) }
         #endif
@@ -292,19 +235,18 @@ struct BrowseListView: View {
 
     /// A failed reload keeps the list up.
     private func load(force: Bool = false) async {
-        await services.loadCached(force: force, { try await $0.browse(type, list: list, $1) }) { result in
-            if case .failed = result, items.value != nil { return }
-            items = result
+        await services.loadCached(force: force, { try await $0.rail(key, $1) }) { result in
+            if case .failed = result, rail.value != nil { return }
+            rail = result
         }
     }
 }
 
-/// What the Search tab's scope bar narrows results to.
 /// A genre on Search: its name on a tinted tile, opening the Movies or Shows page with the
 /// genre chosen. The tints take turns, so a row of them reads as separate tiles.
 private struct GenreTile: View {
     let genre: Genre
-    let type: TitleType
+    let type: BrowseType
     let index: Int
 
     private var size: CGSize {
@@ -339,25 +281,6 @@ private struct GenreTile: View {
     }
 }
 
-enum SearchScope: String, CaseIterable, Identifiable {
-    case all, movies, shows
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .all: String(localized: "All", bundle: .module)
-        case .movies: String(localized: "Movies", bundle: .module)
-        case .shows: String(localized: "Shows", bundle: .module)
-        }
-    }
-    func includes(_ card: TitleCard) -> Bool {
-        switch self {
-        case .all: true
-        case .movies: card.type == .movie
-        case .shows: card.type == .show
-        }
-    }
-}
-
 /// The last searches on this device, newest first, kept per profile.
 struct RecentSearches {
     static let limit = 8
@@ -388,7 +311,6 @@ struct SearchTab: View {
     @Environment(AppServices.self) private var services
     @Environment(\.selectedTab) private var selectedTab
     @State private var query = ""
-    @State private var scope = SearchScope.all
 
     var body: some View {
         tab
@@ -410,15 +332,13 @@ struct SearchTab: View {
     @ViewBuilder private var tab: some View {
         #if os(iOS)
         StackHost(tab: .search) {
-            SearchView(query: $query, scope: scope)
+            SearchView(query: $query)
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Movies and shows", bundle: .module))
-                .searchScopes($scope) { scopeTags }
         }
         #else
         StackHost(tab: .search) {
-            SearchView(query: $query, scope: scope)
+            SearchView(query: $query)
                 .searchable(text: $query, prompt: String(localized: "Movies and shows", bundle: .module))
-                .searchScopes($scope) { scopeTags }
                 #if os(tvOS)
                 // Below the sidebar's "‹ Search" button, which otherwise sits on the typed text.
                 .padding(.top, 72)
@@ -426,16 +346,11 @@ struct SearchTab: View {
         }
         #endif
     }
-
-    @ViewBuilder private var scopeTags: some View {
-        ForEach(SearchScope.allCases) { Text($0.title).tag($0) }
-    }
 }
 
 struct SearchView: View {
     @Environment(AppServices.self) private var services
     @Binding var query: String
-    var scope = SearchScope.all
     @State private var results: Loadable<[TitleCard]>?
     @State private var recents: [String] = []
     @State private var trending: [TitleCard] = []
@@ -455,11 +370,9 @@ struct SearchView: View {
                 SkeletonGrid(inset: Self.gridInset).padding(.vertical, Metrics.space4)
             case .failed(let message)?:
                 MessageView(systemImage: "exclamationmark.triangle", title: String(localized: "Search failed", bundle: .module), message: message)
-            case .loaded(let all)?:
-                let cards = all.filter(scope.includes)
+            case .loaded(let cards)?:
                 if cards.isEmpty {
-                    MessageView(systemImage: "magnifyingglass", title: String(localized: "No results for “\(query)”", bundle: .module),
-                                message: all.isEmpty ? nil : String(localized: "Try the All scope.", bundle: .module)).frame(minHeight: 400)
+                    MessageView(systemImage: "magnifyingglass", title: String(localized: "No results for “\(query)”", bundle: .module)).frame(minHeight: 400)
                 } else {
                     PosterGrid(inset: Self.gridInset) {
                         ForEach(cards) { card in
@@ -516,7 +429,7 @@ struct SearchView: View {
                     HStack(spacing: Metrics.space2) {
                         Button { query = recent } label: {
                             Label(recent, systemImage: "clock.arrow.circlepath")
-                                .font(.stBody).foregroundStyle(Theme.ink)
+                                .font(.stBody).foregroundStyle(Theme.ink, focused: .onFocusedControl)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
@@ -527,7 +440,7 @@ struct SearchView: View {
                             recentStore.remove(recent)
                             recents = recentStore.items
                         } label: {
-                            Image(systemName: "xmark").font(.stCallout).foregroundStyle(Theme.ink3).padding(Metrics.space2)
+                            Image(systemName: "xmark").font(.stCallout).foregroundStyle(Theme.ink3, focused: .onFocusedControl).padding(Metrics.space2)
                         }
                         #if !os(tvOS)
                         .buttonStyle(.plain)
@@ -554,15 +467,14 @@ struct SearchView: View {
                         message: String(localized: "Find any movie or show to watch or add to My List.", bundle: .module))
                 .frame(minHeight: 400)
         }
-        // Genres to browse when there's nothing in mind, as the Movies and Shows pages
-        // have them, for the scope chosen.
-        if scope != .shows, !movieGenres.isEmpty {
+        // Genres to browse when there's nothing in mind, as the Movies and Shows pages have them.
+        if !movieGenres.isEmpty {
             Rail(String(localized: "Movie Genres", bundle: .module)) {
                 ForEach(Array(movieGenres.enumerated()), id: \.element.id) { i, genre in GenreTile(genre: genre, type: .movie, index: i) }
             }
             .padding(.vertical, Metrics.space4)
         }
-        if scope != .movies, !showGenres.isEmpty {
+        if !showGenres.isEmpty {
             Rail(String(localized: "Show Genres", bundle: .module)) {
                 ForEach(Array(showGenres.enumerated()), id: \.element.id) { i, genre in GenreTile(genre: genre, type: .show, index: i) }
             }
@@ -576,8 +488,8 @@ struct SearchView: View {
     }
 
     private func loadTrending() async {
-        async let movies = services.load { try await $0.browse(.movie, list: .trending) }
-        async let shows = services.load { try await $0.browse(.show, list: .trending) }
+        async let movies = services.load { try await $0.rail(Shelf.Key.trendingMovies).items }
+        async let shows = services.load { try await $0.rail(Shelf.Key.trendingShows).items }
         let (m, s) = await (movies.value ?? [], shows.value ?? [])
         // Interleaved, so neither type crowds the other out.
         var merged: [TitleCard] = []
@@ -589,27 +501,7 @@ struct SearchView: View {
     }
 }
 
-/// A shelf's every title ("See all"), as the server sent them.
-struct ShelfGridView: View {
-    let shelf: Shelf
-
-    var body: some View {
-        ScrollView {
-            TVPageHeader(title: shelf.title)
-            PosterGrid {
-                ForEach(shelf.items) { card in
-                    NavigationLink(value: card.route) { PosterCardLabel(card: card, width: nil) }.cardButtonStyle().zoomSource(card.route)
-                }
-            }
-            .padding(.vertical, Metrics.space4)
-        }
-        .background(Theme.bg.ignoresSafeArea())
-        .fullBleedOnTV()
-        .pageTitle(shelf.title)
-    }
-}
-
-/// The account's watchlist, from the server's My List shelf.
+/// The account's watchlist.
 struct MyListView: View {
     @Environment(AppServices.self) private var services
     @Environment(\.showsSidebar) private var showsSidebar
@@ -627,10 +519,13 @@ struct MyListView: View {
                     .frame(minHeight: 400)
                 // No way to switch tabs from here (the selection is read-only to this view),
                 // so Browse pushes the trending list instead.
-                NavigationLink(value: Route.browse(.movie, .trending)) {
+                NavigationLink(value: Route.rail(Shelf.Key.trendingMovies, String(localized: "Trending Movies", bundle: .module))) {
                     Label(String(localized: "Browse", bundle: .module), systemImage: "film.stack")
                 }
-                .buttonStyle(.borderedProminent)
+                // Glass with an ink label: a prominent button would put its white label on the
+                // near-white tint of the dark theme.
+                .buttonStyle(.strataGlass)
+                .tint(Theme.ink)
                 .padding(.bottom, Metrics.space8)
             case .loaded(let cards):
                 PosterGrid {

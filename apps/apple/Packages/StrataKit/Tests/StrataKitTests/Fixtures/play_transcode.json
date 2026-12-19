@@ -72,7 +72,7 @@
       "id": "s7",
       "codec": "hdmv_pgs_subtitle",
       "language": "fre",
-      "title": "Fran\u00e7ais",
+      "title": "Français",
       "forced": false,
       "isDefault": true,
       "external": false,
@@ -94,9 +94,10 @@
   ],
   "reasons": [
     "2160p exceeds 1080p",
-    "audio truehd \u2192 eac3"
+    "audio truehd → eac3"
   ],
   "nextEpisode": {
+    "id": "01938c4e-0000-7000-8000-000900102001",
     "season": 2,
     "episode": 1,
     "name": "Premiere",

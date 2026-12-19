@@ -1,9 +1,9 @@
 import type { MiddlewareHandler } from "hono";
 
 /**
- * ETags for the JSON answers apps may keep (those with a `max-age`): an app asking again
+ * ETags for the JSON answers apps may keep (those with a `max-age`, or `no-cache`): an app asking again
  * with the tag it has gets "304 Not Modified" and no body when nothing changed, so a page
- * that's the same costs a few bytes instead of its whole JSON. Only JSON with a `max-age`:
+ * that's the same costs a few bytes instead of its whole JSON. Only such JSON:
  * media and files go out untouched, and `no-store` answers are never kept anyway.
  */
 export function etagJson(): MiddlewareHandler {
@@ -12,7 +12,7 @@ export function etagJson(): MiddlewareHandler {
     if (c.req.method !== "GET" || c.res.status !== 200) return;
     const res = c.res;
     const cacheControl = res.headers.get("Cache-Control") ?? "";
-    if (!res.body || !/max-age=\d+/.test(cacheControl) || !res.headers.get("Content-Type")?.includes("application/json")) return;
+    if (!res.body || !/max-age=\d+|no-cache/.test(cacheControl) || !res.headers.get("Content-Type")?.includes("application/json")) return;
     const body = await res.arrayBuffer();
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", body));
     const tag = `W/"${[...digest.slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;

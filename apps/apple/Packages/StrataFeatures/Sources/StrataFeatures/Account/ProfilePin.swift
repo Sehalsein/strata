@@ -172,8 +172,14 @@ struct ProfilePinView: View {
             }
             if hasPin {
                 Section {
-                    Button(String(localized: "Remove PIN", bundle: .module), role: .destructive) { Task { await save(nil) } }
-                        .disabled(saving || current.count != 4)
+                    Button(role: .destructive) { Task { await save(nil) } } label: {
+                        Text("Remove PIN", bundle: .module)
+                            #if os(tvOS)
+                            // The system's red turns pale pink on the focused row.
+                            .foregroundStyle(Theme.danger, focused: .onFocusedControl)
+                            #endif
+                    }
+                    .disabled(saving || current.count != 4)
                 }
             }
             if let error {
