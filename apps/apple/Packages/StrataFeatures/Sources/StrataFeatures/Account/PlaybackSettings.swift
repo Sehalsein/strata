@@ -27,7 +27,7 @@ struct PlaybackSettingsSection: View {
                 ForEach(PlaybackPreferences.languages, id: \.self) { Text(PlaybackPreferences.name(of: $0)).tag($0) }
             }
             Picker(String(localized: "Subtitle Language", bundle: .module), selection: $subtitleLanguage) {
-                Text("Off", bundle: .module).tag("")
+                Text("Server Default", bundle: .module).tag("")
                 ForEach(PlaybackPreferences.languages, id: \.self) { Text(PlaybackPreferences.name(of: $0)).tag($0) }
             }
             #if os(iOS)

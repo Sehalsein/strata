@@ -523,10 +523,12 @@ public final class PlayerEngine {
     /// `candidateId` keeps a restart (seek, audio switch) on the same file.
     private func requestPlay(client: StrataClient, target: PlaybackTarget, candidateId: String?, startMs: Int?, audioIndex: Int?, gen: Int) async throws -> PlayResponse {
         var candidateId = candidateId
+        // Settings › Subtitle Language (PlaybackPreferences.preferredSubtitleLanguageKey); empty is the server's default.
+        let subtitleLanguage = UserDefaults.standard.string(forKey: "strata.preferredSubtitleLanguage").flatMap { $0.isEmpty ? nil : $0 }
         while true {
             try Task.checkCancellation()
             loadingStep = .finding
-            switch try await client.play(target, candidateId: candidateId, startMs: startMs, audioStreamIndex: audioIndex) {
+            switch try await client.play(target, candidateId: candidateId, startMs: startMs, audioStreamIndex: audioIndex, subtitleLanguage: subtitleLanguage) {
             case .started(let res):
                 guard gen == generation, !Task.isCancelled else {
                     // Started for nothing: don't leave it running on the server.

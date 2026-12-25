@@ -26,7 +26,7 @@ public enum PlaybackPreferences {
         set { UserDefaults.standard.set(newValue, forKey: preferredAudioLanguageKey) }
     }
 
-    /// An ISO 639-1 code ("en"); empty is off.
+    /// An ISO 639-1 code ("en"), turned on when a title has it; empty is the server's default.
     public static var preferredSubtitleLanguage: String {
         get { UserDefaults.standard.string(forKey: preferredSubtitleLanguageKey) ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: preferredSubtitleLanguageKey) }

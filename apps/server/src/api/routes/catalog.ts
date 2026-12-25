@@ -98,6 +98,7 @@ export const prepareFields = {
   candidateId: z.string().optional(),
   audioStreamIndex: z.number().int().optional(),
   preferMaxHeight: z.number().int().min(240).optional(),
+  subtitleLanguage: z.string().regex(/^[a-z]{2}$/).optional(),
   caps: capsSchema.prefault({}),
 };
 

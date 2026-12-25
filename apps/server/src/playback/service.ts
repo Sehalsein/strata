@@ -49,6 +49,8 @@ export interface PlayRequest extends SessionTarget {
   audioStreamIndex?: number;
   /** Without a chosen source, prefer one no taller than this (the app on cellular data). */
   preferMaxHeight?: number;
+  /** The subtitle language set on the device (ISO 639-1): turned on whenever the title has it. */
+  subtitleLanguage?: string;
   /** Without a chosen source, the copy this person played before (see SourcePicks). */
   remembered?: RememberedPick;
   caps: ClientCaps;
@@ -226,7 +228,7 @@ export class PlaybackService {
     /** Told when a TorBox torrent is played, so housekeeping keeps it. */
     private readonly onPlayedTorrent: (torrentId: number) => void = () => {},
     /** Subtitles from the household's subtitle add-ons, as tracks (never throws, never slow for long). */
-    private readonly onlineSubtitles: (target: SessionTarget) => Promise<UnlabeledTrack[]> = async () => [],
+    private readonly onlineSubtitles: (target: SessionTarget, file: { name: string; size: number }, language?: string) => Promise<UnlabeledTrack[]> = async () => [],
     /** Where an add-on link file (its sealed ref) plays from now; throws PlaybackError when it can't. */
     private readonly resolveLink: (sealedRef: string) => Promise<string> = async () => {
       throw new PlaybackError("This server can't play add-on links.", 503);
@@ -238,12 +240,21 @@ export class PlaybackService {
   async play(user: { userId: string }, req: PlayRequest): Promise<PlayResponse> {
     // Started now so the (possibly uncached) season lookup overlaps the probe and link.
     const nextLookup = req.mediaType === "episode" ? this.findNextEpisode(user.userId, targetRef(req), req.season!, req.episode!).catch(() => null) : Promise.resolve(null);
-    // Asked alongside getting the file ready, so add-ons that answer in time cost no wait.
-    const onlineLookup = this.onlineSubtitles(targetOf(req)).catch((err) => {
-      log.warn("Subtitle add-ons failed", err);
-      return [] as UnlabeledTrack[];
-    });
-    let prepared = await this.prepare(req);
+    // Asked as soon as the file is chosen (they match subtitles to its name and size),
+    // alongside getting it ready, so add-ons that answer in time cost no wait.
+    const lookups = new Map<number, Promise<UnlabeledTrack[]>>();
+    const lookUpSubtitles = (file: FileRow) => {
+      let lookup = lookups.get(file.id);
+      if (!lookup) {
+        lookup = this.onlineSubtitles(targetOf(req), { name: file.name, size: file.size }, req.subtitleLanguage).catch((err) => {
+          log.warn("Subtitle add-ons failed", err);
+          return [] as UnlabeledTrack[];
+        });
+        lookups.set(file.id, lookup);
+      }
+      return lookup;
+    };
+    let prepared = await this.prepare(req, lookUpSubtitles);
     // Picked for the person (not chosen): a copy this device can't play gives way to the
     // next library copy that it can, among those whose details are already known.
     if (!req.candidateId && !playsAsIs(prepared.plan, prepared.inputKind)) {
@@ -261,6 +272,8 @@ export class PlaybackService {
     }
     const { file, info, input, inputKind, plan, remux, audioTracks, candidate } = prepared;
     refuseServerStream(plan, inputKind, req.caps);
+    // The lookup already under way, unless another copy took the first one's place.
+    const onlineLookup = lookUpSubtitles(file);
     const segmentsLookup = within(this.skipSegments(targetOf(req), info.durationMs), SEGMENTS_WAIT_MS, [] as SkipSegment[]);
 
     let startMs = req.startMs;
@@ -327,7 +340,7 @@ export class PlaybackService {
           : { url: t.text ? `/api/stream/${session.id}/subtitles/${t.id}.vtt` : null }),
         })),
         ...online,
-      ], info, plan.audioStreamIndex),
+      ], info, plan.audioStreamIndex, req.subtitleLanguage),
       chapters: info.chapters,
       segments,
       reasons: plan.reasons,
@@ -358,6 +371,7 @@ export class PlaybackService {
           .map((t) => ({ id: t.id, codec: t.codec, language: t.language, title: t.title, forced: t.forced, isDefault: t.isDefault, external: false, url: null, embedded: t.text, streamIndex: t.source as number })),
         info,
         plan.audioStreamIndex,
+        req.subtitleLanguage,
       ),
       chapters: info.chapters,
       segments,
@@ -365,11 +379,11 @@ export class PlaybackService {
   }
 
   /** The tracks as the apps show them, and the one to turn on. */
-  private subtitles(tracks: UnlabeledTrack[], info: MediaInfo, audioStreamIndex: number | undefined): Pick<PlayResponse, "subtitleTracks" | "selectedSubtitleId"> {
+  private subtitles(tracks: UnlabeledTrack[], info: MediaInfo, audioStreamIndex: number | undefined, deviceLanguage?: string): Pick<PlayResponse, "subtitleTracks" | "selectedSubtitleId"> {
     const settings = this.settings();
     const labeled = labelTracks(tracks, settings.language);
     const audio = info.audio.find((a) => a.index === audioStreamIndex) ?? info.audio[0];
-    return { subtitleTracks: labeled, selectedSubtitleId: chooseSubtitle(labeled, audio?.language, settings.autoSubtitles, subtitleLanguagesOf(settings)) };
+    return { subtitleTracks: labeled, selectedSubtitleId: chooseSubtitle(labeled, audio?.language, settings.autoSubtitles, subtitleLanguagesOf(settings), deviceLanguage) };
   }
 
   /**
@@ -377,9 +391,10 @@ export class PlaybackService {
    * file, makes sure it's reachable (a fresh TorBox link) and its media known (or throws
    * NeedsProbeError for the app to read it), and plans how it plays. The caller then
    * refuses what it can't use: refuseServerStream to play, playsOnDevice to download.
+   * `onFile` is told the file as soon as it's chosen.
    */
-  private async prepare(req: Omit<PlayRequest, "startMs">) {
-    const { file, first } = await this.reachableFile(req);
+  private async prepare(req: Omit<PlayRequest, "startMs">, onFile?: (file: FileRow) => void) {
+    const { file, first } = await this.reachableFile(req, onFile);
     const info = await this.probeFile(file, first.input);
     // The probe may have swapped a stalled TorBox link for a fresh one.
     const { input, inputKind } = await this.resolveInput(file);
@@ -403,8 +418,9 @@ export class PlaybackService {
    * The file to play and its first link. When TorBox turns out to have lost it, chooseFile
    * picks again: the copy asked for comes back by its hash, else the next copy plays.
    */
-  private async reachableFile(req: Omit<PlayRequest, "startMs">) {
+  private async reachableFile(req: Omit<PlayRequest, "startMs">, onFile?: (file: FileRow) => void) {
     const file = await this.chooseFile(req);
+    onFile?.(file);
     try {
       return { file, first: await this.resolveInput(file) };
     } catch (err) {

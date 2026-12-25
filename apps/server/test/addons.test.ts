@@ -200,9 +200,10 @@ describe("add-ons in the dashboard", () => {
 
   afterAll(() => server.services.shutdown());
 
-  test("starts with the built-in Strata entry; add, turn off, move and remove; URLs never come back", async () => {
+  test("starts with the built-in entries; add, turn off, move and remove; URLs never come back", async () => {
     const list = async () => ((await (await server.request("/api/admin/addons", { token })).json()) as { items: { id: string; name: string; host: string; enabled: boolean; isDefault: boolean; builtIn: boolean }[] }).items;
-    expect(await list()).toEqual([expect.objectContaining({ id: "strata", name: "Strata", host: "Built in", enabled: true, isDefault: true, builtIn: true })]);
+    expect(await list()).toEqual([expect.objectContaining({ id: "strata", name: "Strata", host: "Built in", enabled: true, isDefault: true, builtIn: true }),
+      expect.objectContaining({ id: "opensubtitles", name: "OpenSubtitles", host: "Built in", enabled: true, builtIn: true })]);
 
     const added = await server.request("/api/admin/addons", { method: "POST", token, json: { url: "https://comet.example/SECRET-CONFIG/manifest.json" } });
     expect(added.status).toBe(201);
@@ -215,7 +216,7 @@ describe("add-ons in the dashboard", () => {
     // Strata moves and switches off like any other.
     await server.request(`/api/admin/addons/${comet.id}`, { method: "PATCH", token, json: { index: 0 } });
     await server.request("/api/admin/addons/strata", { method: "PATCH", token, json: { enabled: false } });
-    expect((await list()).map((a) => [a.name, a.enabled])).toEqual([["Comet", true], ["Strata", false]]);
+    expect((await list()).map((a) => [a.name, a.enabled])).toEqual([["Comet", true], ["Strata", false], ["OpenSubtitles", true]]);
 
     // Configure redirects to the add-on's own page; the URL never comes back as data. Strata has none.
     const configure = await server.request(`/api/admin/addons/${comet.id}/configure`, { token, redirect: "manual" });
@@ -227,7 +228,7 @@ describe("add-ons in the dashboard", () => {
     // Edit points it elsewhere, in the same place and with the same switch; Strata has no address.
     const edited = await server.request(`/api/admin/addons/${comet.id}`, { method: "PATCH", token, json: { url: "https://comet.example/OTHER" } });
     expect(edited.status).toBe(200);
-    expect((await list()).map((a) => [a.name, a.enabled])).toEqual([["Comet", true], ["Strata", false]]);
+    expect((await list()).map((a) => [a.name, a.enabled])).toEqual([["Comet", true], ["Strata", false], ["OpenSubtitles", true]]);
     expect((await server.request("/api/admin/addons/strata", { method: "PATCH", token, json: { url: "https://nowhere.example" } })).status).toBe(400);
 
     const refreshed = (await (await server.request("/api/admin/addons/refresh", { method: "POST", token })).json()) as { failed: string[] };
@@ -236,7 +237,7 @@ describe("add-ons in the dashboard", () => {
     // Strata can't be removed, and stays (as it was) when the rest are.
     expect((await server.request("/api/admin/addons/strata", { method: "DELETE", token })).status).toBe(400);
     await server.request("/api/admin/addons", { method: "DELETE", token });
-    expect((await list()).map((a) => [a.id, a.enabled])).toEqual([["strata", false]]);
+    expect((await list()).map((a) => [a.id, a.enabled])).toEqual([["strata", false], ["opensubtitles", true]]);
     expect((await server.request("/api/admin/addons/nope", { method: "DELETE", token })).status).toBe(404);
   });
 });

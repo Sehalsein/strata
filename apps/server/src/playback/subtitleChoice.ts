@@ -65,18 +65,22 @@ const sameLanguage = (a: string | undefined, b: string | undefined) => !!a && !!
 
 /**
  * The track to turn on when playback starts, or null for none:
+ * - the language set on the device, when the title has it, whatever the rest says;
  * - forced tracks (foreign-dialogue lines) in the audio's language, always;
  * - "foreign": the household's first subtitle language when the audio isn't in one of them;
  * - "always": the household's first subtitle language it has, whatever the audio.
  * Tracks in the file come before add-on ones, as the list has them.
  */
-export function chooseSubtitle(tracks: Track[], audioLanguage: string | undefined, mode: AutoSubtitles, languages: string[]): string | null {
+export function chooseSubtitle(tracks: Track[], audioLanguage: string | undefined, mode: AutoSubtitles, languages: string[], deviceLanguage?: string): string | null {
+  const full = (language: string) => tracks.find((t) => !t.forced && showable(t) && sameLanguage(t.language, language));
+  const device = deviceLanguage && full(deviceLanguage);
+  if (device) return device.id;
   const forced = tracks.find((t) => t.forced && showable(t) && (!audioLanguage || sameLanguage(t.language, audioLanguage)));
   if (forced) return forced.id;
   if (mode === "forced") return null;
   if (mode === "foreign" && (!audioLanguage || languages.some((l) => sameLanguage(l, audioLanguage)))) return null;
   for (const language of languages) {
-    const pick = tracks.find((t) => !t.forced && showable(t) && sameLanguage(t.language, language));
+    const pick = full(language);
     if (pick) return pick.id;
   }
   return null;

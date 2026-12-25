@@ -1,7 +1,8 @@
 import { SharedWork } from "../inFlight";
 import { logger } from "../log";
 import { globalFetch } from "../net";
-import { addonSubtitles, findsSubtitles, type AddonSubtitle, type StreamAddon } from "../sources/addons";
+import { addonSubtitles, findsSubtitles, OPENSUBTITLES_ID, type AddonSubtitle, type StreamAddon } from "../sources/addons";
+import { parseFileName } from "../media/parse";
 import type { TitleTarget } from "../catalog/ref";
 import type { AddonHealth } from "../sources/addonHealth";
 
@@ -49,13 +50,13 @@ export class AddonSubtitleFinder {
 
   /**
    * What the add-ons have, in add-on order, then language order. `file` (when known) helps
-   * them match the release. Never throws: an add-on that fails or is slow (past the
+   * them match the release; `language` (the device's) comes before the household's. Never throws: an add-on that fails or is slow (past the
    * budget) is left out.
    */
-  async find(target: TitleTarget, file?: { name: string; size: number }): Promise<OnlineSubtitle[]> {
+  async find(target: TitleTarget, file?: { name: string; size: number }, language?: string): Promise<OnlineSubtitle[]> {
     const addons = this.addons().filter((a) => a.enabled && findsSubtitles(a));
     if (!addons.length) return [];
-    const wanted = this.languages().map(baseLanguage);
+    const wanted = [...new Set([...(language ? [language] : []), ...this.languages()].map(baseLanguage))];
     const deadline = AbortSignal.timeout(LOOKUP_BUDGET_MS);
     let ids: { imdb: string | null; kitsu: string | null };
     try {
@@ -65,19 +66,20 @@ export class AddonSubtitleFinder {
       return [];
     }
     const type = target.mediaType === "movie" ? "movie" : "series";
-    const extra = { filename: file?.name || undefined, videoSize: file?.size || undefined };
     const perAddon = await Promise.all(
       addons.map(async (addon) => {
         const prefixes = addon.subtitleIdPrefixes;
         const knows = (id: string) => !prefixes || prefixes.some((p) => id.startsWith(p));
         const id = ids.imdb && knows(ids.imdb) ? ids.imdb : ids.kitsu && knows(ids.kitsu) ? ids.kitsu : null;
         if (!id) return [];
+        // OpenSubtitles answers the same whatever the file, so it isn't told its name.
+        const extra = addon.id === OPENSUBTITLES_ID ? {} : { filename: file?.name || undefined, videoSize: file?.size || undefined };
         const key = `${addon.id}:${addon.url}:${id}:${extra.filename ?? ""}:${extra.videoSize ?? ""}`;
         const ask = () => addonSubtitles(addon, type, id, extra, this.fetchImpl);
         const lookup = this.cache.get(key, () => (this.health ? this.health.track(addon.id, addon.name, ask) : ask()));
         try {
           const found = await Promise.race([lookup, abortion(deadline)]);
-          return pick(addon, found, wanted);
+          return pick(addon, file ? bestForFile(found, file.name) : found, wanted);
         } catch (err) {
           lookup.catch(() => {});
           log.warn(`${addon.name} had no subtitles for us`, err);
@@ -95,6 +97,39 @@ function abortion(signal: AbortSignal): Promise<never> {
     if (signal.aborted) reject(signal.reason);
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
   });
+}
+
+/** What tells a release's timing apart: who made it and what from. */
+function releaseOf(name: string) {
+  const { group, source } = parseFileName(name);
+  return {
+    // "WEB-DL" at the end of a name isn't a group.
+    group: group && !/^(dl|rip|cd\d)$/i.test(group) ? group.toLowerCase() : undefined,
+    source: source === "remux" ? "bluray" : source,
+  };
+}
+
+/**
+ * Subtitles made for the file's own release first, then those from the same kind of source
+ * (Blu-ray, web…), as those are the ones in time with it; halves of a two-disc rip last.
+ * Otherwise, and for add-ons that don't name releases, the add-on's order stays.
+ */
+export function bestForFile(found: AddonSubtitle[], fileName: string): AddonSubtitle[] {
+  const file = releaseOf(fileName);
+  const score = (s: AddonSubtitle) => {
+    const names = s.releases ?? [];
+    const releases = names.map(releaseOf);
+    const source = releases.find((r) => r.source)?.source;
+    let points = 0;
+    if (file.group && releases.some((r) => r.group === file.group)) points += 4;
+    if (file.source && source) points += source === file.source ? 2 : -1;
+    if (names.some((n) => /(?:^|[^a-z0-9])cd ?\d(?![a-z0-9])/i.test(n))) points -= 8;
+    return points;
+  };
+  return found
+    .map((s) => ({ s, points: score(s) }))
+    .sort((a, b) => b.points - a.points)
+    .map(({ s }) => s);
 }
 
 /** The add-on's subtitles in the wanted languages, the first few of each (add-ons list their best first). */

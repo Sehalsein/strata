@@ -11,15 +11,18 @@ export function AddonsInstall() {
         head={["Kind", "Adds", "For example"]}
         rows={[
           ["Streams", "Releases to play, ranked alongside your own copies", "Torrentio, AIOStreams, Comet, MediaFusion, Jackettio"],
-          ["Subtitles", "Subtitles in your languages, fetched as a title starts", "OpenSubtitles v3"],
+          ["Subtitles", "Subtitles in your languages, fetched as a title starts", "OpenSubtitles (built in)"],
           ["Catalogs", "Rows for Home, Movies and Shows", "Cinemeta, AIO Metadata, MDBList"],
         ]}
       />
 
-      <H2>The built-in Strata add-on</H2>
+      <H2>The built-in add-ons</H2>
       <P>
-        Before you add anything, there's already one in the list, marked <UI>Built in</UI>. It bundles Torrentio, TorBox's own search and TorBox's cache check, so with just a TorBox key you can already play
-        titles you don't own. You can move it or switch it off, but not edit or remove it.
+        Before you add anything, there are already two in the list, marked <UI>Built in</UI>: Strata and OpenSubtitles. You can move them or switch them off, but not edit or remove them.
+      </P>
+      <P>
+        <UI>Strata</UI> bundles Torrentio, TorBox's own search and TorBox's cache check, so with just a TorBox key you can already play
+        titles you don't own. <UI>OpenSubtitles</UI> finds subtitles in your languages, with no account or key: see <A href="/addons/subtitles">Subtitles</A>.
       </P>
       <P>
         The server admin chooses which Torrentio it uses under <Path items={["Backoffice", "Server settings", "Server"]} /> → <UI>Strata's Torrentio</UI> (default{" "}
@@ -77,10 +80,8 @@ stremio://example-addon.com/abc123/manifest.json
         <UI>Add-on link</UI>.
       </P>
       <H3>Subtitles</H3>
-      <P>OpenSubtitles v3 needs no setup:</P>
-      <Code>{`https://opensubtitles-v3.strem.io/manifest.json`}</Code>
       <P>
-        Then pick your languages: see <A href="/addons/subtitles">Subtitles</A>.
+        OpenSubtitles is built in. Pick your languages: see <A href="/addons/subtitles">Subtitles</A>.
       </P>
       <H3>Catalog rows</H3>
       <P>
@@ -146,7 +147,7 @@ export function AddonsOrder() {
           <UI>Change address…</UI>: paste a new manifest URL, keeping its place and switch.
         </li>
         <li>
-          <UI>Delete…</UI>: remove it. <UI>Delete all</UI> at the top removes every add-on but the built-in one.
+          <UI>Delete…</UI>: remove it. <UI>Delete all</UI> at the top removes every add-on but the built-in ones.
         </li>
       </List>
 
@@ -258,14 +259,11 @@ export function AddonsSubtitles() {
   return (
     <>
       <P>
-        Subtitles inside your files are always offered. Add a subtitle add-on, like OpenSubtitles v3, and Strata also fetches them from the web as a title starts.
+        Subtitles inside your files are always offered. Strata also fetches them from OpenSubtitles, which is built in, and from any other subtitle add-on you install, as a title starts.
       </P>
 
       <H2>Set up</H2>
       <Steps>
-        <Step title="Add a subtitle add-on">
-          <Code>{`https://opensubtitles-v3.strem.io/manifest.json`}</Code>
-        </Step>
         <Step title="Pick your languages">
           <P>
             Under <Path items={["Settings", "General"]} /> → <UI>Subtitles</UI>, tick up to 10 <UI>Languages</UI>, in the order you prefer. With none ticked, Strata uses the catalog language.
@@ -290,10 +288,13 @@ export function AddonsSubtitles() {
       <List>
         <li>Add-ons are asked as a title starts, and have 4 seconds to answer; slow ones are left out that time.</li>
         <li>The best 3 per add-on per language are kept, and remembered for 6 hours.</li>
+        <li>Subtitles made for the same release as your file come first, where the add-on says which release they're for.</li>
         <li>They're converted to WebVTT, so they work on every device.</li>
       </List>
       <Callout type="note">
-        <p>Without any add-ons, subtitles come only from the files themselves.</p>
+        <p>
+          To use only the subtitles in your files, switch OpenSubtitles off under <Path items={["Settings", "Add-ons"]} />.
+        </p>
       </Callout>
     </>
   );

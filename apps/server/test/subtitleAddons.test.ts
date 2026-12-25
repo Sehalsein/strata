@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { addonSubtitles, fetchSubtitleFile, inspectAddon, setResolverForTests, type StreamAddon } from "../src/sources/addons";
-import { AddonSubtitleFinder, normalizeLanguage } from "../src/playback/addonSubtitles";
+import { addonSubtitles, fetchSubtitleFile, inspectAddon, openSubtitlesAddon, setResolverForTests, strataAddon, withBuiltIns, type StreamAddon } from "../src/sources/addons";
+import { AddonSubtitleFinder, bestForFile, normalizeLanguage } from "../src/playback/addonSubtitles";
 import { toWebVtt } from "../src/playback/webvtt";
 import { chooseSubtitle, labelTracks } from "../src/playback/subtitleChoice";
 
@@ -118,6 +118,18 @@ describe("finding a title's subtitles", () => {
     expect(found[0]!.source).toBe("OpenSubtitles v3");
   });
 
+  test("the file's name and size are sent, and the device's language comes first", async () => {
+    let asked = "";
+    const fetchImpl = (async (url: string) => {
+      asked = url;
+      return json({ subtitles: [{ url: "https://dl.example/en", lang: "eng" }, { url: "https://dl.example/fr", lang: "fre" }, { url: "https://dl.example/de", lang: "ger" }] });
+    }) as unknown as typeof fetch;
+    const finder = new AddonSubtitleFinder(() => [subsAddon()], ids, () => ["en"], fetchImpl);
+    const found = await finder.find({ mediaType: "episode", titleId: "show-1", season: 1, episode: 2 }, { name: "Show S01E02.mkv", size: 123 }, "fr");
+    expect(asked).toEndWith("/filename=Show%20S01E02.mkv&videoSize=123.json");
+    expect(found.map((s) => s.language)).toEqual(["fr", "en"]);
+  });
+
   test("an add-on that fails, or doesn't know the id, is left out", async () => {
     const fetchImpl = (async () => new Response("down", { status: 500 })) as unknown as typeof fetch;
     const kitsuOnly = subsAddon({ id: "k", subtitleIdPrefixes: ["kitsu"] });
@@ -131,6 +143,42 @@ describe("finding a title's subtitles", () => {
     expect(finder.active).toBe(false);
     expect(await finder.find({ mediaType: "movie", titleId: "film-1" })).toEqual([]);
     expect(calls).toBe(0);
+  });
+});
+
+describe("built-in OpenSubtitles", () => {
+  test("every list has it; one added by hand becomes it, in its place and with its switch", () => {
+    const other = subsAddon({ id: "x" });
+    expect(withBuiltIns([]).map((a) => a.id)).toEqual(["strata", "opensubtitles"]);
+    const byHand = subsAddon({ id: "uuid", url: openSubtitlesAddon().url, enabled: false });
+    expect(withBuiltIns([strataAddon(), byHand, other]).map((a) => [a.id, a.enabled])).toEqual([["strata", true], ["opensubtitles", false], ["x", true]]);
+    const saved = [openSubtitlesAddon(false), strataAddon()];
+    expect(withBuiltIns(saved)).toEqual(saved);
+  });
+
+  test("isn't sent the file's name, but its subtitles for that release come first", async () => {
+    let asked = "";
+    const fetchImpl = (async (url: string) => {
+      asked = url;
+      return json({
+        subtitles: [
+          { url: "https://dl.example/half", lang: "eng", subtitleFileName: "Film.1999.BluRay.x264-WiKi.CD1.srt" },
+          { url: "https://dl.example/dvd", lang: "eng", subtitleFileName: "Film.1999.DVDRip.XviD-ABC.srt" },
+          { url: "https://dl.example/unknown", lang: "eng", subtitleFileName: "film.srt" },
+          { url: "https://dl.example/bluray", lang: "eng", subtitleFileName: "Film.1999.720p.BluRay.x264-ABC.srt" },
+          { url: "https://dl.example/same", lang: "eng", subtitleFileName: "Film.1999.ENG.srt", movieReleaseName: "BluRay.1080p.x264.DTS-WiKi" },
+        ],
+      });
+    }) as unknown as typeof fetch;
+    const finder = new AddonSubtitleFinder(() => [openSubtitlesAddon()], async () => ({ imdb: "tt1", kitsu: null }), () => ["en"], fetchImpl);
+    const found = await finder.find({ mediaType: "movie", titleId: "film-1" }, { name: "Film.1999.1080p.BluRay.x264-WiKi.mkv", size: 5 });
+    expect(asked).toEndWith("/subtitles/movie/tt1.json");
+    expect(found.map((s) => s.url.split("/").pop())).toEqual(["same", "bluray", "unknown"]);
+  });
+
+  test("an add-on that names no releases keeps its order", () => {
+    const found = [{ url: "a", lang: "eng" }, { url: "b", lang: "eng" }];
+    expect(bestForFile(found, "Film.1080p.WEB-DL.mkv")).toEqual(found);
   });
 });
 
@@ -183,5 +231,11 @@ describe("the subtitle the server turns on", () => {
     expect(chooseSubtitle(tracks.slice(1), "eng", "foreign", ["en", "fr"])).toBeNull();
     expect(chooseSubtitle(tracks.slice(1), "eng", "always", ["en"])).toBe("s4");
     expect(chooseSubtitle(tracks.slice(1), "jpn", "always", ["de"])).toBeNull();
+  });
+
+  test("the device's language wins when the title has it, else the household's rules", () => {
+    expect(chooseSubtitle(tracks, "eng", "forced", ["en"], "fr")).toBe("a0");
+    expect(chooseSubtitle(tracks, "eng", "forced", ["en"], "en")).toBe("s4");
+    expect(chooseSubtitle(tracks, "eng", "forced", ["en"], "de")).toBe("s3");
   });
 });

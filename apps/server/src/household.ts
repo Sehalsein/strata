@@ -33,7 +33,7 @@ import type { ProgressStore, WatchItem } from "./progress";
 import type { SecretBox } from "./secrets";
 import { householdSettingsSchema, HOUSEHOLD_SECRET_KEYS, SettingsStore, type HouseholdSettingsStore, type ServerSettingsStore, type Settings } from "./settings";
 import { Discovery } from "./sources/discovery";
-import { AddonError, assertAddonReady, catalogKey, followLink, isBuiltIn, MAX_HOME_ROWS, withStrata, defaultAddons, fetchSubtitleFile, findsSubtitles, inspectAddon, keepCatalogChoices, streamAddonListSchema, type StreamAddon } from "./sources/addons";
+import { AddonError, assertAddonReady, catalogKey, followLink, isBuiltIn, MAX_HOME_ROWS, withBuiltIns, defaultAddons, fetchSubtitleFile, findsSubtitles, inspectAddon, keepCatalogChoices, streamAddonListSchema, type StreamAddon } from "./sources/addons";
 import { Buffer } from "node:buffer";
 import { AddonHealth } from "./sources/addonHealth";
 import { AddonRows } from "./catalog/addonRows";
@@ -183,7 +183,7 @@ export class Household {
     const skipTimes = shared.skipTimes;
     this.playback = new PlaybackService(this.library, shared.sessions, shared.progress, settings, shared.ffmpeg, torbox, this.discovery, (_userId, show, s, e) => this.catalog.nextEpisode(show, s, e),
       (id) => this.housekeeping.recordPlayed(id),
-      (target) => this.subtitlesFor(target), (ref) => this.followAddonLink(ref), (target, durationMs) => skipTimes?.find(target, durationMs) ?? Promise.resolve([]));
+      (target, file, language) => this.subtitlesFor(target, file, language), (ref) => this.followAddonLink(ref), (target, durationMs) => skipTimes?.find(target, durationMs) ?? Promise.resolve([]));
   }
 
   /** Other sites' ids to the catalogue's and back. */
@@ -292,10 +292,10 @@ export class Household {
     return subtitleLanguagesOf(this.settings());
   }
 
-  /** Subtitles the household's add-ons have for a title, as tracks the apps fetch from this server. */
-  private async subtitlesFor(target: TitleTarget): Promise<UnlabeledTrack[]> {
+  /** Subtitles the household's add-ons have for the file playing, as tracks the apps fetch from this server. */
+  private async subtitlesFor(target: TitleTarget, file: { name: string; size: number }, language?: string): Promise<UnlabeledTrack[]> {
     if (!this.onlineSubtitles.active) return [];
-    const found = await this.onlineSubtitles.find(target);
+    const found = await this.onlineSubtitles.find(target, file, language);
     return found.map((s, i) => ({
       id: `a${i}`,
       codec: "webvtt",
@@ -405,14 +405,14 @@ export class Household {
   }
 
   /**
-   * The Stremio add-ons the household finds releases with, in the order it lists them.
-   * Until it changes the list, that's the server's Torrentio.
+   * The Stremio add-ons the household finds releases and subtitles with, in the order it
+   * lists them. Until it changes the list, that's the built-in ones.
    */
   addons(): StreamAddon[] {
     const raw = this.settingsStore.getSecret("streamAddons");
     if (raw === undefined) return defaultAddons();
     const parsed = streamAddonListSchema.safeParse(JSON.parse(raw));
-    return withStrata(parsed.success ? parsed.data : []);
+    return withBuiltIns(parsed.success ? parsed.data : []);
   }
 
   /**
@@ -424,7 +424,7 @@ export class Household {
     await assertAddonReady(found, this.shared.fetch);
     const list = this.addons();
     if (list.some((a) => a.url === found.url)) throw new AddonError("That add-on is already in the list.");
-    if (list.length >= MAX_ADDONS) throw new AddonError(`A household can have up to ${MAX_ADDONS} add-ons.`);
+    if (list.filter((a) => !isBuiltIn(a)).length >= MAX_ADDONS) throw new AddonError(`A household can have up to ${MAX_ADDONS} add-ons.`);
     // Its first catalogs start on Home, while there's room.
     let room = MAX_HOME_ROWS - list.reduce((n, a) => n + a.catalogs.filter((c) => c.home).length, 0);
     const catalogs = found.catalogs.map((c) => (c.home && room > 0 ? (room--, c) : { ...c, home: false }));
@@ -460,7 +460,7 @@ export class Household {
     const list = this.addons();
     const at = list.findIndex((a) => a.id === id);
     if (at < 0) return null;
-    if (isBuiltIn(list[at]!)) throw new AddonError("Strata is built in: it has no address to change.");
+    if (isBuiltIn(list[at]!)) throw new AddonError(`${list[at]!.name} is built in: its address can't be changed.`);
     const found = await inspectAddon(url, this.shared.fetch, allowPrivate);
     await assertAddonReady(found, this.shared.fetch);
     if (list.some((a, i) => i !== at && a.url === found.url)) throw new AddonError("That add-on is already in the list.");
@@ -496,7 +496,7 @@ export class Household {
     return failed;
   }
 
-  /** Removes every add-on but the built-in Strata entry (which can only be switched off). */
+  /** Removes every add-on but the built-in ones (which can only be switched off). */
   async removeAllAddons(): Promise<void> {
     await this.saveAddons(this.addons().filter(isBuiltIn));
   }
@@ -505,7 +505,7 @@ export class Household {
     const list = this.addons();
     const addon = list.find((a) => a.id === id);
     if (!addon) return false;
-    if (isBuiltIn(addon)) throw new AddonError("Strata is built in: switch it off instead.");
+    if (isBuiltIn(addon)) throw new AddonError(`${addon.name} is built in: switch it off instead.`);
     await this.saveAddons(list.filter((a) => a.id !== id));
     this.addonHealth.forget(id);
     return true;

@@ -111,6 +111,9 @@ export default function PrivacyPage() {
                   <b>TMDB and OMDb:</b> the server asks them for titles, artwork and ratings with your household's key. They aren't told who you are.
                 </li>
                 <li>
+                  <b>OpenSubtitles:</b> as a title starts, the server asks Stremio's OpenSubtitles service for its subtitles, by the title's IMDb id, unless your household switches it off. It isn't told who you are.
+                </li>
+                <li>
                   <b>TorBox:</b> if your household uses it, your device plays video straight from TorBox, so TorBox sees your device's IP address, as any website you visit does.
                 </li>
               </ul>

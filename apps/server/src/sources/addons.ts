@@ -64,22 +64,48 @@ export function strataAddon(enabled = true): StreamAddon {
   return { id: STRATA_ADDON_ID, url: "strata://builtin/manifest.json", name: "Strata", enabled, resources: ["stream"], idPrefixes: ["tt", "kitsu"], subtitleIdPrefixes: null, catalogs: [], kind: "strata", configurable: false, allowPrivate: true };
 }
 
-export const isBuiltIn = (a: Pick<StreamAddon, "kind">) => a.kind === "strata";
+export const OPENSUBTITLES_ID = "opensubtitles";
+const OPENSUBTITLES_URL = "https://opensubtitles-v3.strem.io/manifest.json";
 
-/** What a household has before it sets up its own list: the Strata entry. */
+/**
+ * The built-in OpenSubtitles entry: Stremio's public add-on (free, no key), so subtitles
+ * work before a household adds anything. It can be moved or switched off, never removed.
+ */
+export function openSubtitlesAddon(enabled = true): StreamAddon {
+  return { id: OPENSUBTITLES_ID, url: OPENSUBTITLES_URL, name: "OpenSubtitles", enabled, resources: ["subtitles"], idPrefixes: null, subtitleIdPrefixes: ["tt"], catalogs: [], kind: "stremio", configurable: false, allowPrivate: false };
+}
+
+/** The Strata entry: the server's own stream sources. */
+export const isStrata = (a: Pick<StreamAddon, "kind">) => a.kind === "strata";
+/** Every household has it: Strata or OpenSubtitles. */
+export const isBuiltIn = (a: Pick<StreamAddon, "kind" | "id">) => isStrata(a) || a.id === OPENSUBTITLES_ID;
+
+/** What a household has before it sets up its own list: the built-in entries. */
 export function defaultAddons(): StreamAddon[] {
-  return [strataAddon()];
+  return [strataAddon(), openSubtitlesAddon()];
 }
 
 /**
  * A saved list with the Strata entry in it: the old built-in Torrentio ("default") becomes
  * it, in its place and with its switch; a list without either gets it first.
  */
-export function withStrata(list: StreamAddon[]): StreamAddon[] {
-  if (list.some(isBuiltIn)) return list;
+function withStrata(list: StreamAddon[]): StreamAddon[] {
+  if (list.some(isStrata)) return list;
   const legacy = list.findIndex((a) => a.id === "default");
   if (legacy >= 0) return list.map((a, i) => (i === legacy ? strataAddon(a.enabled) : a));
   return [strataAddon(), ...list];
+}
+
+/**
+ * A saved list with every built-in entry in it. OpenSubtitles v3 added by hand, before it
+ * was built in, becomes the entry, in its place and with its switch; else it goes last.
+ */
+export function withBuiltIns(saved: StreamAddon[]): StreamAddon[] {
+  const list = withStrata(saved);
+  if (list.some((a) => a.id === OPENSUBTITLES_ID)) return list;
+  const byHand = list.findIndex((a) => a.url === OPENSUBTITLES_URL);
+  if (byHand >= 0) return list.map((a, i) => (i === byHand ? openSubtitlesAddon(a.enabled) : a));
+  return [...list, openSubtitlesAddon()];
 }
 
 /** A pasted add-on address as its manifest URL: stremio:// becomes https://, /manifest.json is added. */
@@ -403,11 +429,13 @@ export interface AddonSubtitle {
   url: string;
   /** As the add-on gives it: usually ISO 639-2 ("eng", "pob"…). */
   lang: string;
+  /** Names of the release it was made for, when the add-on says (OpenSubtitles does). */
+  releases?: string[];
 }
 
 /**
  * Subtitles for `id` (an IMDb id, "tt…:S:E", or "kitsu:…"). `extra` helps it match the
- * release (OpenSubtitles goes by file name and size).
+ * release, for the add-ons that go by file name and size.
  */
 export async function addonSubtitles(
   addon: StreamAddon,
@@ -424,10 +452,11 @@ export async function addonSubtitles(
   const path = `${addonBase(addon.url)}/subtitles/${type}/${encodeURIComponent(id)}${params ? `/${params}` : ""}.json`;
   const res = await addonFetch(path, addon.allowPrivate, fetchImpl, { headers: { Accept: "application/json" }, signal: signal ?? AbortSignal.timeout(8_000) });
   if (!res.ok) throw new Error(`${addon.name} ${res.status}`);
-  const body = (await readJson(res)) as { subtitles?: { id?: unknown; url?: unknown; lang?: unknown }[] } | null;
+  const body = (await readJson(res)) as { subtitles?: { id?: unknown; url?: unknown; lang?: unknown; subtitleFileName?: unknown; movieReleaseName?: unknown }[] } | null;
   return (body?.subtitles ?? []).flatMap((s) => {
     if (typeof s.url !== "string" || !/^https?:\/\//i.test(s.url)) return [];
-    return [{ id: typeof s.id === "string" || typeof s.id === "number" ? String(s.id) : undefined, url: s.url, lang: typeof s.lang === "string" ? s.lang : "und" }];
+    const releases = [s.subtitleFileName, s.movieReleaseName].filter((n): n is string => typeof n === "string" && n !== "").map((n) => n.slice(0, 300));
+    return [{ id: typeof s.id === "string" || typeof s.id === "number" ? String(s.id) : undefined, url: s.url, lang: typeof s.lang === "string" ? s.lang : "und", ...(releases.length ? { releases } : {}) }];
   });
 }
 

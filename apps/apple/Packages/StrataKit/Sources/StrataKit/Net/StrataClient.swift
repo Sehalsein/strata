@@ -417,9 +417,11 @@ public final class StrataClient: Sendable {
                      candidateId: String? = nil,
                      startMs: Int? = nil,
                      audioStreamIndex: Int? = nil,
+                     subtitleLanguage: String? = nil,
                      caps: ClientCaps = .current) async throws -> PlayOutcome {
         let body = PlayBody(itemId: try await itemId(target), candidateId: candidateId, startMs: startMs, audioStreamIndex: audioStreamIndex,
-                            preferMaxHeight: candidateId == nil ? NetworkConditions.shared.preferredMaxHeight : nil, caps: caps)
+                            preferMaxHeight: candidateId == nil ? NetworkConditions.shared.preferredMaxHeight : nil,
+                            subtitleLanguage: subtitleLanguage, caps: caps)
         switch try await prepare("/api/v2/playback-sessions", body) {
         case .needsProbe(let fileId, let url): return .needsProbe(fileId: fileId, url: url)
         case .preparing(let status): return .preparing(status)
@@ -487,9 +489,10 @@ public final class StrataClient: Sendable {
 
     /// A file to download and watch offline: its link and how to play it on the device.
     /// Like `play`, the server may first need the file's media info, or time to get it ready.
-    public func prepareDownload(_ target: PlaybackTarget, candidateId: String? = nil, caps: ClientCaps = .current) async throws -> DownloadOutcome {
+    public func prepareDownload(_ target: PlaybackTarget, candidateId: String? = nil, subtitleLanguage: String? = nil, caps: ClientCaps = .current) async throws -> DownloadOutcome {
         let body = PlayBody(itemId: try await itemId(target), candidateId: candidateId, startMs: nil, audioStreamIndex: nil,
-                            preferMaxHeight: candidateId == nil ? NetworkConditions.shared.preferredMaxHeight : nil, caps: caps)
+                            preferMaxHeight: candidateId == nil ? NetworkConditions.shared.preferredMaxHeight : nil,
+                            subtitleLanguage: subtitleLanguage, caps: caps)
         switch try await prepare("/api/v2/downloads", body) {
         case .needsProbe(let fileId, let url): return .needsProbe(fileId: fileId, url: url)
         case .preparing(let status): return .preparing(status)
@@ -884,6 +887,8 @@ private struct PlayBody: Encodable {
     var audioStreamIndex: Int?
     /// Without a chosen source: prefer one no taller than this (on cellular data).
     var preferMaxHeight: Int?
+    /// The subtitle language set on this device (ISO 639-1); nil leaves it to the server.
+    var subtitleLanguage: String?
     var caps: ClientCaps
 }
 
