@@ -109,21 +109,30 @@ function releaseOf(name: string) {
   };
 }
 
+/** Which disc of a split rip a name is for ("Film.CD2.avi" → 2). */
+function discOf(name: string): number | undefined {
+  const m = /(?:^|[^a-z0-9])cd ?(\d)(?![a-z0-9])/i.exec(name);
+  return m ? Number(m[1]) : undefined;
+}
+
 /**
  * Subtitles made for the file's own release first, then those from the same kind of source
- * (Blu-ray, web…), as those are the ones in time with it; halves of a two-disc rip last.
+ * (Blu-ray, web…), as those are the ones in time with it. Halves of a two-disc rip come last,
+ * unless the file is that same half.
  * Otherwise, and for add-ons that don't name releases, the add-on's order stays.
  */
 export function bestForFile(found: AddonSubtitle[], fileName: string): AddonSubtitle[] {
   const file = releaseOf(fileName);
+  const fileDisc = discOf(fileName);
   const score = (s: AddonSubtitle) => {
     const names = s.releases ?? [];
     const releases = names.map(releaseOf);
-    const source = releases.find((r) => r.source)?.source;
+    const sources = releases.flatMap((r) => r.source ?? []);
+    const discs = names.flatMap((n) => discOf(n) ?? []);
     let points = 0;
     if (file.group && releases.some((r) => r.group === file.group)) points += 4;
-    if (file.source && source) points += source === file.source ? 2 : -1;
-    if (names.some((n) => /(?:^|[^a-z0-9])cd ?\d(?![a-z0-9])/i.test(n))) points -= 8;
+    if (file.source && sources.length) points += sources.includes(file.source) ? 2 : -1;
+    if (discs.length) points += fileDisc !== undefined && discs.includes(fileDisc) ? 8 : -8;
     return points;
   };
   return found

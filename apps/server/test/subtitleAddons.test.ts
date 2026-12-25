@@ -180,6 +180,24 @@ describe("built-in OpenSubtitles", () => {
     const found = [{ url: "a", lang: "eng" }, { url: "b", lang: "eng" }];
     expect(bestForFile(found, "Film.1080p.WEB-DL.mkv")).toEqual(found);
   });
+
+  test("any of a subtitle's release names can match the file's source", () => {
+    const found = [
+      { url: "unknown", lang: "eng" },
+      { url: "both", lang: "eng", releases: ["Film.1999.DVDRip.srt", "Film.1999.BluRay.x264-ABC"] },
+    ];
+    expect(bestForFile(found, "Film.1999.1080p.BluRay.x264-WiKi.mkv").map((s) => s.url)).toEqual(["both", "unknown"]);
+  });
+
+  test("half of a split rip gets that half's subtitles; a whole film gets neither half first", () => {
+    const found = [
+      { url: "cd1", lang: "eng", releases: ["Film.1999.DVDRip.XviD-ABC.CD1.srt"] },
+      { url: "whole", lang: "eng", releases: ["Film.1999.DVDRip.XviD-ABC.srt"] },
+      { url: "cd2", lang: "eng", releases: ["Film.1999.DVDRip.XviD-ABC.CD2.srt"] },
+    ];
+    expect(bestForFile(found, "Film.1999.DVDRip.XviD-ABC.CD2.avi").map((s) => s.url)).toEqual(["cd2", "whole", "cd1"]);
+    expect(bestForFile(found, "Film.1999.DVDRip.XviD-ABC.avi")[0]!.url).toBe("whole");
+  });
 });
 
 describe("hostile subtitle files", () => {

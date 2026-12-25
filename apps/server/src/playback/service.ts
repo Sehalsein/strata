@@ -391,7 +391,7 @@ export class PlaybackService {
    * file, makes sure it's reachable (a fresh TorBox link) and its media known (or throws
    * NeedsProbeError for the app to read it), and plans how it plays. The caller then
    * refuses what it can't use: refuseServerStream to play, playsOnDevice to download.
-   * `onFile` is told the file as soon as it's chosen.
+   * `onFile` is told the file as soon as it's chosen, and again if another has to be.
    */
   private async prepare(req: Omit<PlayRequest, "startMs">, onFile?: (file: FileRow) => void) {
     const { file, first } = await this.reachableFile(req, onFile);
@@ -428,6 +428,7 @@ export class PlaybackService {
       // Chosen again with it gone, as each repeat of this request (while it gets ready) is.
       log.info(`${file.name} was removed from TorBox; choosing again`);
       const again = await this.chooseFile(req);
+      onFile?.(again);
       return { file: again, first: await this.resolveInput(again) };
     }
   }
