@@ -51,7 +51,7 @@ export const SECTIONS: { name: string; blurb: string; articles: Omit<Article, "s
       { path: "/addons/guides/torrentio", title: "Torrentio", summary: "Your own Torrentio, with TorBox and your filters.", keywords: "torrentio torbox tb+ cached", body: Torrentio },
       { path: "/addons/guides/mediafusion", title: "MediaFusion", summary: "Streams with filters for size, quality and seeders.", keywords: "mediafusion elfhosted torbox", body: MediaFusion },
       { path: "/addons/guides/jackettio", title: "Jackettio", summary: "Streams from the Jackett indexers you run yourself.", keywords: "jackettio jackett self-hosted indexers", body: Jackettio },
-      { path: "/addons/guides/opensubtitles", title: "OpenSubtitles v3", summary: "Subtitles in your languages, with nothing to set up.", keywords: "opensubtitles subtitles", body: OpenSubtitles },
+      { path: "/addons/guides/opensubtitles", title: "OpenSubtitles", summary: "Built in: subtitles in your languages, with nothing to set up.", keywords: "opensubtitles subtitles", body: OpenSubtitles },
       { path: "/addons/guides/cinemeta", title: "Cinemeta", summary: "Stremio's popular and featured catalogs as rows.", keywords: "cinemeta catalogs rows", body: Cinemeta },
       { path: "/addons/guides/aiometadata", title: "AIOMetadata", summary: "Catalogs from TMDB, AniList, MDBList, Trakt and more.", keywords: "aiometadata catalogs mdblist trakt tmdb anilist", body: AioMetadata },
       { path: "/addons/guides/mdblist", title: "MDBList", summary: "Your own MDBList lists as rows in the apps.", keywords: "mdblist lists catalogs api key", body: MdbList },

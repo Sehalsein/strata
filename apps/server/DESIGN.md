@@ -511,9 +511,12 @@ can't be converted; in device mode the app reads them from the file and draws th
 (sent as `embedded: false` with their `streamIndex`).
 
 Subtitle add-ons (any Stremio add-on with the `subtitles` resource, like OpenSubtitles v3)
-sit in the same add-on list as stream add-ons. As a title starts, `AddonSubtitleFinder`
-asks them by IMDb or Kitsu id, alongside getting the file ready, and keeps the best few in
-each of the household's subtitle languages (`subtitleLanguages`, else its language); slow
+sit in the same add-on list as stream add-ons. OpenSubtitles is built in (`openSubtitlesAddon`:
+Stremio's public add-on, no key), so it can be switched off but not removed. As a title starts, `AddonSubtitleFinder`
+asks them by IMDb or Kitsu id, with the chosen file's name and size so they can match the
+release (OpenSubtitles ignores them, so it isn't sent them; `bestForFile` puts the subtitles
+it names for the file's release first), alongside getting the file ready. It keeps the best few in the device's subtitle
+language and each of the household's (`subtitleLanguages`, else its language); slow
 ones are left out after 4 s. They come after the file's own tracks as `a<n>`, each with a
 link to `GET /api/subtitles/<token>.vtt`. The token is signed for the household and names
 the add-on and its file, so the route fetches only that (the add-on must still be on) and
@@ -522,7 +525,8 @@ converts it to WebVTT in TypeScript (`webvtt.ts`), which works on the cloud serv
 The apps hold no subtitle logic: every track comes with a `label` to show as it is, and the
 response says which track to turn on (`selectedSubtitleId`), from `autoSubtitles` (forced
 only, when the audio is foreign, or always) and the audio's language
-(`src/playback/subtitleChoice.ts`).
+(`src/playback/subtitleChoice.ts`). A Subtitle Language set on the device comes with the play
+(`subtitleLanguage`) and is turned on whenever the title has it, before any of those.
 
 Skip segments: `segments` in the play and download responses lists the title's intro,
 recap, credits and preview in media time. `SkipTimes` (`src/playback/skipTimes.ts`) is

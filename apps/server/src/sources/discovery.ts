@@ -12,7 +12,7 @@ import { SharedWork } from "../inFlight";
 import { AddonPausedError, type AddonHealth } from "./addonHealth";
 import { globalFetch } from "../net";
 import { targetRef, type TitleTarget } from "../catalog/ref";
-import { addonStreams, defaultAddons, findsStreams, isBuiltIn, isInfoHash, manifestUrl, type StreamAddon } from "./addons";
+import { addonStreams, defaultAddons, findsStreams, isStrata, isInfoHash, manifestUrl, type StreamAddon } from "./addons";
 import { AddonAnswers, type AnswerContext } from "./addonAnswers";
 
 export { isInfoHash, parseSize } from "./addons";
@@ -123,7 +123,7 @@ export class Discovery {
   /** Whether it can find anything: TorBox for torrents, or a stream add-on (whose links play without it). */
   get available(): boolean {
     if (!this.settings().discoveryEnabled) return false;
-    return !!this.torbox() || this.addons().some((a) => a.enabled && findsStreams(a) && !isBuiltIn(a));
+    return !!this.torbox() || this.addons().some((a) => a.enabled && findsStreams(a) && !isStrata(a));
   }
 
   /** Releases for a title, ranked, excluding ones already in the library. */
@@ -372,7 +372,7 @@ export class Discovery {
       // Its place in the list is set after the cache: moving it doesn't need a new search.
       const at = (r: Release[]) => r.map((x) => ({ ...x, addonOrder: place * 10_000 + (x.addonOrder ?? 0) }));
       // The built-in entry is the server's Torrentio and TorBox's own search, in its place.
-      if (isBuiltIn(addon)) {
+      if (isStrata(addon)) {
         const torrentio = this.serverTorrentio(settings.torrentioUrl);
         if (torrentio && imdbId && tmdbTarget) jobs.push(this.sourceCache.get(`strata:${cacheKey}:imdb`, () => this.fromAddon(torrentio, "Strata (Torrentio)", addon.id, imdbId, tmdbTarget, context)).then(at));
         if (torrentio && kitsu) jobs.push(this.sourceCache.get(`strata:${cacheKey}:kitsu`, () => this.fromAddon(torrentio, "Strata (Torrentio)", addon.id, kitsu, target, context, true)).then(at));

@@ -218,10 +218,9 @@ export function OpenSubtitles() {
     <>
       <Facts kind="Subtitles" setup="No" torbox="No" site="Stremio's official add-on" />
       <Steps>
-        <Step title="Add this address to Strata">
-          <Code>{`https://opensubtitles-v3.strem.io/manifest.json`}</Code>
+        <Step title="Nothing to install">
           <P>
-            <Path items={["Settings", "Add-ons"]} /> → <UI>+ Add add-on</UI>.
+            It's built in and on from the start. Switch it off under <Path items={["Settings", "Add-ons"]} /> if you don't want it.
           </P>
         </Step>
         <Step title="Choose your languages">
@@ -343,7 +342,7 @@ export function Directory() {
           [<A href="/addons/guides/mediafusion">MediaFusion</A>, "Streams", "Yes"],
           [<A href="/addons/guides/aiostreams">AIOStreams</A>, "Streams, combined", "Yes"],
           [<A href="/addons/guides/jackettio">Jackettio</A>, "Streams, self-hosted", "Yes"],
-          [<A href="/addons/guides/opensubtitles">OpenSubtitles v3</A>, "Subtitles", "No"],
+          [<A href="/addons/guides/opensubtitles">OpenSubtitles</A>, "Subtitles (built in)", "No"],
           [<A href="/addons/guides/cinemeta">Cinemeta</A>, "Catalogs", "No"],
           [<A href="/addons/guides/aiometadata">AIOMetadata</A>, "Catalogs", "No"],
           [<A href="/addons/guides/mdblist">MDBList</A>, "Catalogs from your lists", "No"],
@@ -355,13 +354,10 @@ export function Directory() {
           <UI>AIOStreams</UI> or <UI>Comet</UI>, with your TorBox key, for streams.
         </li>
         <li>
-          <UI>OpenSubtitles v3</UI> for subtitles.
-        </li>
-        <li>
           <UI>AIOMetadata</UI> or <UI>Cinemeta</UI> for extra rows.
         </li>
       </List>
-      <P>A household can have up to 10 add-ons, and the built-in Strata add-on is always there too.</P>
+      <P>A household can have up to 10 add-ons, and the built-in Strata and OpenSubtitles add-ons are always there too.</P>
       <Callout type="note" title="These are third-party services">
         <p>Add-ons are run by other people, and their pages change. If a step here doesn't match what you see, follow the add-on's own page — the part that matters to Strata is the install link it gives you.</p>
       </Callout>

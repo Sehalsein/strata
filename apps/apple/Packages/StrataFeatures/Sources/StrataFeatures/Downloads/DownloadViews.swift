@@ -29,9 +29,10 @@ extension AppServices {
     func startDownload(_ target: PlaybackTarget, candidateId: String?, title: String, subtitle: String?, artworkURL: URL?) async -> DownloadAttempt {
         guard let client, let signInID = store.activeID else { return .failed(String(localized: "Not connected to a server.", bundle: .module)) }
         var probed = Set<Int>()
+        let subtitleLanguage = PlaybackPreferences.preferredSubtitleLanguage
         do {
             while true {
-                switch try await client.prepareDownload(target, candidateId: candidateId) {
+                switch try await client.prepareDownload(target, candidateId: candidateId, subtitleLanguage: subtitleLanguage.isEmpty ? nil : subtitleLanguage) {
                 case .ready(let response):
                     if let free = DownloadStore.freeSpace, Int64(response.candidate.size) > free {
                         let need = Formatting.size(bytes: response.candidate.size) ?? String(localized: "more space", bundle: .module)

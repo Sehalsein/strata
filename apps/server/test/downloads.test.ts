@@ -48,6 +48,11 @@ describe("downloads", () => {
     expect(res.chapters).toHaveLength(1);
   });
 
+  test("turn on the subtitle language set on the device", async () => {
+    expect((await service().prepareDownload(movie)).selectedSubtitleId).toBeNull();
+    expect((await service().prepareDownload({ ...movie, subtitleLanguage: "en" })).selectedSubtitleId).toBe("s2");
+  });
+
   test("files on the server's disk download from the server", async () => {
     const res = await service().prepareDownload({ ...movie, candidateId: "file:3" });
     expect(res.url).toBe("/api/files/3/content");

@@ -163,7 +163,7 @@ export function AddonsSection() {
         open={confirmClear}
         onOpenChange={setConfirmClear}
         title="Delete every add-on?"
-        description="Strata stops asking all of them (its own built-in entry stays). You can add them again with their manifest URLs."
+        description="Strata stops asking all of them (the built-in ones stay). You can add them again with their manifest URLs."
         confirmLabel="Delete all"
         onConfirm={clear}
       />

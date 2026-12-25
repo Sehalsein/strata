@@ -266,7 +266,7 @@ export interface StreamAddon {
   catalogs: { key: string; name: string; type: "movie" | "show"; home: boolean }[];
   /** It's asked for anime by Kitsu id too. */
   anime: boolean;
-  /** The built-in Strata entry (always there; it can be moved or switched off, not edited or removed). */
+  /** A built-in entry: Strata or OpenSubtitles (always there; it can be moved or switched off, not edited or removed). */
   isDefault: boolean;
   builtIn: boolean;
   /** What a built-in add-on covers, in words. */

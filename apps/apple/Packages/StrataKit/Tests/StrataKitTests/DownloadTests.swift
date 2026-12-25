@@ -21,13 +21,14 @@ final class DownloadTests: XCTestCase {
 
     func testPrepareDownloadResolvesTheServersOwnAddress() async throws {
         StubProtocol.reset { _ in .json(200, Self.response) }
-        guard case .ready(let res) = try await client().prepareDownload(.bunny, candidateId: "file:7") else { return XCTFail("expected ready") }
+        guard case .ready(let res) = try await client().prepareDownload(.bunny, candidateId: "file:7", subtitleLanguage: "fr") else { return XCTFail("expected ready") }
         XCTAssertEqual(res.url.absoluteString, "http://strata.test:8420/api/v2/files/7/content")
         XCTAssertEqual(res.mode, .device)
         XCTAssertEqual(res.subtitleTracks.first?.isEmbedded, true)
         let req = try XCTUnwrap(StubProtocol.recorded.first)
         XCTAssertEqual(req.url?.path, "/api/v2/downloads")
         XCTAssertEqual(req.jsonBody?["candidateId"] as? String, "file:7")
+        XCTAssertEqual(req.jsonBody?["subtitleLanguage"] as? String, "fr")
         XCTAssertNil(req.jsonBody?["preferMaxHeight"], "a chosen source is kept")
     }
 

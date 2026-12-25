@@ -8,7 +8,7 @@ import { recentLogs } from "../../log";
 import { dashboardUrls } from "../../platform/network";
 import { householdSettingsSchema, SECRET_KEYS, serverSettingsSchema, settingsSchema, type SecretKey } from "../../settings";
 import { toCandidate } from "../../sources/resolver";
-import { AddonError, addonBase, addonOrigin, catalogKey, isBuiltIn, type StreamAddon } from "../../sources/addons";
+import { AddonError, addonBase, addonOrigin, catalogKey, isBuiltIn, isStrata, type StreamAddon } from "../../sources/addons";
 import { MAX_ADDON_ROWS_PER_PAGE, PAGE_IDS, pageLayoutSchema } from "../../catalog/pageLayouts";
 import { imageUrl, yearOf } from "../../catalog/tmdb";
 import { formatLegacyRef, targetRef } from "../../catalog/ref";
@@ -530,7 +530,7 @@ function addonDto(a: StreamAddon, household: { addonHealth: { view(id: string): 
     name: a.name,
     host: builtIn ? "Built in" : addonOrigin(a.url),
     /** What a built-in add-on is made of, in words. */
-    description: builtIn ? "Torrentio, TorBox's own search and its cache check. Needs only a TorBox key." : undefined,
+    description: isStrata(a) ? "Torrentio, TorBox's own search and its cache check. Needs only a TorBox key." : builtIn ? "Subtitles in your languages. Free, with nothing to set up." : undefined,
     builtIn,
     enabled: a.enabled,
     kind: a.kind,
