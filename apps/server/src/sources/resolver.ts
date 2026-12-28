@@ -31,7 +31,7 @@ export interface Candidate {
   // For the apps to show as they are (they know nothing about providers).
   /** The source's name. */
   label: string;
-  /** Where it comes from: "Library", or the service it would play from. */
+  /** Where it comes from: "Library", "TorBox", or the add-on's name. */
   originLabel: string;
   /** Size and other facts, e.g. "48.3 GB · 42 seeders". */
   detail?: string;
@@ -53,7 +53,8 @@ export function detailLabel(size: number, seeders?: number): string | undefined 
 
 const SOURCE_RANK: Record<NonNullable<ParsedName["source"]>, number> = { remux: 5, bluray: 4, web: 3, hdtv: 2, dvd: 1, cam: 0 };
 
-export function toCandidate(file: FileRow): Candidate {
+/** `linkOrigin` names the add-on a kept link came from (`Library.linkOrigin`). */
+export function toCandidate(file: FileRow, linkOrigin?: (ref: string) => string | undefined): Candidate {
   const parsed = JSON.parse(file.parsedJson ?? "{}") as ParsedName;
   const probe = file.probeJson ? (JSON.parse(file.probeJson) as MediaInfo) : undefined;
   return {
@@ -71,7 +72,7 @@ export function toCandidate(file: FileRow): Candidate {
     probed: !!probe,
     availability: "ready",
     label: file.name,
-    originLabel: PROVIDER_LABEL[file.provider],
+    originLabel: (file.provider === "link" ? linkOrigin?.(file.ref) : undefined) ?? PROVIDER_LABEL[file.provider],
     detail: detailLabel(file.size),
   };
 }
@@ -110,5 +111,5 @@ export function rankCandidates(candidates: Candidate[], settings: Pick<Settings,
 
 /** The library's copies of a movie or an episode, best first. */
 export async function findCandidates(library: Library, settings: Settings, target: TitleTarget): Promise<Candidate[]> {
-  return rankCandidates((await library.filesFor(targetRef(target), target.season, target.episode)).map(toCandidate), settings);
+  return rankCandidates((await library.filesFor(targetRef(target), target.season, target.episode)).map((f) => toCandidate(f, library.linkOrigin)), settings);
 }

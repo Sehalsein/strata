@@ -19,9 +19,9 @@ const hosts = (process.env.RELAY_HOSTS ?? "graphql.anilist.co,torrentio.strem.fu
   .map((h) => h.trim().toLowerCase())
   .filter(Boolean);
 /** The request headers passed on: the rest (Cloud Run's own, the relay's) stay here. */
-const PASSED_ON = ["accept", "accept-language", "authorization", "content-type", "user-agent"];
+const PASSED_ON = ["accept", "accept-language", "authorization", "content-type", "range", "user-agent"];
 /** The answer's headers passed back, for the server's parsing and its backoff. */
-const PASSED_BACK = ["content-type", "location", "retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"];
+const PASSED_BACK = ["content-type", "content-range", "location", "retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"];
 const TIMEOUT_MS = 20_000;
 const MAX_BODY_BYTES = 1024 * 1024;
 
@@ -70,7 +70,8 @@ createServer(async (req, res) => {
       if (v) out[h] = v;
     }
     // Answers are mostly JSON: compressed, they cost a fraction of the transfer.
-    const gzip = upstream.body && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+    // Not a piece of a file (a playback link being checked).
+    const gzip = upstream.body && !req.headers.range && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
     if (gzip) out["content-encoding"] = "gzip";
     res.writeHead(upstream.status, out);
     // The host and status only: the address itself can hold an add-on's key.

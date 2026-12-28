@@ -477,13 +477,33 @@ export async function fetchSubtitleFile(url: string, addon: Pick<StreamAddon, "u
  * Where an add-on's playback link leads now: the file's own address after its redirects (a
  * debrid service's download link), checked hop by hop like any add-on address. Nothing is
  * downloaded: only the first byte is asked for. A link that answers itself (the add-on
- * serves the file) is its own address.
+ * serves the file) is its own address. `size` is the file's, as the add-on listed it: what
+ * answers with a small fraction of it is a message, not the file (MessageVideoError).
  */
-export async function followLink(url: string, addon: Pick<StreamAddon, "url" | "allowPrivate">, fetchImpl: typeof fetch = globalFetch): Promise<string> {
+export async function followLink(url: string, addon: Pick<StreamAddon, "url" | "allowPrivate">, fetchImpl: typeof fetch = globalFetch, size = 0): Promise<string> {
   const { res, url: at } = await fetchFollowingAt(url, addon, fetchImpl, { headers: { Range: "bytes=0-0" }, signal: AbortSignal.timeout(20_000) });
   await res.body?.cancel().catch(() => {});
   if (!res.ok) throw new Error(`Link answered ${res.status}`);
+  if (isMessageVideo(at, res, size)) throw new MessageVideoError();
   return at;
+}
+
+/** A link that led to a short clip saying why it won't play ("Opened on a different connection", "Link expired"). */
+export class MessageVideoError extends Error {
+  constructor() {
+    super("The link led to a message, not the file");
+  }
+}
+
+/** Where ElfHosted's add-ons keep those clips. */
+const MESSAGE_HOSTS = new Set(["slate.elfhosted.com"]);
+const MESSAGE_MIN_FILE_BYTES = 100 * 1024 * 1024;
+
+function isMessageVideo(url: string, res: Response, size: number): boolean {
+  if (MESSAGE_HOSTS.has(new URL(url).hostname.toLowerCase())) return true;
+  if (size < MESSAGE_MIN_FILE_BYTES) return false;
+  const total = /\/(\d+)$/.exec(res.headers.get("content-range") ?? "")?.[1] ?? (res.status === 200 ? res.headers.get("content-length") : null);
+  return !!total && Number(total) > 0 && Number(total) < size / 10;
 }
 
 /**

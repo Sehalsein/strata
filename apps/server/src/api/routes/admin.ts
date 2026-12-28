@@ -309,7 +309,7 @@ export const adminRoutes = new Hono<Env>()
     return c.json({
       total,
       items: rows.map(({ file: f, title, year, lastAccessedAt, addedAt }) => ({
-        ...toCandidate(f),
+        ...toCandidate(f, c.var.household.library.linkOrigin),
         ref: f.provider === "local" ? f.ref : undefined,
         matchStatus: f.matchStatus,
         mediaType: f.mediaType,

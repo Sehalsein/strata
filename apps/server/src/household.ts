@@ -19,9 +19,9 @@ import { CatalogueTmdb, type CatalogueReader } from "./catalog/store/reader";
 import type { ApiCache } from "./catalog/apiCache";
 import { ADDS_PER_HOUSEHOLD, PLAY_REPORTS_PER_USER, SEARCHES_PER_HOUSEHOLD, type Throttle } from "./throttle";
 import type { Db } from "./db";
-import { Library } from "./library";
+import { Library, type FileRow } from "./library";
 import type { FfmpegInfo } from "./platform/ffmpeg";
-import { PlaybackError, PlaybackService, type UnlabeledTrack } from "./playback/service";
+import { AddonLinkError, PlaybackError, PlaybackService, type UnlabeledTrack } from "./playback/service";
 import type { SkipTimes } from "./playback/skipTimes";
 import { AddonSubtitleFinder, type OnlineSubtitle } from "./playback/addonSubtitles";
 import { subtitleLanguagesOf } from "./playback/subtitleChoice";
@@ -33,7 +33,7 @@ import type { ProgressStore, WatchItem } from "./progress";
 import type { SecretBox } from "./secrets";
 import { householdSettingsSchema, HOUSEHOLD_SECRET_KEYS, SettingsStore, type HouseholdSettingsStore, type ServerSettingsStore, type Settings } from "./settings";
 import { Discovery } from "./sources/discovery";
-import { AddonError, assertAddonReady, catalogKey, followLink, isBuiltIn, MAX_HOME_ROWS, withBuiltIns, defaultAddons, fetchSubtitleFile, findsSubtitles, inspectAddon, keepCatalogChoices, streamAddonListSchema, type StreamAddon } from "./sources/addons";
+import { AddonError, assertAddonReady, catalogKey, followLink, isBuiltIn, MAX_HOME_ROWS, MessageVideoError, withBuiltIns, defaultAddons, fetchSubtitleFile, findsSubtitles, inspectAddon, keepCatalogChoices, streamAddonListSchema, type StreamAddon } from "./sources/addons";
 import { Buffer } from "node:buffer";
 import { AddonHealth } from "./sources/addonHealth";
 import { AddonRows } from "./catalog/addonRows";
@@ -49,6 +49,9 @@ import { runtime } from "#runtime";
 import { logger } from "./log";
 
 const log = logger("household");
+
+/** How recently an add-on must have given a link for it to be played without asking again. */
+const LINK_FRESH_MS = 5 * 60_000;
 
 const PROVIDER_NAMES: Record<SecretKey, string> = { tmdbApiKey: "TMDB", omdbApiKey: "OMDb", torboxApiKey: "TorBox" };
 
@@ -176,6 +179,7 @@ export class Household {
       episodeOn: ids.episodeOn.bind(ids),
       airDate: (t: TitleTarget) => ids.airDate(t.titleId, t.mediaType === "movie" ? undefined : t.season, t.episode),
     };
+    this.library.linkOrigin = (ref) => this.linkAddonName(ref);
     this.discovery = new Discovery(discoveryIds, this.library, settings, torbox, shared.fetch, (id, hash, name) => this.recordAdded(id, hash, name),
       () => shared.throttle.spend(`adds:${organizationId}`, ADDS_PER_HOUSEHOLD, "This household has added a lot of releases to TorBox today."),
       () => this.addons(), this.addonHealth, (data) => shared.box.seal(data, `link:${organizationId}`));
@@ -183,7 +187,7 @@ export class Household {
     const skipTimes = shared.skipTimes;
     this.playback = new PlaybackService(this.library, shared.sessions, shared.progress, settings, shared.ffmpeg, torbox, this.discovery, (_userId, show, s, e) => this.catalog.nextEpisode(show, s, e),
       (id) => this.housekeeping.recordPlayed(id),
-      (target, file, language) => this.subtitlesFor(target, file, language), (ref) => this.followAddonLink(ref), (target, durationMs) => skipTimes?.find(target, durationMs) ?? Promise.resolve([]));
+      (target, file, language) => this.subtitlesFor(target, file, language), (file) => this.followAddonLink(file), (target, durationMs) => skipTimes?.find(target, durationMs) ?? Promise.resolve([]));
   }
 
   /** Other sites' ids to the catalogue's and back. */
@@ -227,26 +231,60 @@ export class Household {
     else await this.shared.picks.forget(userId, this.organizationId, item);
   }
 
+  /** The name of the add-on a kept link came from, for Choose Source. */
+  private linkAddonName(sealedRef: string): string | undefined {
+    try {
+      const claim = JSON.parse(this.shared.box.open(sealedRef, `link:${this.organizationId}`)) as { a?: unknown };
+      return this.addons().find((a) => a.id === claim.a)?.name;
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
-   * Where a kept add-on link (a library file's sealed ref) plays from now: its add-on's link
-   * followed to the file. The add-on must still be in the list and on.
+   * Where a kept add-on link plays from now: the add-on's current link for that copy (the
+   * one kept, if it no longer lists it), followed to the file. When that leads nowhere, or to
+   * a message instead of the file, the add-on is asked once more. It must still be in the
+   * list and on.
    */
-  private async followAddonLink(sealedRef: string): Promise<string> {
+  private async followAddonLink(file: FileRow): Promise<string> {
     let claim: { a?: unknown; u?: unknown };
     try {
-      claim = JSON.parse(this.shared.box.open(sealedRef, `link:${this.organizationId}`));
+      claim = JSON.parse(this.shared.box.open(file.ref, `link:${this.organizationId}`));
     } catch {
       throw new PlaybackError("This copy can't be played any more. Pick another source.", 410);
     }
     const addon = this.addons().find((a) => a.id === claim.a);
     if (!addon || typeof claim.u !== "string") throw new PlaybackError("The add-on this copy came from has been removed. Pick another source.", 410);
     if (!addon.enabled) throw new PlaybackError(`${addon.name} is switched off, so this copy can't play. Pick another source.`, 409);
-    const url = claim.u;
+    const fresh = async (maxAgeMs: number) => {
+      if (!file.mediaType || !file.titleId) return undefined;
+      const target = { mediaType: file.mediaType, titleId: file.titleId, season: file.season ?? undefined, episode: file.episode ?? undefined };
+      return this.discovery.freshLink(target, addon.id, { key: file.sourceHash, name: file.name, size: file.size }, maxAgeMs).catch(() => undefined);
+    };
+    // A message is an answer: it doesn't count against the add-on's health.
+    const follow = async (url: string) => {
+      const at = await this.addonHealth.track(addon.id, addon.name, () =>
+        followLink(url, addon, this.shared.fetch, file.size).catch((err) => {
+          if (err instanceof MessageVideoError) return err;
+          throw err;
+        }));
+      if (at instanceof MessageVideoError) throw at;
+      return at;
+    };
     try {
-      return await this.addonHealth.track(addon.id, addon.name, () => followLink(url, addon, this.shared.fetch));
+      return await follow((await fresh(LINK_FRESH_MS)) ?? claim.u);
     } catch (err) {
-      log.warn(`${addon.name}'s link didn't lead to a file`, err);
-      throw new PlaybackError(`${addon.name} couldn't play this copy just now. Try again, or pick another source.`, 502);
+      log.warn(`${addon.name}'s link didn't lead to a file; asking it for another`, err);
+      const again = await fresh(0);
+      if (again) {
+        try {
+          return await follow(again);
+        } catch (err) {
+          log.warn(`${addon.name}'s new link didn't lead to a file either`, err);
+        }
+      }
+      throw new AddonLinkError(`${addon.name} couldn't play this copy just now. Try again, or pick another source.`);
     }
   }
 

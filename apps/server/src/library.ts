@@ -25,6 +25,9 @@ export interface FileInput {
 
 /** The `files` table: every playable file Strata knows about, from any provider, matched to the catalogue's titles. */
 export class Library {
+  /** The name of the add-on a kept link (its sealed ref) came from; undefined once it's removed. The household sets it. */
+  linkOrigin: (ref: string) => string | undefined = () => undefined;
+
   constructor(
     private readonly db: Db,
     /** The household whose library this is: every query is limited to it. */
@@ -153,6 +156,22 @@ export class Library {
 
   async saveProbe(fileId: number, info: MediaInfo) {
     await this.db.update(files).set({ probeJson: JSON.stringify(info) }).where(and(this.mine(), eq(files.id, fileId)));
+  }
+
+  /** How long the film or episode a file is matched to runs, by the catalogue; null when it doesn't say. */
+  async runtimeMs(file: Pick<FileRow, "mediaType" | "titleId" | "season" | "episode">): Promise<number | null> {
+    if (!file.titleId) return null;
+    if (file.mediaType === "movie") {
+      const [row] = await this.db.select({ min: titles.runtimeMin }).from(titles).where(eq(titles.id, file.titleId));
+      return row?.min ? row.min * 60_000 : null;
+    }
+    if (file.season === null || file.episode === null) return null;
+    const [row] = await this.db
+      .select({ min: episodes.runtimeMin })
+      .from(episodes)
+      .innerJoin(seasons, eq(seasons.id, episodes.seasonId))
+      .where(and(eq(episodes.titleId, file.titleId), eq(seasons.seasonNumber, file.season), eq(episodes.episodeNumber, file.episode)));
+    return row?.min ? row.min * 60_000 : null;
   }
 
   byHash(hash: string): Promise<FileRow[]> {

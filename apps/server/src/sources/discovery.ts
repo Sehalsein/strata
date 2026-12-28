@@ -279,6 +279,30 @@ export class Discovery {
   }
 
   /**
+   * The link `addonId` gives now for a copy it gave before (`key`, its link's key then, or
+   * the same name and size). Add-ons tie links to the address that asked and let them
+   * expire, so one kept from an earlier search may only lead to a message. Undefined when
+   * the add-on no longer lists the copy. `maxAgeMs`: how old a kept answer may be (0 asks it).
+   */
+  async freshLink(target: DiscoveryTarget, addonId: string, copy: { key: string | null; name: string; size: number }, maxAgeMs: number): Promise<string | undefined> {
+    const addon = this.addons().find((a) => a.id === addonId && a.enabled && findsStreams(a) && !isStrata(a));
+    if (!addon) return undefined;
+    const [imdbId, kitsu] = await Promise.all([this.imdbId(target).catch(() => null), this.kitsuId(target).catch(() => null)]);
+    const context: AnswerContext = { airDate: async () => null, fresh: maxAgeMs <= 0, maxAgeMs };
+    const name = `${addon.name} (${addon.id})`;
+    const kitsuOk = !addon.idPrefixes || addon.idPrefixes.some((p) => p.startsWith("kitsu"));
+    for (const [id, anime] of [[imdbId, false], [kitsuOk ? kitsu : null, true]] as const) {
+      if (!id) continue;
+      const links = (await this.fromAddon(addon, name, addon.id, id, target, context, anime).catch(() => [])).filter((r) => r.link);
+      const sameSize = (r: Release) => !r.size || !copy.size || Math.abs(r.size - copy.size) <= copy.size * 0.01;
+      const same = links.filter((r) => (r.fileName ?? r.title) === copy.name && sameSize(r));
+      const found = links.find((r) => r.hash === copy.key) ?? same.find((r) => r.addonCached) ?? same[0];
+      if (found?.link) return found.link.url;
+    }
+    return undefined;
+  }
+
+  /**
    * Matches imported files to the title we know they belong to, skipping TMDB search.
    * Movies: only the file the scraper pointed at (or the largest one) — a torrent may be a
    * collection of many films. Shows: every file with a season/episode number.

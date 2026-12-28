@@ -44,6 +44,8 @@ export interface AnswerContext {
   airDate(): Promise<string | null>;
   /** Ask the add-ons again, whatever's kept (Choose Source's Refresh). */
   fresh: boolean;
+  /** Only an answer kept this recently will do (a link about to be played, tied to the address that asked for it). */
+  maxAgeMs?: number;
 }
 
 export class AddonAnswers {
@@ -73,6 +75,7 @@ export class AddonAnswers {
   private async stillFresh(fetchedAt: number, json: string, context: AnswerContext): Promise<boolean> {
     const age = this.now() - fetchedAt;
     if (age < 0) return false;
+    if (context.maxAgeMs !== undefined) return age < context.maxAgeMs;
     if (age < FRESH_MS.recent) return true;
     // Older than the shortest lifetime: worth keeping only for a release a while out, with something in it.
     if (json === "[]") return false;
