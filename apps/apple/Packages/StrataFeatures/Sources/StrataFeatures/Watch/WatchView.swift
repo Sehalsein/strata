@@ -200,9 +200,9 @@ struct WatchView: View {
         .pickerSheet(isPresented: $showSources) {
             let target = engine.target ?? request.target
             let meta = engine.meta ?? request.meta
-            // Carries on from where it got to, not from where it started.
-            let at = engine.position > 0 ? Int(engine.position * 1000) : request.startMs
             SourcePickerSheet(target: target, title: meta.title, current: engine.session?.candidate.id) { candidate in
+                // Carries on from where it got to when the copy is picked.
+                let at = engine.target == nil ? request.startMs : engine.resumeMs
                 Task { await engine.load(target: target, meta: meta, candidateId: candidate.id, startMs: at) }
             }
         }
@@ -339,7 +339,7 @@ struct WatchView: View {
                 GlassEffectContainer(spacing: Metrics.space2) {
                     HStack(spacing: Self.buttonGap) {
                         PlayButton(String(localized: "Try Again", bundle: .module), systemImage: "arrow.clockwise", size: Self.cardButtonSize) {
-                            Task { await start() }
+                            Task { await retry() }
                         }
                         // The message often says to pick another source: offer the list here.
                         if request.downloadID == nil {
@@ -370,13 +370,18 @@ struct WatchView: View {
         return loadingSeconds >= 10 ? step.slowLabel : step.label
     }
 
-    /// Streams the title, or plays its download from the device.
-    private func start() async {
+    /// Try Again: what was playing (by now maybe a later episode or another copy), from where it got to.
+    private func retry() async {
+        if request.downloadID == nil, engine.target != nil { await engine.retry() } else { await start(resumeMs: engine.resumeMs) }
+    }
+
+    /// Streams the title, or plays its download from the device (from `resumeMs`, when trying again).
+    private func start(resumeMs: Int? = nil) async {
         #if os(iOS)
         if let id = request.downloadID {
             let downloads = DownloadStore.shared
             guard let item = downloads.item(id: id), let file = downloads.fileURL(for: item) else { close(); return }
-            await engine.load(offline: item.playResponse(fileURL: file, resumeMs: request.startMs ?? item.positionMs),
+            await engine.load(offline: item.playResponse(fileURL: file, resumeMs: resumeMs ?? request.startMs ?? item.positionMs),
                               target: request.target, meta: request.meta)
             return
         }

@@ -11,11 +11,11 @@ final class OfflinePlayTests: XCTestCase {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/hevc_eac3_srt.mkv")
     }
 
-    func testPlaysADownloadedFileWithoutAServer() async throws {
+    private func clip(positionMs: Int, durationMs: Int = 20_000) throws -> DownloadItem {
         let json: [String: Any] = [
             "fileId": 1, "url": "https://cdn.torbox.test/1", "mode": "device",
             "remux": ["audio": "copy", "audioStreamIndex": 1, "videoStreamIndex": 0, "stripDolbyVision": false],
-            "durationMs": 20_000,
+            "durationMs": durationMs,
             "candidate": ["id": "file:1", "fileId": 1, "provider": "torbox", "name": "Clip.mkv", "size": 1_000_000, "probed": true],
             "audioTracks": [["index": 1, "codec": "eac3", "channels": 6, "selected": true]],
             "subtitleTracks": [["id": "s2", "codec": "subrip", "language": "eng", "forced": false, "isDefault": false, "external": false,
@@ -24,8 +24,54 @@ final class OfflinePlayTests: XCTestCase {
         ]
         let response = try JSONDecoder().decode(DownloadResponse.self, from: JSONSerialization.data(withJSONObject: json))
         var item = DownloadItem(signInID: "me", target: .movie(.tmdb(.movie, 1)), title: "Clip", subtitle: nil, artworkURL: nil, response: response)
-        item.positionMs = 6_000
+        item.positionMs = positionMs
+        return item
+    }
 
+    /// A copy that dies mid-play leaves the engine's clock at 0. The position it got to must
+    /// survive that: it's what's saved, and where the next copy starts.
+    func testKeepsThePositionWhenTheEngineStops() async throws {
+        let item = try clip(positionMs: 6_000)
+        let engine = PlayerEngine()
+        engine.toggleMute()
+        var kept: [Int] = []
+        engine.onProgress = { _, ms, _ in kept.append(ms) }
+        await engine.load(offline: item.playResponse(fileURL: fixture, resumeMs: item.positionMs), target: item.target, meta: PlaybackMeta(title: "Clip"))
+        XCTAssertEqual(engine.status, .playing, "\(engine.status)")
+
+        engine.aether.stop()
+        try await Task.sleep(for: .milliseconds(300)) // the clock's reset arrives on a later turn
+        XCTAssertEqual(engine.aether.clock.currentTime, 0)
+        XCTAssertGreaterThanOrEqual(engine.position, 5.4)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(engine.resumeMs), 5_400, "the next copy starts here")
+        await engine.unload()
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(kept.last), 5_400, "and this is what's saved")
+    }
+
+    /// An add-on's "Opened on a different connection" clip, in place of a 98-minute film:
+    /// it fails like any copy that won't play, and nothing is saved over the film's position.
+    func testAMessageInTheFilmsPlaceIsNotPlayedOrSaved() async throws {
+        let item = try clip(positionMs: 3_000_000, durationMs: 5_888_000)
+        let engine = PlayerEngine()
+        engine.toggleMute()
+        var kept: [Int] = []
+        engine.onProgress = { _, ms, _ in kept.append(ms) }
+        await engine.load(offline: item.playResponse(fileURL: fixture, resumeMs: item.positionMs), target: item.target, meta: PlaybackMeta(title: "Clip"))
+        guard case .failed = engine.status else { return XCTFail("\(engine.status)") }
+        XCTAssertEqual(engine.resumeMs, 3_000_000, "the next copy starts where the film was left")
+        await engine.unload()
+        XCTAssertEqual(kept, [])
+    }
+
+    func testOnlyAFarShorterVideoIsAStandIn() {
+        XCTAssertTrue(PlayerEngine.isStandIn(length: 20, for: 5_888))
+        XCTAssertFalse(PlayerEngine.isStandIn(length: 5_700, for: 5_888), "another cut")
+        XCTAssertFalse(PlayerEngine.isStandIn(length: 0, for: 5_888), "length not known")
+        XCTAssertFalse(PlayerEngine.isStandIn(length: 1_300, for: 1_400), "an episode")
+    }
+
+    func testPlaysADownloadedFileWithoutAServer() async throws {
+        let item = try clip(positionMs: 6_000)
         let engine = PlayerEngine() // no client: nothing goes to a server
         engine.toggleMute()
         var kept: [Int] = []

@@ -62,13 +62,15 @@ describe("link streams", () => {
     const play = (await res.json()) as { url: string; candidate: { provider: string; originLabel: string } };
     expect(play.url).toBe("https://cdn.example/files/bbb.mkv?token=t");
     expect(play.candidate.provider).toBe("link");
+    expect(play.candidate.originLabel).toBe("Links");
     // Kept in the library with its link sealed, not as an address.
     const file = (await (await server.household()).library.get(needsProbe.fileId))!;
     expect(file.provider).toBe("link");
     expect(file.ref).not.toContain("links.example");
     // Now it's the library's copy, not a discovered one.
-    const again = (await (await server.request("/api/sources?mediaType=movie&tmdbId=10378&discover=1", { token })).json()) as { items: { id: string }[] };
-    expect(again.items.map((i) => i.id)).toEqual([`file:${needsProbe.fileId}`]);
+    const again = (await (await server.request("/api/sources?mediaType=movie&tmdbId=10378&discover=1", { token })).json()) as { items: { id: string; originLabel: string }[] };
+    // Still named after its add-on.
+    expect(again.items.map((i) => [i.id, i.originLabel])).toEqual([[`file:${needsProbe.fileId}`, "Links"]]);
     expect(followed.length).toBeGreaterThan(0);
     keptFileId = needsProbe.fileId;
   });

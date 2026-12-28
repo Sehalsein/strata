@@ -274,6 +274,8 @@ public final class PlayerEngine {
     /// server was too slow to keep up (a fresh link can point at another of TorBox's servers).
     private var linkRefreshes = 0
     private static let maxLinkRefreshes = 3
+    /// How far short of the full duration a stream can end and still have reached the end.
+    private static let endTolerance: TimeInterval = 60
     /// Waits out a stall, then gets the file from a fresh link (see `watchForStall`).
     @ObservationIgnored private var stallTask: Task<Void, Never>?
     @ObservationIgnored private var lastReportAt = Date.distantPast
@@ -281,6 +283,19 @@ public final class PlayerEngine {
     /// Set once the first stream played; before that there's no real position to report
     /// (reporting 0 would wipe the saved resume point).
     private var didStartPlayback = false
+    /// What the current load was asked for, so `retry()` and `resumeMs` can ask again.
+    @ObservationIgnored private var requestedCandidateId: String?
+    @ObservationIgnored private var requestedStartMs: Int?
+    /// The resume point of a copy that can't be seeked and so started short of it. Kept as
+    /// the saved position until playback passes it, or the person seeks.
+    @ObservationIgnored private var heldResume: TimeInterval?
+
+    /// Where another copy of this title should start: where this one got to, or, if it never
+    /// started, where it was asked to. Nil leaves it to the server's saved progress.
+    public var resumeMs: Int? {
+        guard didStartPlayback else { return requestedStartMs }
+        return timeline.ms(heldResume ?? restartTarget ?? position)
+    }
 
     /// Told every position the engine reports (a download keeps where it was left).
     @ObservationIgnored public var onProgress: (@MainActor (PlaybackTarget, _ positionMs: Int, _ durationMs: Int) -> Void)?
@@ -349,6 +364,8 @@ public final class PlayerEngine {
         reportAttempts = []
         self.target = target
         self.meta = meta
+        requestedCandidateId = candidateId
+        requestedStartMs = startMs
         status = .loading
         position = startMs.map { TimeInterval($0) / 1000 } ?? 0
         nowPlaying?.update(meta: meta, position: position, duration: duration, rate: 0)
@@ -384,6 +401,12 @@ public final class PlayerEngine {
         await task.value
     }
 
+    /// Loads what's playing again after it failed, from where it got to.
+    public func retry() async {
+        guard let target, let meta else { return }
+        await load(target: target, meta: meta, candidateId: requestedCandidateId, startMs: resumeMs, subtitles: subtitleChoice)
+    }
+
     /// Plays a downloaded file (`res` from `DownloadItem.playResponse`) without the server.
     public func load(offline res: PlayResponse, target: PlaybackTarget, meta: PlaybackMeta) async {
         loadToken += 1
@@ -396,6 +419,8 @@ public final class PlayerEngine {
         linkRefreshes = 0
         self.target = target
         self.meta = meta
+        requestedCandidateId = nil
+        requestedStartMs = res.seekToMs
         status = .loading
         position = TimeInterval(res.seekToMs) / 1000
         nowPlaying?.update(meta: meta, position: position, duration: duration, rate: 0)
@@ -642,10 +667,20 @@ public final class PlayerEngine {
         loadingStep = readsFile ? .connecting : .buffering
         isBuffering = true
         do {
-            _ = try await aether.load(url: res.url, startPosition: startAt, options: options, audioSourceStreamIndex: audioIndex)
+            let opened = try await aether.load(url: res.url, startPosition: startAt, options: options, audioSourceStreamIndex: audioIndex)
             guard isCurrent(gen, token) else { throw CancellationError() }
             loadingStep = .buffering
             try await waitUntilStarted(gen: gen, token: token)
+            // The length as the file was opened: the engine's own can arrive after it starts (`tick`).
+            let length = opened.map(\.durationSeconds).flatMap { $0 > 0 ? $0 : nil } ?? aether.duration
+            if readsFile, Self.isStandIn(length: length, for: res.duration) {
+                aether.stop()
+                isBuffering = false
+                throw DeviceFailure(message: Self.standInMessage, stage: "starting",
+                                    detail: "a \(Int(length))s video for one of \(Int(res.duration))s", reason: .unreachable)
+            }
+        } catch let failure as DeviceFailure {
+            throw failure
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -665,6 +700,8 @@ public final class PlayerEngine {
         didStartPlayback = true
         isBuffering = false
         position = timeline.mediaTime(streamTime: aether.clock.currentTime)
+        // The engine starts a file that can't be seeked from the beginning.
+        if let startAt, aether.isSourceSeekable == false, position < startAt { heldResume = startAt }
         if chapters.isEmpty {
             chapters = aether.mediaChapters.map { Chapter(startMs: Int(($0.startSeconds * 1000).rounded()), title: $0.name.isEmpty ? nil : $0.name) }
         }
@@ -697,6 +734,16 @@ public final class PlayerEngine {
         }
         nowPlaying?.update(meta: meta, position: position, duration: duration, rate: autoplay ? rate : 0)
         reportProgress(force: true)
+    }
+
+    /// Whether a video this long can't be the copy it was opened as: add-ons answer a link they
+    /// won't play with a short clip saying why. Its position must never be saved as the title's.
+    static func isStandIn(length: TimeInterval, for expected: TimeInterval) -> Bool {
+        length > 0 && length < 600 && length < expected / 4
+    }
+
+    private static var standInMessage: String {
+        String(localized: "This copy's add-on sent a short message instead of the video. Try again, or choose another source.", bundle: .module)
     }
 
     /// Waits for the stream's first frame (or for it to be ready, paused), or its failure.
@@ -759,6 +806,7 @@ public final class PlayerEngine {
             return
         }
         let target = timeline.clamp(seconds)
+        heldResume = nil
         guard current.mode.isHLS else {
             restartTask?.cancel()
             position = target
@@ -1264,6 +1312,9 @@ public final class PlayerEngine {
         lastReportedMs = nil
         lastReportAt = .distantPast
         didStartPlayback = false
+        requestedCandidateId = nil
+        requestedStartMs = nil
+        heldResume = nil
     }
 
     private func stopSession(_ id: String) {
@@ -1290,6 +1341,10 @@ public final class PlayerEngine {
 
     private func reportProgress(force: Bool) {
         guard let target, let session, didStartPlayback else { return }
+        if let held = heldResume {
+            guard position >= held else { return }
+            heldResume = nil
+        }
         let ms = timeline.ms(restartTarget ?? position)
         guard force || Date().timeIntervalSince(lastReportAt) >= progressInterval else { return }
         guard ms != lastReportedMs || force else { return }
@@ -1360,6 +1415,20 @@ public final class PlayerEngine {
 
     private func tick(_ streamTime: Double) {
         guard session != nil, didStartPlayback, !starting, restartTarget == nil else { return }
+        // A stopped or failed engine sets its clock back to 0. That isn't where the person
+        // got to: taking it would save 0 over their progress and start the next copy there.
+        if case .failed = status { return }
+        switch aether.playbackPhase {
+        case .idle, .error: return
+        default: break
+        }
+        if session?.mode.isHLS == false, Self.isStandIn(length: aether.duration, for: duration) {
+            // Nothing of the title played: its saved position stays as it was.
+            didStartPlayback = false
+            aether.stop()
+            endPlay(Self.standInMessage)
+            return
+        }
         position = timeline.mediaTime(streamTime: streamTime)
         updateEngineCues()
         // The system runs the lock-screen clock from the rate; a refresh every few seconds
@@ -1401,7 +1470,9 @@ public final class PlayerEngine {
             guard restartTarget == nil else { return }
             isBuffering = false
             status = .ended
-            position = duration
+            // A copy cut short also "ends": only the real end counts as the whole title, or
+            // it's saved as watched and the next copy starts from the beginning.
+            if duration - position <= Self.endTolerance { position = duration }
             reportProgress(force: true)
         case .error(let message):
             stopStallWatch()

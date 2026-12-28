@@ -39,6 +39,18 @@ export class GoneFromTorboxError extends PlaybackError {
   }
 }
 
+/** An add-on's copy whose link doesn't lead to the file just now. A play that didn't ask for that copy goes on to the next. */
+export class AddonLinkError extends PlaybackError {
+  constructor(message: string) {
+    super(message, 502);
+  }
+}
+
+/** How long a copy whose link failed is passed over by plays that didn't ask for it. */
+const LINK_FAILURE_TTL_MS = 2 * 60_000;
+/** A video this short may be an add-on's message rather than the film or episode (see isMessage). */
+const MESSAGE_MAX_MS = 10 * 60_000;
+
 /** Just the title of a request (no play options), as sessions and discovery keep it. */
 const targetOf = (t: SessionTarget): SessionTarget => ({ mediaType: t.mediaType, titleId: t.titleId, season: t.season, episode: t.episode });
 
@@ -214,6 +226,8 @@ export class PlaybackService {
   private links = new Map<number, { url: string; at: number }>();
   private probing = new Map<number, Promise<MediaInfo>>();
   private probeFailures = new Map<number, number>();
+  /** Add-on copies whose link just failed, by file id. */
+  private linkFailures = new Map<number, { at: number; error: AddonLinkError }>();
 
   constructor(
     private readonly library: Library,
@@ -229,8 +243,8 @@ export class PlaybackService {
     private readonly onPlayedTorrent: (torrentId: number) => void = () => {},
     /** Subtitles from the household's subtitle add-ons, as tracks (never throws, never slow for long). */
     private readonly onlineSubtitles: (target: SessionTarget, file: { name: string; size: number }, language?: string) => Promise<UnlabeledTrack[]> = async () => [],
-    /** Where an add-on link file (its sealed ref) plays from now; throws PlaybackError when it can't. */
-    private readonly resolveLink: (sealedRef: string) => Promise<string> = async () => {
+    /** Where an add-on link file plays from now; throws PlaybackError when it can't (AddonLinkError: just now). */
+    private readonly resolveLink: (file: FileRow) => Promise<string> = async () => {
       throw new PlaybackError("This server can't play add-on links.", 503);
     },
     /** Where a title's intro and credits are, for a file this long (never throws). */
@@ -261,7 +275,7 @@ export class PlaybackService {
       const others = (await findCandidates(this.library, this.settings(), targetOf(req))).filter((c) => c.fileId !== prepared.file.id).slice(0, 5);
       for (const other of others) {
         const next = await this.prepare({ ...req, candidateId: other.id }).catch((err) => {
-          if (err instanceof NeedsProbeError) return null;
+          if (err instanceof NeedsProbeError || err instanceof AddonLinkError) return null;
           throw err;
         });
         if (next && playsAsIs(next.plan, next.inputKind)) {
@@ -281,7 +295,9 @@ export class PlaybackService {
       const saved = await this.progress.at(user.userId, targetOf(req));
       startMs = saved && !saved.completed ? saved.positionMs : 0;
     }
-    startMs = Math.max(0, Math.min(startMs, Math.max(0, info.durationMs - 10_000)));
+    startMs = Math.max(0, startMs);
+    // Some files don't say how long they are (0): that's no reason to start them over.
+    if (info.durationMs > 0) startMs = Math.min(startMs, Math.max(0, info.durationMs - 10_000));
 
     if (file.provider === "torbox") {
       const ref = parseTorboxRef(file.ref);
@@ -410,16 +426,48 @@ export class PlaybackService {
           ? { audio: plan.audio, audioStreamIndex: plan.audioStreamIndex, videoStreamIndex: plan.videoStreamIndex, stripDolbyVision: plan.stripDolbyVision }
           : null,
       audioTracks: info.audio.map((a) => ({ index: a.index, codec: a.codec, channels: a.channels, language: a.language, title: a.title, selected: a.index === plan.audioStreamIndex })),
-      candidate: toCandidate((await this.library.get(file.id))!),
+      candidate: toCandidate((await this.library.get(file.id))!, this.library.linkOrigin),
     };
   }
 
   /**
    * The file to play and its first link. When TorBox turns out to have lost it, chooseFile
-   * picks again: the copy asked for comes back by its hash, else the next copy plays.
+   * picks again: the copy asked for comes back by its hash, else the next copy plays. An
+   * add-on's copy whose link fails gives way to the next too, unless it was asked for.
    */
   private async reachableFile(req: Omit<PlayRequest, "startMs">, onFile?: (file: FileRow) => void) {
-    const file = await this.chooseFile(req);
+    if (req.candidateId) return this.reachable(req, onFile);
+    const now = Date.now();
+    for (const [id, f] of this.linkFailures) if (now - f.at >= LINK_FAILURE_TTL_MS) this.linkFailures.delete(id);
+    const skip = new Set(this.linkFailures.keys());
+    let failure: AddonLinkError | undefined;
+    for (let tries = 0; tries < AUTO_TRIES; tries++) {
+      try {
+        return await this.reachable(req, onFile, skip);
+      } catch (err) {
+        if (err instanceof AddonLinkError) {
+          failure = err;
+          for (const id of this.linkFailures.keys()) skip.add(id);
+          log.info("An add-on's copy couldn't be reached; trying the next");
+          continue;
+        }
+        // Nothing else to play: say why the copy there is didn't, not that there's none.
+        if (err instanceof PlaybackError && err.status === 404) throw failure ?? (await this.skippedFailure(req, skip)) ?? err;
+        throw err;
+      }
+    }
+    throw failure!;
+  }
+
+  /** Why this title's passed-over copy failed, if it has one. */
+  private async skippedFailure(req: Omit<PlayRequest, "startMs">, skip: ReadonlySet<number>): Promise<AddonLinkError | undefined> {
+    if (!skip.size) return undefined;
+    const passed = (await findCandidates(this.library, this.settings(), targetOf(req))).find((c) => skip.has(c.fileId));
+    return passed && this.linkFailures.get(passed.fileId)?.error;
+  }
+
+  private async reachable(req: Omit<PlayRequest, "startMs">, onFile?: (file: FileRow) => void, skip?: ReadonlySet<number>) {
+    const file = await this.chooseFile(req, skip);
     onFile?.(file);
     try {
       return { file, first: await this.resolveInput(file) };
@@ -427,7 +475,7 @@ export class PlaybackService {
       if (!(err instanceof GoneFromTorboxError)) throw err;
       // Chosen again with it gone, as each repeat of this request (while it gets ready) is.
       log.info(`${file.name} was removed from TorBox; choosing again`);
-      const again = await this.chooseFile(req);
+      const again = await this.chooseFile(req, skip);
       onFile?.(again);
       return { file: again, first: await this.resolveInput(again) };
     }
@@ -474,9 +522,10 @@ export class PlaybackService {
 
   /**
    * Picks the file to play: the requested candidate, else the best library file, else the
-   * best cached release discovery can find (added to TorBox on the fly).
+   * best cached release discovery can find (added to TorBox on the fly). `skip`: files not
+   * to choose.
    */
-  private async chooseFile(req: PlayRequest): Promise<FileRow> {
+  private async chooseFile(req: PlayRequest, skip: ReadonlySet<number> = new Set()): Promise<FileRow> {
     const target = targetOf(req);
     // An add-on's link: only one discovery offered for this exact title (or one already in
     // the library for it) may be kept and played.
@@ -514,7 +563,7 @@ export class PlaybackService {
         throw err;
       }
     }
-    const candidates = await findCandidates(this.library, this.settings(), target);
+    const candidates = (await findCandidates(this.library, this.settings(), target)).filter((c) => !skip.has(c.fileId));
     const limit = req.preferMaxHeight;
     const remembered = !req.candidateId && req.remembered ? rememberedCandidate(req.remembered, candidates, limit) : undefined;
     if (remembered && req.remembered) req.remembered.chosen = remembered.id;
@@ -533,7 +582,8 @@ export class PlaybackService {
     const releases = this.discovery.available ? (await this.discovery.cachedReleases(target)).slice(0, AUTO_TRIES) : [];
     for (const release of releases) {
       try {
-        return await this.acquired(target, release.hash);
+        const file = await this.acquired(target, release.hash);
+        if (!skip.has(file.id)) return file;
       } catch (err) {
         if (!(err instanceof NoPlayableFileError)) throw err;
         log.info(`${release.title} has no file for this; trying the next release`);
@@ -601,7 +651,14 @@ export class PlaybackService {
     const cached = this.links.get(file.id);
     if (cached && Date.now() - cached.at < LINK_TTL_MS) return { input: cached.url, inputKind: "url" };
     if (file.provider === "link") {
-      const url = await this.resolveLink(file.ref);
+      let url: string;
+      try {
+        url = await this.resolveLink(file);
+      } catch (err) {
+        if (err instanceof AddonLinkError) this.linkFailures.set(file.id, { at: Date.now(), error: err });
+        throw err;
+      }
+      this.linkFailures.delete(file.id);
       this.links.set(file.id, { url, at: Date.now() });
       return { input: url, inputKind: "url" };
     }
@@ -623,7 +680,11 @@ export class PlaybackService {
   }
 
   private async probeFile(file: FileRow, input: string, opts: { allowRetry?: boolean } = {}): Promise<MediaInfo> {
-    if (file.probeJson) return JSON.parse(file.probeJson) as MediaInfo;
+    if (file.probeJson) {
+      const known = JSON.parse(file.probeJson) as MediaInfo;
+      // Details once read from an add-on's message aren't the file's: read again.
+      if (!(await this.isMessage(file, known))) return known;
+    }
     const failedAt = this.probeFailures.get(file.id);
     if (failedAt && Date.now() - failedAt < PROBE_FAILURE_TTL_MS) throw this.probeError(file);
     // Concurrent plays and pre-warms of one file share a single probe.
@@ -668,13 +729,27 @@ export class PlaybackService {
 
   /**
    * Media info the app read itself (from the link this server gave it). Stored like a
-   * probe; a file already probed keeps what it has.
+   * probe; a file already probed keeps what it has. Not when it read an add-on's message in
+   * the file's place: the app is asked again, and then moves on to another copy.
    */
   async acceptProbe(fileId: number, info: MediaInfo): Promise<boolean> {
     const file = await this.library.get(fileId);
     if (!file) return false;
-    if (!file.probeJson) await this.saveProbe(file, info);
+    if (await this.isMessage(file, info)) {
+      log.info(`File ${file.id}'s link led to a ${Math.round(info.durationMs / 1000)}s video, not the title`);
+      this.links.delete(file.id);
+      this.linkFailures.set(file.id, { at: Date.now(), error: new AddonLinkError("The add-on couldn't play this copy just now. Try again, or pick another source.") });
+      return true;
+    }
+    if (!file.probeJson || (await this.isMessage(file, JSON.parse(file.probeJson) as MediaInfo))) await this.saveProbe(file, info);
     return true;
+  }
+
+  /** Whether what an add-on's link gave is a short message ("Link expired"), going by how long the title runs. */
+  private async isMessage(file: FileRow, info: MediaInfo): Promise<boolean> {
+    if (file.provider !== "link" || !(info.durationMs > 0) || info.durationMs >= MESSAGE_MAX_MS) return false;
+    const runtime = await this.library.runtimeMs(file);
+    return runtime !== null && info.durationMs < runtime / 4;
   }
 
   private async saveProbe(file: FileRow, info: MediaInfo): Promise<MediaInfo> {

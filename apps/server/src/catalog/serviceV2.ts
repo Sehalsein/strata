@@ -453,7 +453,7 @@ export class CatalogServiceV2 extends CatalogService {
       anime,
       related,
       ratings,
-      sources: rankCandidates(page.files.filter((f) => f.mediaType === "movie").map(toCandidate), this.settings()),
+      sources: rankCandidates(page.files.filter((f) => f.mediaType === "movie").map((f) => toCandidate(f, this.library.linkOrigin)), this.settings()),
       mine: { listed: page.listed, reminded: page.reminded, rating: page.rating, progress },
       recommendations: cards,
     };

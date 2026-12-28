@@ -329,10 +329,16 @@ struct SourceRow: View, Equatable {
                 }
             }
             Spacer(minLength: Metrics.space2)
-            switch candidate.readiness {
-            case .ready: OriginBadge(candidate.originLabel ?? String(localized: "Library", bundle: .module))
-            case .instant: AvailabilityLabel(.instant)
-            case .download: AvailabilityLabel(.download)
+            // Where it comes from (TorBox, an add-on by name…), then how soon it plays when it isn't ready.
+            VStack(alignment: .trailing, spacing: Metrics.space2) {
+                if let origin = candidate.originLabel ?? (candidate.readiness == .ready ? String(localized: "Library", bundle: .module) : nil) {
+                    OriginBadge(origin).lineLimit(1)
+                }
+                switch candidate.readiness {
+                case .ready: EmptyView()
+                case .instant: AvailabilityLabel(.instant)
+                case .download: AvailabilityLabel(.download)
+                }
             }
         }
         .padding(inset)
