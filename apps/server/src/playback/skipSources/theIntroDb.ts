@@ -5,6 +5,8 @@ import { pauseFor } from "./pause";
 /** TheIntroDB's API (https://theintrodb.org): reading needs no key. */
 const MEDIA = "https://api.theintrodb.org/v4/media";
 const FETCH_TIMEOUT_MS = 4_000;
+/** Its limit starts afresh every 10 seconds: a wait this short is waited out, and it's asked again. */
+const SHORT_WAIT_MS = 15_000;
 const KINDS: SkipKind[] = ["intro", "recap", "credits", "preview"];
 
 /** GET /media's answer: segment lists are left out when nobody has timed them. A list of release versions or episodes instead has no times for this file. */
@@ -20,7 +22,7 @@ type MediaAnswer = Partial<Record<SkipKind, RawSegment[]>> & { tvdb_id?: number;
  */
 export class TheIntroDb implements SkipSource {
   readonly name = "introdb";
-  /** It said to slow down: nothing is asked until then. */
+  /** It said to slow down: nothing is asked until then (a short wait is waited out). */
   private pausedUntil = 0;
 
   constructor(private readonly fetchImpl: typeof fetch = globalFetch) {}
@@ -42,16 +44,22 @@ export class TheIntroDb implements SkipSource {
     }
     if (durationMs !== null) params.set("duration_ms", String(Math.round(durationMs)));
     params.set("details", "true");
-    if (Date.now() < this.pausedUntil) throw new Error("TheIntroDB asked to wait");
-    const res = await this.fetchImpl(`${MEDIA}?${params}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { Accept: "application/json" } });
+    let res = await this.ask(params);
+    if (res.status === 429 && this.pausedUntil - Date.now() <= SHORT_WAIT_MS) res = await this.ask(params);
     // Not there, or not something it can place (an episode order it hasn't, say).
     if (res.status === 404 || res.status === 400 || res.status === 422) throw new SkipNotFound();
-    if (res.status === 429) {
-      this.pausedUntil = Date.now() + pauseFor(res.headers.get("X-RateLimit-Reset"));
-      throw new Error("TheIntroDB 429");
-    }
     if (!res.ok) throw new Error(`TheIntroDB ${res.status}`);
     return parseIntroDb((await res.json()) as MediaAnswer);
+  }
+
+  /** One request, once any short wait it asked for is over; a 429 sets the next. Throws while a longer one lasts. */
+  private async ask(params: URLSearchParams): Promise<Response> {
+    const wait = this.pausedUntil - Date.now();
+    if (wait > SHORT_WAIT_MS) throw new Error("TheIntroDB asked to wait");
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    const res = await this.fetchImpl(`${MEDIA}?${params}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { Accept: "application/json" } });
+    if (res.status === 429) this.pausedUntil = Date.now() + pauseFor(res.headers.get("X-RateLimit-Reset"));
+    return res;
   }
 }
 

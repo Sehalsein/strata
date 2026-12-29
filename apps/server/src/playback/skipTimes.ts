@@ -27,6 +27,8 @@ const OVERRUN_TOLERANCE_MS = 30_000;
 const ANY_LENGTH = 0;
 /** Episodes one warm asks each source about, at most: the rest wait for the next refresh, or a play. */
 const WARM_LIMIT = 40;
+/** Failures in a row that end a warm for that source: one alone is passed over. */
+const WARM_FAILURES = 2;
 
 /**
  * A part of an episode or film the apps offer to skip, or start Up Next at, in media time.
@@ -157,7 +159,7 @@ export class SkipTimes {
    * (those of `seasonIds`, when given), for any release, and keeps the answers: called as
    * the title is filled or refreshed, so its first play reads them from the database. Only
    * those not asked yet, or due again, and at most WARM_LIMIT episodes a source; a source
-   * that fails or asks to wait isn't asked again until the next. Never throws.
+   * that fails WARM_FAILURES times in a row isn't asked again until the next. Never throws.
    */
   warm(titleId: string, seasonIds?: string[]): Promise<void> {
     if (!this.sources.length) return Promise.resolve();
@@ -200,10 +202,12 @@ export class SkipTimes {
           .filter((d) => d.after === undefined || d.after <= now)
           .sort((a, b) => (a.after ?? -1) - (b.after ?? -1) || a.i - b.i)
           .slice(0, WARM_LIMIT);
+        let failures = 0;
         for (const { t } of due) {
           const subject = await t.subject();
           const { failed } = await this.asking.get(`${source.name}:${t.id}:${ANY_LENGTH}`, () => this.refresh(source, subject, t.id, ANY_LENGTH, null, []));
-          if (failed) break;
+          failures = failed ? failures + 1 : 0;
+          if (failures >= WARM_FAILURES) break;
         }
       }),
     );
@@ -222,7 +226,7 @@ export class SkipTimes {
     } catch (err) {
       if (err instanceof SkipNotFound) answer = { segments: [] };
       else {
-        log.debug(`${source.name} didn't answer for ${subject.kind} ${targetId ?? subject.titleId}`, err);
+        log.warn(`${source.name} didn't answer for ${subject.kind} ${targetId ?? subject.titleId}`, err);
         answer = null;
       }
     }

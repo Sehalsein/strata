@@ -288,7 +288,10 @@ export class PlaybackService {
     refuseServerStream(plan, inputKind, req.caps);
     // The lookup already under way, unless another copy took the first one's place.
     const onlineLookup = lookUpSubtitles(file);
-    const segmentsLookup = within(this.skipSegments(targetOf(req), info.durationMs), SEGMENTS_WAIT_MS, [] as SkipSegment[]);
+    const segmentsAsked = this.skipSegments(targetOf(req), info.durationMs);
+    // Left to finish past the wait, so its answer is kept for the next play.
+    runtime.background(segmentsAsked.then(() => undefined));
+    const segmentsLookup = within(segmentsAsked, SEGMENTS_WAIT_MS, [] as SkipSegment[]);
 
     let startMs = req.startMs;
     if (startMs === undefined) {

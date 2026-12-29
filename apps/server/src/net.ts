@@ -7,11 +7,12 @@ export const globalFetch = Object.assign((input: Parameters<typeof fetch>[0], in
 
 /**
  * Services that turn Cloudflare Workers' shared addresses away: AniList blocks them, and
- * Torrentio, TorBox's search and ElfHosted's public add-ons rate-limit them (each counts
- * requests per address, and every Worker on Cloudflare shares a few). A leading "." covers
- * a domain's subdomains. deploy/relay passes requests on to these same hosts.
+ * Torrentio, TorBox's search, ElfHosted's public add-ons and TheIntroDB rate-limit them
+ * (each counts requests per address, and every Worker on Cloudflare shares a few). A
+ * leading "." covers a domain's subdomains. deploy/relay passes requests on to these same
+ * hosts: it refuses any other, so deploy it before the server when adding one.
  */
-export const RELAYED_HOSTS = ["graphql.anilist.co", "torrentio.strem.fun", "search-api.torbox.app", ".elfhosted.com"];
+export const RELAYED_HOSTS = ["graphql.anilist.co", "torrentio.strem.fun", "search-api.torbox.app", "api.theintrodb.org", ".elfhosted.com"];
 
 /** A relay with an address of its own (deploy/relay), and the secret it asks for. */
 export interface Relay {
