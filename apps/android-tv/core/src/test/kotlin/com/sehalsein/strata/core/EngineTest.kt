@@ -57,11 +57,13 @@ class EngineTest {
         val progress = mutableListOf<Long>()
         var answer: (Ask) -> PlayOutcome = { PlayOutcome.Started(file()) }
         var sources = emptyList<Candidate>()
+        /** Beyond its library. */
+        var discovered = emptyList<Candidate>()
         var vtt = "WEBVTT\n\n00:10.000 --> 00:12.000\nHello"
         var linkFails = false
         override suspend fun play(target: PlaybackTarget, caps: ClientCaps, candidateId: String?, startMs: Long?, audioStreamIndex: Int?, subtitleLanguage: String?): PlayOutcome =
             Ask(candidateId, startMs, audioStreamIndex, caps).let { asks += it; answer(it) }
-        override suspend fun sources(target: PlaybackTarget, discover: Boolean, refresh: Boolean) = SourceList(sources)
+        override suspend fun sources(target: PlaybackTarget, discover: Boolean, refresh: Boolean) = SourceList(if (discover) discovered else sources)
         override suspend fun sendMediaInfo(fileId: Long, info: MediaInfo) { log += "info $fileId" }
         override suspend fun refreshLink(sessionId: String): String {
             if (linkFails) throw StrataException.http(404, "gone")
@@ -176,6 +178,32 @@ class EngineTest {
         assertEquals(PlayReport.Outcome.Recovered, report.outcome)
         assertFalse("no keys in reports", report.toString().contains("secret"))
         assertEquals("cdn.example", report.attempts[0].servers.single().host)
+    }
+
+    @Test fun `a found copy the server turns down, or that won't open, is passed over`() = rig {
+        server.discovered = listOf(copy("x"), copy("y"), copy("z"))
+        server.answer = { if (it.candidateId == "x") throw StrataException.http(422, "That copy doesn't have this in it.") else PlayOutcome.Started(file(it.candidateId!!)) }
+        player.errors.add(refused)
+        load(movie.copy(candidateId = "x"))
+        assertEquals(listOf("x", "y", "z"), server.asks.map { it.candidateId })
+        assertEquals(PlaybackStatus.Playing, state.status)
+    }
+
+    @Test fun `a picked copy the server turns down says why`() = rig {
+        server.discovered = listOf(copy("y"))
+        server.answer = { throw StrataException.http(422, "That copy doesn't have this in it.") }
+        load(movie.copy(candidateId = "x", picked = true))
+        assertEquals("That copy doesn't have this in it.", failure)
+        assertEquals(1, server.asks.size)
+    }
+
+    @Test fun `a length only the player knows`() = rig {
+        server.answer = { PlayOutcome.Started(file().copy(durationMs = 0)) }
+        player.lengthMs = HOUR
+        load()
+        assertEquals(HOUR, state.durationMs)
+        engine.seekTo(HOUR * 2); settle()
+        assertEquals(HOUR, engine.positionMs.value)
     }
 
     @Test fun `gives up after a few copies`() = rig {
@@ -304,6 +332,15 @@ class EngineTest {
         player.positionMs = HOUR / 2
         player.say(Phase.Ended); settle()
         assertEquals("not saved as watched", HOUR / 2, server.progress.last())
+        assertTrue("nor on to the next episode", "before the end" in failure)
+        engine.retry(); settle()
+        assertEquals("on from there", HOUR / 2, server.asks.last().startMs)
+        // The file itself is shorter than the server thought: that's its end.
+        player.lengthMs = HOUR - 120_000
+        load()
+        player.positionMs = HOUR - 120_000
+        player.say(Phase.Ended); settle()
+        assertEquals(PlaybackStatus.Ended, state.status)
     }
 
     @Test fun `an add-on's message isn't the film`() = rig {

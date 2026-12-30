@@ -33,7 +33,13 @@ data class SavedServer(
     val addresses: List<String>,
     val version: String? = null,
 ) {
-    val url: HttpUrl get() = addresses.first().toHttpUrl()
+    /**
+     * Those a token may go to. A server known over HTTPS is never reached over plain HTTP on the
+     * internet, where the token could be read on the way; at home, plain HTTP is how it's done.
+     */
+    val usable: List<HttpUrl>
+        get() = addresses.map { it.toHttpUrl() }.let { all -> if (all.any { it.isHttps }) all.filter { it.isHttps || ServerAddress.isHome(it) } else all }
+    val url: HttpUrl get() = usable.first()
 }
 
 /** One account signed in on this device. "Who's watching?" lists these. */
@@ -101,6 +107,8 @@ class ServerStore(
     private val cacheDir: File? = null,
 ) {
     private val mutableState: MutableStateFlow<StoreState>
+    /** The profile opened by someone since the app started, by signing in or with its PIN; one reopened at launch isn't. */
+    private var proven: String? = null
     val state: StateFlow<StoreState>
 
     /** The active sign-in's client; null when there isn't one. */
@@ -221,7 +229,7 @@ class ServerStore(
         }
         tokens.write(signIn.id, token)
         put(signIn)
-        if (!(unlessPin && signIn.hasPin)) activate(signIn.id) else if (now.activeId == signIn.id) deactivate()
+        if (!(unlessPin && signIn.hasPin)) { proven = signIn.id; activate(signIn.id) } else if (now.activeId == signIn.id) deactivate()
         return signIn
     }
 
@@ -233,6 +241,7 @@ class ServerStore(
 
     /** Back to "Who's watching?", signing no one out. */
     fun deactivate() {
+        proven = null
         storage.write(ACTIVE, null)
         mutableState.value = now.copy(activeId = null)
         rebuildClient()
@@ -253,6 +262,7 @@ class ServerStore(
     /** Checks a profile's PIN with its server; throws the server's words for a wrong one. */
     suspend fun verifyPin(id: String, pin: String) {
         (clientFor(id) ?: throw signedOut()).verifyPin(pin)
+        proven = id
     }
 
     /** Signs a profile out on its server (when it can be reached) and forgets it here. */
@@ -283,18 +293,23 @@ class ServerStore(
 
     /**
      * Checks the active sign-in: finds an address that answers, and brings the account up to
-     * date. Throws when it can't be used; a session that has ended is signed out here.
+     * date. Throws when it can't be used; a session that has ended is signed out here. A profile
+     * that has been given a PIN on another device goes back to "Who's watching?", which asks it.
      */
     suspend fun connect() {
         val signIn = now.active ?: return
         val server = now.server(signIn) ?: return
         val token = tokens.read(signIn.id) ?: return
         val found = reachable(server)
-        moveTo(server, found)
+        if (!isActive(signIn, token)) return
+        moveTo(server.id, found)
         try {
             val me = client(found.url, token).me()
+            if (!isActive(signIn, token)) return
             update(signIn.id) { it.with(me) }
+            if (me.hasPin == true && proven != signIn.id) deactivate()
         } catch (e: StrataException) {
+            if (!isActive(signIn, token)) return
             throw signedOutBy(e, signIn, server) ?: e
         }
     }
@@ -309,20 +324,25 @@ class ServerStore(
         try {
             return work(current)
         } catch (e: StrataException) {
-            if (signIn == null || now.activeId != signIn.id) throw e
+            // They've switched profile meanwhile: this answer isn't about the one that's open now.
+            if (signIn == null || !isActive(signIn, current.token)) throw e
             val server = now.server(signIn) ?: throw e
             signedOutBy(e, signIn, server)?.let { throw it }
             if (e.needsHousehold) update(signIn.id) { it.copy(household = null) }
-            if (!e.isConnectivity || server.addresses.size < 2) throw e
+            if (!e.isConnectivity || server.usable.size < 2) throw e
             val found = try {
                 reachable(server, except = current.baseUrl)
             } catch (_: StrataException) {
                 throw e
             }
-            moveTo(server, found)
-            return work(client ?: throw e)
+            if (!isActive(signIn, current.token)) throw e
+            moveTo(server.id, found)
+            return work(current.at(found.url))
         }
     }
+
+    /** Whether this is still the profile that's open, in the same session. */
+    private fun isActive(signIn: SavedSignIn, token: String?) = now.activeId == signIn.id && tokens.read(signIn.id) == token
 
     private fun signedOutBy(e: StrataException, signIn: SavedSignIn, server: SavedServer): StrataException? {
         if (!e.isUnauthorized) return null
@@ -332,7 +352,7 @@ class ServerStore(
 
     private suspend fun reachable(server: SavedServer, except: HttpUrl? = null): FoundServer {
         var first: StrataException? = null
-        for (address in server.addresses.map { it.toHttpUrl() }.filter { it != except }) {
+        for (address in server.usable.filter { it != except }) {
             try {
                 val info = anonymous(address).info()
                 if (info.id == server.id) return FoundServer(address, info)
@@ -343,7 +363,8 @@ class ServerStore(
         throw first ?: StrataException(StrataException.Kind.Network, "Can't reach ${server.name} at any of its addresses.")
     }
 
-    private fun moveTo(server: SavedServer, found: FoundServer) {
+    private fun moveTo(serverId: String, found: FoundServer) {
+        val server = now.server(serverId) ?: return
         val url = found.url.toString()
         put(server.copy(name = found.info.serverName, version = found.info.version, addresses = listOf(url) + server.addresses.filter { it.toHttpUrl() != found.url }))
         if (client != null && client?.baseUrl != found.url) client = client?.at(found.url)
@@ -364,6 +385,7 @@ class ServerStore(
     private fun cacheFor(token: String) = cacheDir?.let { ResponseCache(File(it, ResponseCache.digest(token))) }
 
     private fun activate(id: String) {
+        if (proven != id) proven = null
         storage.write(ACTIVE, id)
         mutableState.value = now.copy(activeId = id)
         rebuildClient()

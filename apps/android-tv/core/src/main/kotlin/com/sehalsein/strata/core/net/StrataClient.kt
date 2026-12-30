@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -55,6 +56,8 @@ class StrataClient(
     private val http: OkHttpClient = defaultHttp,
     private val device: DeviceInfo? = null,
     private val cache: ResponseCache? = null,
+    /** The longest to wait for the server's stream to begin, before the player tries it as it is. */
+    private val playlistWaitMs: Long = 150_000,
 ) : PlaybackServer {
     /** The same sign-in at another of the server's addresses. */
     fun at(url: HttpUrl) = StrataClient(url, token, http, device, cache)
@@ -286,7 +289,12 @@ class StrataClient(
     /** A WebVTT file. The server may still be making it (202): asked again until it's ready or [maxWaitMs] passes. */
     override suspend fun subtitles(link: String, maxWaitMs: Long): String {
         val url = baseUrl.resolve(link) ?: throw StrataException(StrataException.Kind.InvalidInput, "That subtitle's link isn't one the app can open.")
-        var waited = 0L
+        // The server can hold each request a while too, so the limit is on all of it.
+        return withTimeoutOrNull(maxWaitMs) { readySubtitles(url) }
+            ?: throw StrataException.http(202, "Subtitles are still being prepared. Try again in a moment.")
+    }
+
+    private suspend fun readySubtitles(url: HttpUrl): String {
         var backoff = 1_000L
         while (true) {
             val request = Request.Builder().url(url).header("Accept", "text/vtt, */*")
@@ -294,10 +302,7 @@ class StrataClient(
             if (token != null && isSameOrigin(url)) request.header("Authorization", "Bearer $token")
             val response = raw(request.build(), playHttp)
             if (response.status == 202) {
-                val wait = (response.headers["Retry-After"]?.toLongOrNull()?.times(1000) ?: backoff).coerceIn(500, 10_000)
-                if (waited + wait > maxWaitMs) throw StrataException.http(202, "Subtitles are still being prepared. Try again in a moment.")
-                delay(wait)
-                waited += wait
+                delay((response.headers["Retry-After"]?.toLongOrNull()?.times(1000) ?: backoff).coerceIn(500, 10_000))
                 backoff = (backoff * 2).coerceAtMost(8_000)
                 continue
             }
@@ -308,18 +313,18 @@ class StrataClient(
 
     /** Waits until the server's HLS stream has its first part: a transcode can outlast a player's own patience. */
     override suspend fun waitForPlaylist(url: String) {
-        var waited = 0L
-        while (waited < 150_000) {
-            val request = Request.Builder().url(url).build()
-            val status = try {
-                raw(request, playHttp).status
-            } catch (e: StrataException) {
-                if (e.cause is java.net.SocketTimeoutException) 504 else return // the player says what's wrong
+        withTimeoutOrNull(playlistWaitMs) {
+            while (true) {
+                val request = Request.Builder().url(url).build()
+                val status = try {
+                    raw(request, playHttp).status
+                } catch (e: StrataException) {
+                    if (e.cause is java.net.SocketTimeoutException) 504 else break // the player says what's wrong
+                }
+                // 504: not ready yet. Anything else is the player's to report.
+                if (status != 504) break
+                delay(500)
             }
-            // 504: not ready yet. Anything else is the player's to report.
-            if (status != 504) return
-            delay(500)
-            waited += 500
         }
     }
 
@@ -343,7 +348,7 @@ class StrataClient(
         val cache = cache ?: return if (policy == CachePolicy.CachedOnly) null else get(path, type, query)
         val key = request.url.encodedPath + (request.url.encodedQuery?.let { "?$it" } ?: "")
         val kept = withContext(Dispatchers.IO) { cache.get(key) }
-        if (kept != null && (policy == CachePolicy.CachedOnly || cache.isFresh(kept))) {
+        if (kept != null && (policy == CachePolicy.CachedOnly || (policy == CachePolicy.Fresh && cache.isFresh(kept)))) {
             try {
                 return decode(type, kept.body)
             } catch (_: StrataException) {

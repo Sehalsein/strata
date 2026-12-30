@@ -20,6 +20,7 @@ class StoreTest {
     /** A pretend Strata server: accounts by token. */
     private class Pretend(val id: String = "srv-1", var pin: Boolean = false, var household: Boolean = true, private val mark: String = "sam") : AutoCloseable {
         val tokens = mutableMapOf<String, String>()
+        var onInfo: () -> Unit = {}
         val seen = java.util.Collections.synchronizedList(mutableListOf<String>())
         val web = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -27,6 +28,7 @@ class StoreTest {
                     val token = request.headers["Authorization"]?.removePrefix("Bearer ")
                     seen += "${request.method} ${request.url.encodedPath} ${token ?: "-"}"
                     val user = tokens[token]
+                    if (request.url.encodedPath == "/api/info") onInfo()
                     val body = when (request.url.encodedPath) {
                         "/api/info" -> """{"name":"strata","serverName":"Den","id":"$id","version":"0.2.0","apiVersion":1,"apis":[1,2],"setupRequired":false}"""
                         "/api/auth/sign-in/username" -> "$mark-${tokens.size}".let { tokens[it] = "sam"; """{"token":"$it"}""" }
@@ -152,6 +154,50 @@ class StoreTest {
         assertTrue(assertThrowsStrata { store.request { it.watchlist() } }.needsHousehold)
         store.chooseHousehold("h1")
         assertEquals("Home", store.state.value.active?.household?.name)
+    }
+
+    @Test fun `a token isn't sent over plain HTTP on the internet to a server known by HTTPS`() {
+        val saved = SavedServer("s", "Den", listOf("http://strata.example.com:8420/", "https://strata.example.com/", "http://192.168.1.20:8420/", "http://nas.local:8420/"))
+        assertEquals("https://strata.example.com/", saved.url.toString())
+        assertEquals(listOf("https://strata.example.com/", "http://192.168.1.20:8420/", "http://nas.local:8420/"), saved.usable.map { it.toString() })
+        assertEquals("with no HTTPS it's all there is", 1, SavedServer("s", "Den", listOf("http://strata.example.com:8420/")).usable.size)
+    }
+
+    @Test fun `a PIN set on another device is asked for`() = runBlocking {
+        val den = server()
+        store().signInTo(den)
+        den.pin = true
+        val again = store()
+        assertEquals("not known yet", "srv-1|sam", again.state.value.activeId)
+        again.connect()
+        assertNull(again.state.value.activeId)
+        assertTrue(again.state.value.signIns.single().hasPin)
+        again.verifyPin("srv-1|sam", "1234")
+        again.switchTo("srv-1|sam")
+        again.connect()
+        assertEquals("entered, so it stays open", "srv-1|sam", again.state.value.activeId)
+    }
+
+    @Test fun `switching profile while a request looks for the server`() = runBlocking {
+        val den = server()
+        val elsewhere = server()
+        val store = store()
+        store.signInTo(den)
+        elsewhere.tokens["sam-1"] = "sam"; den.tokens["sam-1"] = "sam"
+        store.signIn(store.probe(elsewhere.address), token = "sam-1")
+        val other = server(id = "srv-2", mark = "alex")
+        val sams = store.state.value.activeId!!
+        store.signInTo(other)
+        val others = store.state.value.activeId!!
+        store.switchTo(sams)
+        elsewhere.close()
+        var asked = 0
+        den.onInfo = { store.switchTo(others) }
+        assertThrowsStrata { store.request { asked++; it.watchlist() } }
+        assertEquals("not asked again as someone else", 1, asked)
+        assertEquals(others, store.state.value.activeId)
+        assertEquals(other.address, store.client?.baseUrl.toString())
+        assertEquals("alex-0", store.client?.token)
     }
 
     private suspend fun assertThrowsStrata(work: suspend () -> Unit): StrataException {

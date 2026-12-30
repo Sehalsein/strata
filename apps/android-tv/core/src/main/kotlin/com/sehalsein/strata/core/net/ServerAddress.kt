@@ -49,6 +49,9 @@ object ServerAddress {
         return address.isSiteLocalAddress || address.isLinkLocalAddress || address.isLoopbackAddress || uniqueLocal
     }
 
+    /** On the home network by its address or its kind of name ("nas.local", "nas"), so plain HTTP is what to expect. */
+    fun isHome(url: HttpUrl) = isLocal(url) || url.host.endsWith(".local") || ('.' !in url.host && ':' !in url.host)
+
     /** "host:port", for messages. */
     fun display(url: HttpUrl): String {
         val host = if (':' in url.host) "[${url.host}]" else url.host

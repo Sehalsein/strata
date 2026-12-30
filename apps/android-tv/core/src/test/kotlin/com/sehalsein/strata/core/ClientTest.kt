@@ -146,6 +146,37 @@ class ClientTest {
         assertNull(client(cache).movie(ref, CachePolicy.CachedOnly))
     }
 
+    @Test fun `an answer with a query goes from disk too`() = runBlocking {
+        val dir = folder.newFolder()
+        reply = { json("""{"items":[]}""", 200, "Cache-Control" to "max-age=60") }
+        client(ResponseCache(dir) { 0 }).rails(BrowseType.Movie)
+        assertNotNull(client(ResponseCache(dir) { 0 }).rails(BrowseType.Movie, CachePolicy.CachedOnly))
+        reply = { json("""{"error":"No"}""", 403) }
+        failure { client(ResponseCache(dir) { 0 }).rails(BrowseType.Movie, CachePolicy.Ask) }
+        assertNull(client(ResponseCache(dir) { 0 }).rails(BrowseType.Movie, CachePolicy.CachedOnly))
+    }
+
+    @Test fun `only so much is kept on disk`() = runBlocking {
+        val dir = folder.newFolder()
+        val cache = ResponseCache(dir, maxFiles = 5) { 0 }
+        repeat(12) {
+            cache.put("/api/v2/search?q=$it", "{}", 60, null)
+            dir.listFiles()!!.first { f -> f.readText().contains("q=$it\"") }.setLastModified(1_000_000L + it * 1_000)
+        }
+        assertEquals(5, dir.listFiles()!!.size)
+        assertNotNull("the newest", ResponseCache(dir) { 0 }.get("/api/v2/search?q=11"))
+        assertNull("the oldest", ResponseCache(dir) { 0 }.get("/api/v2/search?q=0"))
+    }
+
+    @Test fun `waiting has a limit, however long each answer takes`() = runBlocking {
+        reply = { Thread.sleep(300); json("{}", 202, "Retry-After" to "0") }
+        val begun = System.nanoTime()
+        assertTrue("prepared" in failure { client().subtitles("/x.vtt", 500) }.message)
+        reply = { Thread.sleep(300); json("", 504) }
+        StrataClient(server.url("/"), "tok", playlistWaitMs = 500).waitForPlaylist(server.url("/x.m3u8").toString())
+        assertTrue((System.nanoTime() - begun) / 1_000_000 < 4_000)
+    }
+
     @Test fun `a server without v2 says to update`() = runBlocking {
         reply = {
             if (it.url.encodedPath == "/api/info") json("""{"name":"strata","serverName":"Den","id":"x","version":"0.1.9","apiVersion":1}""") else json("""{"error":"Not found"}""", 404)

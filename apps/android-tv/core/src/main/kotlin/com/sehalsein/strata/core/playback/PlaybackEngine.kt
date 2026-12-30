@@ -212,6 +212,8 @@ class PlaybackEngine(
     private suspend fun start(server: PlaybackServer, request: WatchRequest) {
         var candidateId = request.candidateId
         var others: List<Candidate>? = null
+        // Play named a copy found beyond the library, so that's where the others are too.
+        var canDiscover = request.candidateId != null
         val failedCandidates = mutableSetOf<String>()
         val failedFiles = mutableSetOf<Long>()
         var copies = 1
@@ -219,7 +221,13 @@ class PlaybackEngine(
         while (true) {
             var play: PlayResponse? = null
             try {
-                play = ask(server, request.target, candidateId, request.startMs, null, probed)
+                play = try {
+                    ask(server, request.target, candidateId, request.startMs, null, probed)
+                } catch (e: StrataException) {
+                    // The server turned down the copy it was given, which it doesn't look past itself.
+                    if (e.status != 422 || candidateId == null || request.picked) throw e
+                    throw PlayFailure(e.message, "asking the server")
+                }
                 open(server, play, isNew = true)
                 mutableState.update { it.copy(fallbackNote = null, step = null) }
                 if (attempts.isNotEmpty()) {
@@ -247,7 +255,12 @@ class PlaybackEngine(
                 // The copy the server went back to for them doesn't play here: it stops going back.
                 if (play?.remembered == true) remember(server, request.target, null)
                 if (others == null) others = quietly { server.sources(request.target).items }.orEmpty()
-                val next = others.firstOrNull { it.id !in failedCandidates && it.fileId !in failedFiles && it.readiness != Candidate.Readiness.Download }
+                fun next() = others.orEmpty().firstOrNull { it.id !in failedCandidates && it.fileId !in failedFiles && it.readiness != Candidate.Readiness.Download }
+                if (next() == null && canDiscover) {
+                    canDiscover = false
+                    others = quietly { server.sources(request.target, discover = true).items }.orEmpty()
+                }
+                val next = next()
                     ?: throw if (copies > 1) PlayFailure(none) else failure
                 copies++
                 help = Help.None
@@ -377,6 +390,7 @@ class PlaybackEngine(
     private fun running(play: PlayResponse, isNew: Boolean) {
         hasPlayed = true
         restartingAt = null
+        measure()
         mutablePosition.value = timeline.toMedia(player.positionMs)
         mutableState.update { it.copy(status = if (wantsToPlay) PlaybackStatus.Playing else PlaybackStatus.Paused, isBuffering = false, step = null) }
         if (!play.mode.isHls) {
@@ -398,6 +412,16 @@ class PlaybackEngine(
         }
         startTicking()
         reportProgress(force = true)
+    }
+
+    /** A file whose length the server doesn't know: the player finds out. Its own HLS only shows the player a part. */
+    private fun measure() {
+        val state = mutableState.value
+        val play = state.session ?: return
+        val length = player.lengthMs
+        if (state.durationMs > 0 || play.mode.isHls || length <= 0) return
+        timeline = timeline.copy(durationMs = length)
+        mutableState.update { it.copy(durationMs = length, skipPlan = SkipPlan(play.segments.orEmpty(), play.chapters, length)) }
     }
 
     // Sound
@@ -687,10 +711,16 @@ class PlaybackEngine(
     private fun ended() {
         stallWatch?.cancel()
         followPlayer()
-        // A stream cut short also "ends": only the real end counts as the whole title, or
-        // it's saved as watched and the next copy starts from the beginning.
+        // A stream cut short also "ends". Only the real end counts as the whole title, or it's
+        // saved as watched and the next episode starts.
+        val play = mutableState.value.session ?: return
         val duration = mutableState.value.durationMs
-        if (duration > 0 && duration - positionMs.value <= END_TOLERANCE_MS) mutablePosition.value = duration
+        if (duration > 0 && duration - positionMs.value <= END_TOLERANCE_MS) {
+            mutablePosition.value = duration
+        } else if (duration > 0 && (play.mode.isHls || player.lengthMs <= 0 || player.lengthMs - player.positionMs > END_TOLERANCE_MS)) {
+            attempts += PlayReport.Attempt(play.candidate.fileId, play.candidate.reportLabel, "playing", "ended at ${positionMs.value / 1000}s of ${duration / 1000}s")
+            return fail("The stream stopped before the end. Try again to go on from here, or choose another source.")
+        }
         wantsToPlay = false
         mutableState.update { it.copy(status = PlaybackStatus.Ended, isBuffering = false) }
         reportProgress(force = true)
@@ -787,6 +817,7 @@ class PlaybackEngine(
         ticker = scope.launch {
             while (true) {
                 delay(TICK_MS)
+                measure()
                 followPlayer()
                 updateCue()
                 if (mutableState.value.isPlaying) reportProgress(force = false)
