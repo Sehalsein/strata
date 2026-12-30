@@ -58,9 +58,17 @@ public struct Scrubber: View {
     /// Two clicks right this close together start the auto-scrub.
     private static let doubleClick: TimeInterval = 0.4
     private static let fastestAutoSpeed = 4
-    /// Seconds of the title the auto-scrub moves on each second, per step of its speed
-    /// (2× moves 20 seconds a second).
-    private static let autoScrubStep: TimeInterval = 10
+    /// Seconds of the title the auto-scrub moves on each second at 2×, 3× and 4×. Each is
+    /// more than double the last, so a step up is plain to see: a two-hour film takes
+    /// 4 minutes, 90 seconds and 40 seconds to cross.
+    private static func autoScrubRate(_ speed: Int) -> TimeInterval {
+        switch speed {
+        case ..<2: 0
+        case 2: 30
+        case 3: 80
+        default: 180
+        }
+    }
     /// When the player last skipped on with its controls hidden: that click brings up the
     /// bar, so a second one straight after it, which lands here, starts the auto-scrub too.
     @MainActor public static var skippedForward = Date.distantPast
@@ -232,7 +240,7 @@ public struct Scrubber: View {
                 try? await Task.sleep(for: .milliseconds(50))
                 guard !Task.isCancelled, let from = scrubValue else { break }
                 let now = Date.now
-                let next = from + Double(autoSpeed) * Self.autoScrubStep * now.timeIntervalSince(last)
+                let next = from + Self.autoScrubRate(autoSpeed) * now.timeIntervalSince(last)
                 last = now
                 scrubValue = min(duration, next)
                 // The end: stop there, for select to take it or left to come back.
@@ -297,7 +305,7 @@ public struct Scrubber: View {
     /// runs, so each frame has time to come in before the playhead has moved past it.
     private var previewStretch: TimeInterval {
         #if os(tvOS)
-        autoSpeed > 0 ? Double(autoSpeed) * Self.autoScrubStep : 5
+        autoSpeed > 0 ? Self.autoScrubRate(autoSpeed) : 5
         #else
         5
         #endif
