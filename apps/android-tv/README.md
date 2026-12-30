@@ -85,7 +85,8 @@ STRATA_SERVER=192.168.1.10:8460 ./smoke-test.sh    # the demo server as the TV r
 
 - `core`: the models against the JSON fixtures the Apple apps use (which the server's contract test checks), the client, sign-ins, and the playback engine with a pretend player.
 - `app`: the screens under Robolectric, driven only by a remote's key presses: focus, Back, every way of signing in, the player's controls. And ExoPlayer on real files over HTTP, among them HLS made with the server's own ffmpeg arguments.
-- **Not tested**: anything on a real TV. That means decoding and what the picture looks like, 4K, HDR and Dolby Vision, sound through a receiver, network discovery, the on-screen keyboard, and how smoothly it runs.
+- An Android TV 14 emulator without hardware acceleration: the debug build installed, started and drew the Connect screen. The emulator was too slow to go further, so signing in and playing haven't been seen on Android itself yet.
+- **Not tested**: the smaller release build (built, never started), and anything on a real TV. That means decoding and what the picture looks like, 4K, HDR and Dolby Vision, sound through a receiver, network discovery, the on-screen keyboard, and how smoothly it runs.
 
 ## Next to the Apple TV app
 
