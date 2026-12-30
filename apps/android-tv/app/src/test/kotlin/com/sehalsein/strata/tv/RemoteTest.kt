@@ -32,7 +32,7 @@ class RemoteTest {
         right()
         waitForFocus("Play Ninth Film")
         down()
-        waitFor("a poster") { focused?.startsWith("Film ") == true }
+        waitFor("a poster") { focused?.contains("Film ") == true && focused?.startsWith("Play") == false }
         up()
         waitForFocus("Play Ninth Film")
         up()
@@ -47,7 +47,7 @@ class RemoteTest {
 
     @Test fun `a title's page, and back to the card it was opened from`() = library().run {
         down(2); right()
-        waitFor("a poster") { focused?.startsWith("Film ") == true }
+        waitFor("a poster") { focused?.contains("Film ") == true && focused?.startsWith("Play") == false }
         val card = focused!!
         ok()
         waitForFocus("Resume")
@@ -130,7 +130,7 @@ class RemoteTest {
 
     @Test fun `choosing a source`() = library().run {
         down(2)
-        waitFor("a poster") { focused?.startsWith("Film ") == true }
+        waitFor("a poster") { focused?.contains("Film ") == true && focused?.startsWith("Play") == false }
         ok()
         waitForFocus("Resume")
         waitForText("Sources (2)")

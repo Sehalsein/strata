@@ -47,10 +47,10 @@ internal fun sized(url: String, size: String): String = when {
 
 /** A picture that fills its box, over a quiet placeholder with the title until (and unless) it loads. */
 @Composable
-fun Artwork(url: String?, title: String?, modifier: Modifier = Modifier, size: String? = null) {
+fun Artwork(url: String?, title: String?, modifier: Modifier = Modifier, size: String? = null, /** Picks the placeholder's colour. */ seed: String = title.orEmpty()) {
     var loaded by remember(url) { mutableStateOf(false) }
     val base = LocalImageBase.current
-    Box(modifier.background(placeholder(title.orEmpty())), contentAlignment = Alignment.Center) {
+    Box(modifier.background(placeholder(seed)), contentAlignment = Alignment.Center) {
         if (!loaded && !title.isNullOrEmpty()) {
             Text(title, Modifier.padding(10.dp), style = Type.label, color = Colors.ink2, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis)
         }

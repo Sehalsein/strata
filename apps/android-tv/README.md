@@ -75,14 +75,31 @@ STRATA_TEST_SERVER=localhost:8460 ./gradlew test
 
 `STRATA_SCREENSHOTS=/some/folder` saves pictures of the screens as the tests go.
 
+On a TV or an emulator, `smoke-test.sh` installs the debug build, signs in to `apps/demo` by remote keys, opens the player and saves pictures. It clears the app's data. CI runs it on an emulated TV.
+
+```sh
+STRATA_SERVER=192.168.1.10:8460 ./smoke-test.sh    # the demo server as the TV reaches it
+```
+
 ### What's tested
 
 - `core`: the models against the JSON fixtures the Apple apps use (which the server's contract test checks), the client, sign-ins, and the playback engine with a pretend player.
 - `app`: the screens under Robolectric, driven only by a remote's key presses: focus, Back, every way of signing in, the player's controls. And ExoPlayer on real files over HTTP, among them HLS made with the server's own ffmpeg arguments.
 - **Not tested**: anything on a real TV. That means decoding and what the picture looks like, 4K, HDR and Dolby Vision, sound through a receiver, network discovery, the on-screen keyboard, and how smoothly it runs.
 
+## Next to the Apple TV app
+
+It follows the Apple TV app's screens, colours and measures, on Android TV's own components (Compose for TV's navigation drawer, surfaces and icons, Media3's video, subtitles and session, `NsdManager`). What differs:
+
+- Plain translucent buttons in place of Liquid Glass, and the TV's own typeface in place of SF Pro.
+- Focus fills a button and rings artwork, without the Apple TV's tilt.
+- The sidebar is Android's: a column of icons that opens as focus enters it, where the Apple TV has one button.
+- "See All" is the last card of a rail; on the Apple TV the rail's title opens it.
+- In the player, OK pauses and shows the controls; there's no Info card or episode list yet.
+
 ## Left for later
 
+- Home's Coming Up rail, and the player's Info card and episode list
 - Launcher channels (Continue Watching on the TV's home screen)
 - Play Store listing, a release key and automatic updates
 - Matching the TV's refresh rate to the film's

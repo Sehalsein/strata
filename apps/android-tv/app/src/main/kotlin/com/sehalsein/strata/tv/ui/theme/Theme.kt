@@ -3,7 +3,9 @@ package com.sehalsein.strata.tv.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +61,8 @@ object Type {
         TextStyle(fontFamily = FontFamily.Default, fontSize = size.sp, fontWeight = weight, lineHeight = (size * line).sp, letterSpacing = spacing.sp)
 
     val display = style(38, FontWeight.Bold, 1.1f, -0.4)
+    /** A trending poster's place, over its art. */
+    val rank = style(42, FontWeight.Black, 1.15f).copy(shadow = Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 3f), 12f))
     val title1 = style(28, FontWeight.Bold, 1.2f, -0.3)
     val title2 = style(20, FontWeight.SemiBold)
     val rail = style(17, FontWeight.SemiBold)

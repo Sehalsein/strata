@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -48,7 +49,7 @@ import com.sehalsein.strata.tv.ui.theme.Type
 
 /** Artwork that can be pressed: focused, it lifts, with a ring of ink a step out from the picture. */
 @Composable
-fun ArtCard(onClick: () -> Unit, label: String, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null, shape: Shape = Metrics.radius, body: @Composable () -> Unit) {
+fun ArtCard(onClick: () -> Unit, label: String, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null, shape: Shape = Metrics.radius, body: @Composable BoxScope.() -> Unit) {
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -62,19 +63,25 @@ fun ArtCard(onClick: () -> Unit, label: String, modifier: Modifier = Modifier, o
 }
 
 @Composable
-fun PosterCard(card: TitleCard, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = Metrics.posterWidth) {
+fun PosterCard(card: TitleCard, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = Metrics.posterWidth, /** Its place in a ranked rail. */ rank: Int? = null) {
+    // On a person's page, the part they played says more than the year.
+    val caption = listOfNotNull(card.role, card.year?.toString()).joinToString(" · ")
     Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val detail = card.role ?: card.badge ?: card.year?.toString()
-        ArtCard(onClick, listOfNotNull(card.title, detail).joinToString(", "), modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
-            Artwork(card.posterUrl, card.title, Modifier.fillMaxSize(), size = "w342")
+        ArtCard(onClick, listOfNotNull(rank?.let { "Number $it" }, card.title, caption.ifEmpty { null }, card.badge).joinToString(", "), modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
+            Artwork(card.posterUrl, null, Modifier.fillMaxSize(), size = "w342", seed = card.titleId)
+            if (rank != null) {
+                Text("$rank", Modifier.padding(start = 8.dp), style = Type.rank)
+            }
+            card.badge?.let {
+                Text(
+                    it, Modifier.align(Alignment.BottomStart).padding(8.dp).background(Color.Black.copy(alpha = 0.55f), Metrics.pill).padding(horizontal = 8.dp, vertical = 3.dp),
+                    style = Type.footnote.copy(fontWeight = FontWeight.SemiBold), maxLines = 1,
+                )
+            }
         }
         Column {
             Text(card.title, style = Type.footnote.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                // In the library, as on the Apple apps' cards.
-                if (card.isAvailable) Box(Modifier.size(5.dp).background(Colors.local, CircleShape))
-                Text(detail.orEmpty(), style = Type.footnote, color = Colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+            Text(caption, style = Type.footnote, color = Colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

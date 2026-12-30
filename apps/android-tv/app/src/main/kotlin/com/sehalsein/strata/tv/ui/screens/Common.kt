@@ -95,12 +95,12 @@ fun LazyListScope.skeletonRails(count: Int = 3) = items(count) {
 }
 
 /** The server's rails. The first card of the first takes focus when nothing above them does. */
-fun LazyListScope.shelves(shelves: List<Shelf>, takesFocus: Boolean) {
-    itemsIndexed(shelves, key = { _, shelf -> shelf.key }) { index, shelf -> ShelfRail(shelf, first = takesFocus && index == 0) }
+fun LazyListScope.shelves(shelves: List<Shelf>, takesFocus: Boolean, ranked: (Shelf) -> Boolean = { false }) {
+    itemsIndexed(shelves, key = { _, shelf -> shelf.key }) { index, shelf -> ShelfRail(shelf, first = takesFocus && index == 0, ranked = ranked(shelf)) }
 }
 
 @Composable
-fun ShelfRail(shelf: Shelf, first: Boolean = false) {
+fun ShelfRail(shelf: Shelf, first: Boolean = false, /** What's trending: the first ten carry their place. */ ranked: Boolean = false) {
     val navigator = LocalNavigator.current
     val services = LocalServices.current
     var menu by remember { mutableStateOf<TitleCard?>(null) }
@@ -110,7 +110,7 @@ fun ShelfRail(shelf: Shelf, first: Boolean = false) {
             if (shelf.kind == Shelf.Kind.Continue) {
                 ContinueCard(card, onClick = { services.resume(card) ?: navigator.open(Route.Title(card.ref)) }, onLongClick = { menu = card }, modifier = focus)
             } else {
-                PosterCard(card, onClick = { navigator.open(Route.Title(card.ref)) }, modifier = focus)
+                PosterCard(card, onClick = { navigator.open(Route.Title(card.ref)) }, modifier = focus, rank = (index + 1).takeIf { ranked && it <= 10 })
             }
         }
         if (shelf.kind == Shelf.Kind.Titles && !shelf.key.startsWith("local:")) {

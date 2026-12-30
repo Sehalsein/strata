@@ -72,7 +72,7 @@ fun HomeScreen() {
                 if (rails.isEmpty() && featured == null) {
                     item { Message("Nothing here yet", "Add media folders in your server's dashboard.", action = "Try Again", onAction = home::retry) }
                 }
-                shelves(rails, takesFocus = featured == null)
+                shelves(rails, takesFocus = featured == null) { it.key.endsWith(":trending") }
             }
             home.error != null -> item { Message("Couldn't load Home", home.error, icon = Icons.Warning, action = "Try Again", onAction = home::retry) }
             else -> {
