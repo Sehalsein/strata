@@ -66,7 +66,8 @@ fun ArtCard(onClick: () -> Unit, label: String, modifier: Modifier = Modifier, o
 fun PosterCard(card: TitleCard, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = Metrics.posterWidth, /** Its place in a ranked rail. */ rank: Int? = null) {
     // On a person's page, the part they played says more than the year.
     val caption = listOfNotNull(card.role, card.year?.toString()).joinToString(" · ")
-    Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // Room for the ring of a focused poster, which grows over what's below it.
+    Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         ArtCard(onClick, listOfNotNull(rank?.let { "Number $it" }, card.title, caption.ifEmpty { null }, card.badge).joinToString(", "), modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
             Artwork(card.posterUrl, null, Modifier.fillMaxSize(), size = "w342", seed = card.titleId)
             if (rank != null) {
