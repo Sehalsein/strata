@@ -1102,4 +1102,27 @@ export const migrations: string[] = [
   ALTER TABLE catalogue_anime_queue ADD COLUMN regroup BOOLEAN NOT NULL DEFAULT false;
   UPDATE catalogue_anime_queue SET regroup = true;
   `,
+  // 26: new profile pictures (src/avatars): whoever had picked one of the old ones gets one of
+  // the new at random. No picture stays no picture.
+  `
+  UPDATE "user" SET image = '/api/avatars/' || (ARRAY[
+    'portgas-d-ace', 'tanjiro-kamado', 'roronoa-zoro', 'goku', 'kakashi-hatake',
+    'maki-zenin', 'satoru-gojo', 'san', 'levi-ackerman', 'sukuna',
+    'nami', 'piccolo', 'gaara', 'akira-fudo', 'alphonse-elric',
+    'kyojuro-rengoku', 'eva-unit-01', 'frieren', 'genos', 'guts',
+    'totoro', 'tony-tony-chopper', 'majin-buu', 'rock-lee', 'panda',
+    'keroro', 'frankenstein-s-monster', 'pochita', 'anya-forger', 'koro-sensei',
+    'kirby', 'master-roshi', 'kiki', 'happy', 'shenron',
+    'bepo', 'kurama', 'baron-humbert-von-gikkingen', 'saiki-kusuo', 'appa',
+    'spike-spiegel', 'monkey-d-luffy', 'naruto-uzumaki', 'itachi-uchiha', 'bulma',
+    'saitama', 'nico-robin', 'aang', 'mikasa-ackerman', 'inosuke-hashibira',
+    'reigen-arataka', 'killua-zoldyck', 'yor-forger', 'shanks', 'trunks',
+    'hiei', 'power', 'faye-valentine', 'ichigo-kurosaki', 'sakura-haruno',
+    'sailor-moon', 'vegeta', 'batman', 'iron-man', 'black-panther',
+    'trafalgar-law', 'sasuke-uchiha', 'frieza', 'ryuk', 'rukia-kuchiki',
+    'vash-the-stampede', 'l', 'sung-jinwoo', 'sanji', 'deku',
+    'hit', 'motoko-kusanagi', 'edward-elric', 'inuyasha', 'denji'
+  ])[1 + floor(random() * 80)::int] || '.webp'
+  WHERE image LIKE '/api/avatars/%.png';
+  `,
 ];

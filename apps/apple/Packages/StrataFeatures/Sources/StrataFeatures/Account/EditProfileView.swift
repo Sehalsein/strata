@@ -2,8 +2,8 @@ import SwiftUI
 import StrataDesign
 import StrataKit
 
-/// The active profile's name and picture. Pictures are the server's own set (original
-/// characters, `GET /api/avatars`), shown in its groups.
+/// The active profile's name and picture. Pictures are the server's own set
+/// (`GET /api/avatars`), shown in its groups.
 struct EditProfileView: View {
     @Environment(AppServices.self) private var services
     @Environment(\.dismiss) private var dismiss

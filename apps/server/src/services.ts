@@ -34,6 +34,7 @@ import { createUpdater, deployedUpdates, type SelfUpdate } from "./update";
 import { API_VERSION, API_VERSIONS, VERSION } from "./version";
 import { Households, type Household } from "./household";
 import { runtime } from "#runtime";
+import { AvatarFiles } from "./avatars";
 import { globalFetch, RELAYED_HOSTS, relayedFetch, relayFromEnv } from "./net";
 import { JOB_SCHEDULE, WOKEN_JOBS, nextScheduledRun } from "./cloudSchedule";
 import { analyzeChanged } from "./db/statistics";
@@ -86,6 +87,8 @@ export interface Services {
   once: FetchOnce;
   /** The server's copies of the catalogue's pictures. */
   images: ImageCopies;
+  /** The profile pictures' files. */
+  avatars: AvatarFiles;
   /** The catalogue tables: the backoffice's view of them, imports from TMDB and AniList, and what the apps read. */
   catalogue: { editor: CatalogueEditor; importer: CatalogueImporter; reader: CatalogueReader; ids: CatalogueIds };
   /** Tracking from before catalogue ids, still to be moved: what's left, and a run of it (the back office's Status page). */
@@ -139,6 +142,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   const once = new FetchOnce(leases);
   const imageStore = overrides.imageStore !== undefined ? overrides.imageStore : profile.localState ? new FolderImages(join(paths.root, "images")) : null;
   const imageCopies = new ImageCopies(db, imageStore, once, fetchImpl);
+  const avatars = new AvatarFiles(imageStore, profile.localState ? fetchImpl : null);
   const throttle = new Throttle(db);
   const auth = createAuth({ db, profile, secretKey: box.signingKey(), baseURL: process.env.STRATA_PUBLIC_URL || undefined, port: config.port });
   const hasAccounts = async () => (await db.select({ id: user.id }).from(user).limit(1)).length > 0;
@@ -453,7 +457,7 @@ export async function createServices(config: RuntimeConfig, overrides: ServiceOv
   log.info(`Running as a ${profile.mode} server`);
 
   return {
-    config, profile, paths, db, settings, auth, households, throttle, cache, once, images: imageCopies, catalogue, adoption, progress, sessions, subtitles, jobs, wake, serverId, bonjour, updater, ffmpeg,
+    config, profile, paths, db, settings, auth, households, throttle, cache, once, images: imageCopies, avatars, catalogue, adoption, progress, sessions, subtitles, jobs, wake, serverId, bonjour, updater, ffmpeg,
     ffmpegSetup: () => ffmpegSetup, hasAccounts, householdIds, startedAt: Date.now(), shutdown,
   };
 }
