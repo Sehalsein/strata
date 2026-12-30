@@ -121,7 +121,7 @@ fun WatchScreen(request: WatchRequest, onClose: () -> Unit) {
     BackHandler {
         when {
             scrub.targetMs != null -> scrub.targetMs = null
-            holder == Holder.Controls && state.isPlaying -> showsControls = false
+            holder == Holder.Controls -> showsControls = false
             holder == Holder.Prompt && prompts.current is Prompt.UpNext -> prompts.dismiss()
             else -> onClose()
         }

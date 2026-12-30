@@ -49,9 +49,11 @@ class Navigator {
         if (pages.lastOrNull()?.route != route) pages += Page(nextId++, route)
     }
 
-    fun back() {
-        val page = pages.removeLastOrNull() ?: return
-        kept.remove(key(page))
+    /** Closes the page on top; its key, for what else was kept under it. */
+    fun back(): String? {
+        val key = key(pages.removeLastOrNull() ?: return null)
+        kept.remove(key)
+        return key
     }
 
     fun select(tab: Tab) {

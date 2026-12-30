@@ -127,7 +127,7 @@ private fun Library(active: SavedSignIn, navigator: Navigator, saved: SaveableSt
                 saved.SaveableStateProvider(navigator.key(tab)) { TabPage(navigator, tab, entry) }
             }
         } else {
-            BackHandler { navigator.back() }
+            BackHandler { navigator.back()?.let(saved::removeState) }
             val id = navigator.key(page)
             saved.SaveableStateProvider(id) {
                 CompositionLocalProvider(LocalKept provides navigator.kept(id), LocalPageFocus provides rememberPageFocus()) { RoutePage(page.route) }

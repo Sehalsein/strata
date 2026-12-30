@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -204,7 +205,8 @@ fun Field(
 ) {
     var focused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    val state = rememberTextFieldState(value)
+    // A password is never written into the app's saved state, so it's only remembered.
+    val state = if (isPassword) remember { TextFieldState(value) } else rememberTextFieldState(value)
     val change by rememberUpdatedState(onChange)
     LaunchedEffect(state) { snapshotFlow { state.text.toString() }.drop(1).collect { change(it) } }
     val keys = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = label }.onPreviewKeyEvent { event ->

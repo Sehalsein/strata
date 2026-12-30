@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +76,8 @@ import com.sehalsein.strata.tv.ui.rememberLoaded
 import com.sehalsein.strata.tv.ui.theme.Colors
 import com.sehalsein.strata.tv.ui.theme.Metrics
 import com.sehalsein.strata.tv.ui.theme.Type
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Composable
 fun MovieScreen(ref: TitleRef) {
@@ -133,13 +136,19 @@ fun ShowScreen(ref: TitleRef) {
     fun request(target: PlaybackTarget, subtitle: String, show: ShowDetail, art: String?) =
         WatchRequest(target, PlaybackMeta(show.title, subtitle, art ?: show.backdropUrl, show.logoUrl))
 
-    fun play(episode: EpisodeItem, show: ShowDetail) = act {
-        busy = episode.code
-        problem = null
-        val choice = services.plays.of(episode, show.ref)
-        busy = null
-        if (choice == null) problem = "There's nothing to play ${episode.code} from yet."
-        else services.watch(request(choice.target, choice.subtitle.orEmpty(), show, episode.stillUrl).copy(candidateId = choice.candidateId))
+    // The page's own, one at a time: leaving it, or picking another, mustn't start this one later.
+    val scope = rememberCoroutineScope()
+    val asking = remember { mutableStateOf<Job?>(null) }
+    fun play(episode: EpisodeItem, show: ShowDetail) {
+        asking.value?.cancel()
+        asking.value = scope.launch {
+            busy = episode.code
+            problem = null
+            val choice = services.plays.of(episode, show.ref)
+            busy = null
+            if (choice == null) problem = "There's nothing to play ${episode.code} from yet."
+            else services.watch(request(choice.target, choice.subtitle.orEmpty(), show, episode.stillUrl).copy(candidateId = choice.candidateId))
+        }
     }
 
     PageList(isUp = page.isUp, top = 0.dp) {

@@ -27,20 +27,23 @@ class Loaded<T : Any> {
     var value by mutableStateOf<T?>(null)
     var error by mutableStateOf<String?>(null)
     internal var attempt by mutableIntStateOf(0)
-    internal var revision = -1
+    /** Try Again was pressed: only the server's answer now will do. */
+    internal var asksAgain = false
 
     /** There's something to show, or to say. */
     val isUp: Boolean get() = value != null || error != null
 
     fun retry() {
         error = null
+        asksAgain = true
         attempt++
     }
 }
 
 /**
  * Loads for the page on screen: what's kept on this device at once, then the server's answer,
- * and again when something has been watched or listed since. An answer that fails doesn't take
+ * and again when it's come back to or something has been watched or listed since (an answer
+ * still fresh isn't asked for twice). An answer that fails doesn't take
  * down what's already up.
  */
 @Composable
@@ -52,11 +55,10 @@ fun <T : Any> rememberLoaded(key: String, load: suspend (StrataClient, CachePoli
     @Suppress("UNCHECKED_CAST")
     val loaded = remember(kept, key) { kept.getOrPut(key) { Loaded<T>() } as Loaded<T> }
     LaunchedEffect(loaded, revision, loaded.attempt) {
-        if (loaded.value != null && loaded.revision == revision) return@LaunchedEffect
         try {
             if (loaded.value == null) loaded.value = services.store.request { load(it, CachePolicy.CachedOnly) }
-            loaded.value = services.store.request { load(it, CachePolicy.Fresh) }
-            loaded.revision = revision
+            loaded.value = services.store.request { load(it, if (loaded.asksAgain) CachePolicy.Ask else CachePolicy.Fresh) }
+            loaded.asksAgain = false
             loaded.error = null
         } catch (e: StrataException) {
             // Off limits or gone: what was kept mustn't stay up.

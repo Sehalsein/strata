@@ -81,7 +81,11 @@ private fun Picker(target: PlaybackTarget, title: String, known: List<Candidate>
         error = null
         try {
             val found = services.store.request { it.sources(target, discover = true, refresh = attempt > 0) }
-            if (found.items.isNotEmpty() || attempt > 0) list = found
+            if (found.items.isNotEmpty() || attempt > 0) {
+                list = found
+                // A choice that's no longer offered would hide copies with no way to undo it.
+                picked.entries.removeAll { (group, option) -> found.filters.none { f -> f.id == group && f.options.any { it.id == option } } }
+            }
         } catch (e: StrataException) {
             error = e.message
         }

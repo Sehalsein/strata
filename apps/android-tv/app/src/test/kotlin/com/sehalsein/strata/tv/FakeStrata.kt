@@ -18,6 +18,9 @@ class FakeStrata(private val localJoin: Boolean = false, private var pin: String
     /** What a play answers, after its session and mode. */
     var playExtras = ""
     var continueWatching = true
+    /** This person's own rails and list answer 500. */
+    var mineFails = false
+    var quality = """{"id":"quality","title":"Quality","options":[{"id":"4k","label":"4K","count":1},{"id":"hd","label":"1080p","count":1}]}"""
 
     private val web = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -57,6 +60,7 @@ class FakeStrata(private val localJoin: Boolean = false, private var pin: String
                    {"key":"movie:trending","title":"Popular Movies","kind":"titles","items":[${(1..12).joinToString(",") { movie("m$it", "Film $it") }}]},
                    {"key":"show:trending","title":"Popular Shows","kind":"titles","items":[${show()}]}]}""",
             )
+            mineFails && (path == "/api/v2/me/rails" || path.startsWith("/api/v2/me/watchlist/")) -> json("""{"error":"Broken"}""", 500)
             path == "/api/v2/me/rails" -> json("""{"items":[${mine()}]}""")
             path == "/api/v2/rails" -> json("""{"items":[{"key":"movie:new","title":"New","kind":"titles","items":[${movie("m3", "Film 3")},${movie("m4", "Film 4")}]}]}""")
             path.startsWith("/api/v2/rails/") -> json("""{"key":"movie:trending","title":"Popular Movies","kind":"titles","items":[${(1..30).joinToString(",") { movie("m$it", "Film $it") }}]}""")
@@ -76,7 +80,7 @@ class FakeStrata(private val localJoin: Boolean = false, private var pin: String
             path.endsWith("/sources") -> json(
                 """{"items":[{"id":"file:1","fileId":1,"provider":"local","name":"a.mkv","size":4200000000,"resolution":1080,"videoCodec":"h264","availability":"ready","label":"First copy","filterTags":["hd"]},
                    {"id":"file:2","fileId":2,"provider":"linked","name":"b.mkv","size":42000000000,"resolution":2160,"hdr":"dv","videoCodec":"hevc","availability":"cached","label":"Second copy","originLabel":"Cloud","filterTags":["4k"]}],
-                   "filters":[{"id":"quality","title":"Quality","options":[{"id":"4k","label":"4K","count":1},{"id":"hd","label":"1080p","count":1}]}]}""",
+                   "filters":[$quality]}""",
             )
             path.startsWith("/api/v2/titles/m") -> json(
                 """{"ref":"${path.substringAfterLast('/')}","type":"movie","title":"First Film","overview":"A film about tests.","year":2008,"runtimeMinutes":102,"genres":["Comedy"],"certification":"PG",

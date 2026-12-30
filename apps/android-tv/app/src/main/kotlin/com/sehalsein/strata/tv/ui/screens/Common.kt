@@ -29,6 +29,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -205,13 +206,14 @@ fun Backdrop(url: String?, height: Dp, modifier: Modifier = Modifier) {
 @Composable
 fun rememberAction(onError: (String) -> Unit = {}): (suspend () -> Unit) -> Unit {
     val scope: CoroutineScope = LocalServices.current.scope
+    val failed by rememberUpdatedState(onError)
     return remember(scope) {
         { work ->
             scope.launch {
                 try {
                     work()
                 } catch (e: StrataException) {
-                    onError(e.message)
+                    failed(e.message)
                 }
             }
         }

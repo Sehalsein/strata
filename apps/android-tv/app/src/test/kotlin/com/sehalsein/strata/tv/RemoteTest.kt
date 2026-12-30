@@ -1,5 +1,6 @@
 package com.sehalsein.strata.tv
 
+import androidx.compose.ui.test.hasContentDescription
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -71,6 +72,7 @@ class RemoteTest {
         shot("show")
         down()
         waitForFocus("Season 1")
+        waitForText("Part 2")
         down()
         waitFor("an episode") { focused?.startsWith("Episode") == true }
         shot("episodes")
@@ -145,6 +147,46 @@ class RemoteTest {
         waitFor("the player") { player.isPlaying }
         assertEquals("\"file:2\"", server.plays.single()["candidateId"].toString())
         waitFor("the pick to be kept") { server.seen.any { it.startsWith("PUT /api/v2/me/picks/") } }
+    }
+
+    @Test fun `a filter that's no longer offered lets go`() = library().run {
+        down(2)
+        waitFor("a poster") { focused?.contains("Film ") == true && focused?.startsWith("Play") == false }
+        ok()
+        waitForText("Sources (2)")
+        right(4)
+        ok()
+        waitForFocus("First copy")
+        left()
+        waitFor("the filters") { focused?.contains("Quality") == true || focused?.contains("Search Again") == true }
+        if (focused?.contains("Quality") != true) up()
+        waitForFocus("Quality")
+        ok()
+        waitForFocus("All")
+        down()
+        waitForFocus("4K")
+        ok()
+        waitFor("only one copy") { texts().any { it == "1 copy" } }
+        server.quality = ""
+        waitForFocus("Quality")
+        down()
+        waitForFocus("Search Again")
+        ok()
+        waitFor("both again") { texts().any { it == "2 copies" } }
+    }
+
+    @Test fun `home without what's theirs`() {
+        server.mineFails = true
+        library().run {
+            waitForText("Continue Watching")
+            assertFalse("not an error page", texts().any { "Couldn't load" in it })
+            waitFor("the hero's buttons") { compose.onAllNodes(hasContentDescription("Add to My List")).fetchSemanticsNodes().isNotEmpty() }
+            right(2)
+            waitForFocus("Add to My List")
+            ok()
+            waitFor("the server to turn it down") { server.seen.any { it.startsWith("PUT /api/v2/me/watchlist/") } }
+            waitForFocus("Add to My List")
+        }
     }
 
     @Test fun `search, my list and settings`() = library().run {

@@ -57,7 +57,18 @@ class WatchTest {
         back()
         waitFor("the library") { services.watching.value == null }
         waitForFocus("Play Test Show")
-        assertTrue(server.seen.any { it.startsWith("DELETE /api/v2/playback-sessions/") })
+        waitFor("the server to hear it's over") { server.seen.any { it.startsWith("DELETE /api/v2/playback-sessions/") } }
+    }
+
+    @Test fun `back closes the controls first, paused too`() = watching().run {
+        ok()
+        waitForFocus("Play")
+        back()
+        waitForFocus("Playing")
+        assertNotNull(services.watching.value)
+        assertFalse("still paused", player.isPlaying)
+        back()
+        waitFor("the library") { services.watching.value == null }
     }
 
     @Test fun `skips add up to one seek`() = watching().run {

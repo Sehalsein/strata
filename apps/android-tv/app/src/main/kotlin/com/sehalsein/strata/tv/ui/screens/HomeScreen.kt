@@ -32,7 +32,9 @@ import com.sehalsein.strata.core.model.Formatting
 import com.sehalsein.strata.core.model.Shelf
 import com.sehalsein.strata.core.model.TitleCard
 import com.sehalsein.strata.core.net.CachePolicy
+import com.sehalsein.strata.core.net.StrataException
 import com.sehalsein.strata.core.titles.PlayChoice
+import com.sehalsein.strata.tv.ui.LocalKept
 import com.sehalsein.strata.tv.ui.LocalNavigator
 import com.sehalsein.strata.tv.ui.LocalServices
 import com.sehalsein.strata.tv.ui.Route
@@ -52,10 +54,20 @@ import kotlinx.coroutines.delay
 /** Home as the server lays it out: what's featured, this person's own rails, then everyone's. */
 @Composable
 fun HomeScreen() {
+    val services = LocalServices.current
+    val kept = LocalKept.current
     val home = rememberLoaded("home") { client, policy ->
         val rails = client.home(policy)
         // This person's own rails change as they watch, so they're asked for as they are now.
-        if (policy == CachePolicy.CachedOnly || rails == null) rails else withMine(rails, client.myRails())
+        if (policy == CachePolicy.CachedOnly || rails == null) return@rememberLoaded rails
+        try {
+            withMine(rails, services.store.request { it.myRails() }.also { kept["mine"] = it })
+        } catch (e: StrataException) {
+            // The catalogue still shows without them, with their own rails as last seen.
+            if (e.status in listOf(401, 403) || e.needsHousehold) throw e
+            @Suppress("UNCHECKED_CAST")
+            (kept["mine"] as? List<Shelf>)?.let { withMine(rails, it) } ?: rails
+        }
     }
     val shelves = home.value
     PageList(isUp = home.isUp, top = 0.dp) {
@@ -155,7 +167,15 @@ private fun Hero(cards: List<TitleCard>, listed: Set<String>) {
                     if (isListed) Icons.Check else Icons.Add, if (isListed) "In My List" else "Add to My List",
                     {
                         changed[card.titleId] = !isListed
-                        act { services.setOnList(card.ref, !isListed) }
+                        act {
+                            try {
+                                services.setOnList(card.ref, !isListed)
+                            } catch (e: StrataException) {
+                                // The server didn't take it: the button says what's true again.
+                                changed[card.titleId] = isListed
+                                throw e
+                            }
+                        }
                     },
                     Modifier.pageFocus("hero/list"),
                 )
