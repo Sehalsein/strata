@@ -554,13 +554,15 @@ background. It asks each source about the film, or the show's episodes that have
 (not specials; the season's alone when one season was filled), for any release: kept
 under `length_min` 0, with each segment's release (AniSkip's per result, asked with
 `episodeLength=0`; TheIntroDB's `group_duration_ms`, asked without `duration_ms`). At
-most 40 episodes a source a time, the ones never asked first; a source that fails or
-asks to wait is left until the next. A play uses those times when they were timed on a
+most 40 episodes a source a time, the ones never asked first; a source that fails twice
+in a row is left until the next. A play uses those times when they were timed on a
 release as long as its file (or don't say which); otherwise it asks for the file's
 length, as before. Found times are kept until the title is refreshed
 (`CatalogueImporter.refresh` clears `refresh_after`: the warm asks again then, and a
 play for its file), a month at most; "none yet" a day; a failure keeps what was there and
-waits ten minutes; a 429 pauses that source until its reset. A source with no id it knows
+waits ten minutes (and logs why); a 429 pauses that source until its reset. TheIntroDB's
+limit (30 requests an address every 10 seconds) is waited out and it's asked again; the
+cloud server asks it through the relay, as Workers' shared addresses are often at it. A source with no id it knows
 for the title keeps nothing. An episode whose season isn't filled yet is asked about but
 not kept. A source with
 a segment well past the file's end was timed on another cut, so none of its times are

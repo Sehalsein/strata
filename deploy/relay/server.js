@@ -1,6 +1,6 @@
 // A pass-through for the cloud server's requests to services that refuse Cloudflare Workers'
-// shared addresses: AniList blocks them, and Torrentio and ElfHosted's public add-ons
-// rate-limit them away. The server sends those requests here instead (see
+// shared addresses: AniList blocks them, and Torrentio, ElfHosted's public add-ons and
+// TheIntroDB rate-limit them away. The server sends those requests here instead (see
 // apps/server/src/net.ts); this sends them on from its own address. Runs on Cloud Run; see
 // README.md.
 //
@@ -14,7 +14,7 @@ import { createGzip } from "node:zlib";
 
 const secret = process.env.RELAY_SECRET;
 /** Hosts it passes requests on to; one starting with "." covers that domain's subdomains. */
-const hosts = (process.env.RELAY_HOSTS ?? "graphql.anilist.co,torrentio.strem.fun,search-api.torbox.app,.elfhosted.com")
+const hosts = (process.env.RELAY_HOSTS ?? "graphql.anilist.co,torrentio.strem.fun,search-api.torbox.app,api.theintrodb.org,.elfhosted.com")
   .split(",")
   .map((h) => h.trim().toLowerCase())
   .filter(Boolean);

@@ -18,6 +18,7 @@ test("the services that turn Cloudflare away are relayed, and nothing else", () 
   expect(isRelayed("https://torrentio.strem.fun/stream/series/tt1954347:1:1.json")).toBe(true);
   expect(isRelayed("https://comet.elfhosted.com/abc/stream/series/tt1:1:1.json")).toBe(true);
   expect(isRelayed("https://search-api.torbox.app/torrents/imdb:tt1")).toBe(true);
+  expect(isRelayed("https://api.theintrodb.org/v4/media?tmdb_id=1435")).toBe(true);
   // TMDB, TorBox's own API (playback) and look-alike hosts go straight out.
   expect(isRelayed("https://api.themoviedb.org/3/tv/1")).toBe(false);
   expect(isRelayed("https://api.torbox.app/v1/api/user/me")).toBe(false);

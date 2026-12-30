@@ -18,6 +18,8 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 let calls: string[] = [];
 /** TheIntroDB answers 503 while this is set. */
 let introDbDown = false;
+/** TheIntroDB answers this many requests with a 429 that's over in a second. */
+let introDbBusy = 0;
 /** TheIntroDB and AniSkip stand-ins. */
 const fakeFetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
@@ -28,6 +30,10 @@ const fakeFetch = (async (input: string | URL | Request) => {
     // Asked for the file's release, or (when the title is filled) for any.
     if (url.searchParams.has("duration_ms")) expect(Number(url.searchParams.get("duration_ms"))).toBeGreaterThan(0);
     if (introDbDown) return new Response("down", { status: 503 });
+    if (introDbBusy > 0) {
+      introDbBusy--;
+      return new Response("slow down", { status: 429, headers: { "X-RateLimit-Reset": "1" } });
+    }
     const id = url.searchParams.get("tmdb_id");
     // Breaking Bad S1E1: credits run to the end of the file.
     if (id === "1396") return json({ tvdb_id: 81189, type: "tv", season: 1, episode: 1, group_duration_ms: 3_481_000, intro: [{ start_ms: 228665, end_ms: 246498, confidence: 0.9, submission_count: 4 }], credits: [{ start_ms: 3432884, end_ms: null }] });
@@ -266,6 +272,14 @@ test("TheIntroDB: asked to slow down, it isn't asked again until it says", async
   expect(introDbCalls()).toHaveLength(1);
 });
 
+test("TheIntroDB: a wait of a few seconds is waited out, and it's asked again", async () => {
+  const { ids, skip } = await setup();
+  calls = [];
+  introDbBusy = 1;
+  expect(await skip.find({ mediaType: "movie", titleId: ids.im! }, 7_563_000)).toHaveLength(2);
+  expect(introDbCalls()).toHaveLength(2);
+});
+
 test("TheIntroDB: an open start runs from the start of the file", async () => {
   const { ids, skip } = await setup();
   // No anime site linked: TheIntroDB's own intro, from 0.
@@ -382,13 +396,13 @@ test("Fetched as a show is filled: its aired episodes, not specials, each source
   await skip.warm(ids.long!, [second!.id]);
   expect(introDbCalls()).toHaveLength(1);
   expect(introDbCalls()[0]).toContain("season=2&episode=1");
-  // Refreshed: all due again, but a source that's down is asked once, then left until the next.
+  // Refreshed: all due again, but a source that fails twice in a row is left until the next.
   await db.update(skipLookups).set({ refreshAfter: 0 });
   introDbDown = true;
   try {
     calls = [];
     await skip.warm(ids.long!);
-    expect(introDbCalls()).toHaveLength(1);
+    expect(introDbCalls()).toHaveLength(2);
   } finally {
     introDbDown = false;
   }
