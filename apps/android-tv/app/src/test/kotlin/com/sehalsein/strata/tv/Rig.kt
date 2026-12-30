@@ -4,13 +4,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isFocused
-import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
@@ -89,7 +86,11 @@ class Rig(private val rule: Rule, val server: FakeStrata, discovered: List<Disco
 
     fun waitFor(what: String, timeoutMs: Long = 8_000, done: () -> Boolean) {
         try {
-            rule.waitUntil(timeoutMs) { done() }
+            rule.waitUntil(timeoutMs) {
+                // The engine runs on Android's clock, which only goes when it's told to.
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(50, java.util.concurrent.TimeUnit.MILLISECONDS)
+                done()
+            }
         } catch (e: Throwable) {
             throw AssertionError("Waited for $what; focus is on “$focused”; on screen: ${texts()}", e)
         }
@@ -133,7 +134,18 @@ class Rig(private val rule: Rule, val server: FakeStrata, discovered: List<Disco
     fun shot(name: String) {
         val folder = System.getenv("STRATA_SCREENSHOTS") ?: return
         rule.waitForIdle()
-        val image = rule.onAllNodes(isRoot()).let { it[it.fetchSemanticsNodes().lastIndex] }.captureToImage().asAndroidBitmap()
+        // Every window as it lies over the one below: a menu is smaller than the page.
+        val image = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
+        val whole = android.graphics.Canvas(image)
+        rule.runOnIdle {
+            windows().forEachIndexed { i, view ->
+                val saved = whole.save()
+                if (i > 0) whole.drawColor(0x99000000.toInt())
+                whole.translate((1920f - view.width) / 2, (1080f - view.height) / 2)
+                view.draw(whole)
+                whole.restoreToCount(saved)
+            }
+        }
         File(folder).mkdirs()
         File(folder, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }

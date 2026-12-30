@@ -56,7 +56,7 @@ fun ArtCard(onClick: () -> Unit, label: String, modifier: Modifier = Modifier, o
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = Colors.surface1, focusedContainerColor = Colors.surface1, pressedContainerColor = Colors.surface1, contentColor = Colors.ink, focusedContentColor = Colors.ink, pressedContentColor = Colors.ink),
         scale = ClickableSurfaceDefaults.scale(focusedScale = Metrics.FOCUS_SCALE),
-        border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(2.5.dp, Colors.ink), inset = (-4).dp, shape = shape)),
+        border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(2.5.dp, Colors.ink), inset = 4.dp, shape = shape)),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(Color.Black.copy(alpha = 0.6f), 12.dp)),
     ) { body() }
 }

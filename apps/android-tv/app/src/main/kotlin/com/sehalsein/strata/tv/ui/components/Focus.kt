@@ -105,6 +105,6 @@ fun RescueFocus(page: PageFocus, isUp: Boolean) {
         delay(400)
         page.reset()
         delay(200)
-        focus.moveFocus(FocusDirection.Enter)
+        if (!focus.moveFocus(FocusDirection.Enter)) focus.moveFocus(FocusDirection.Next)
     }
 }

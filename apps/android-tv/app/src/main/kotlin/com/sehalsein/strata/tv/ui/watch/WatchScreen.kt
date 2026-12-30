@@ -141,8 +141,9 @@ fun WatchScreen(request: WatchRequest, onClose: () -> Unit) {
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND ->
                 if (canSeek) { skip(repeat, code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD); show(onScrubber = true) }
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                // Over the picture only: with the controls up they move between them.
-                if (holder != Holder.Picture && holder != Holder.Prompt || !canSeek) return false
+                // Over the picture: among the controls, or Up Next's buttons, they move.
+                val skips = holder == Holder.Picture || (holder == Holder.Prompt && prompts.current is Prompt.Skip)
+                if (!skips || !canSeek) return false
                 skip(repeat, code == KeyEvent.KEYCODE_DPAD_RIGHT)
                 show(onScrubber = true)
             }

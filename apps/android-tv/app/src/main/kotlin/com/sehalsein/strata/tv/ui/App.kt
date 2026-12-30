@@ -81,7 +81,9 @@ fun StrataApp(services: AppServices) {
     val state by services.store.state.collectAsState()
     val watching by services.watching.collectAsState()
     var notice by remember { mutableStateOf<String?>(null) }
-    var isAdding by remember { mutableStateOf(false) }
+    /** Until the way in is finished: a profile that joined can still have its PIN to enter. */
+    var isAdding by remember { mutableStateOf(state.signIns.isEmpty()) }
+    LaunchedEffect(state.signIns.isEmpty()) { if (state.signIns.isEmpty()) isAdding = true }
 
     // At launch and on every switch: find the server, check the session, bring the account up to date.
     LaunchedEffect(state.activeId) {
@@ -105,7 +107,7 @@ fun StrataApp(services: AppServices) {
                 val saved = key(owner) { rememberSaveableStateHolder() }
                 when {
                     watching != null -> WatchScreen(watching!!, onClose = services::closePlayer)
-                    isAdding || state.signIns.isEmpty() -> ConnectFlow(
+                    isAdding -> ConnectFlow(
                         notice = notice, canCancel = state.signIns.isNotEmpty(),
                         onDone = { isAdding = false },
                     )
@@ -187,7 +189,7 @@ private fun Tabs(navigator: Navigator, active: SavedSignIn, content: @Composable
 
     Box(Modifier.fillMaxSize()) {
         key(navigator.tab) { content(navigator.tab, page) }
-        if (isOpen) Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.92f), 0.35f to Color.Black.copy(alpha = 0.75f), 0.8f to Color.Transparent)))
+        if (isOpen) Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0.22f to Colors.bg, 0.4f to Colors.bg.copy(alpha = 0.8f), 1f to Colors.bg.copy(alpha = 0.3f))))
         val width by animateDpAsState(if (isOpen) 220.dp else Metrics.sidebar, label = "sidebar")
         Column(
             Modifier.width(width).fillMaxHeight()

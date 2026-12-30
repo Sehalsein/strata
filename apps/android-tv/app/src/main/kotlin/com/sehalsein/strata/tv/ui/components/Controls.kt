@@ -57,6 +57,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -140,7 +141,7 @@ fun ListRow(
     enabled: Boolean = true,
     trailing: String? = null,
 ) {
-    Pressable(onClick, modifier.fillMaxWidth(), shape = Metrics.radius, fill = Colors.surface2, focusScale = 1.02f, enabled = enabled) {
+    Pressable(onClick, modifier.fillMaxWidth().semantics { if (isOn != null) selected = isOn }, shape = Metrics.radius, fill = Colors.surface2, focusScale = 1.02f, enabled = enabled) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (icon != null) Icon(icon, contentDescription = null, Modifier.size(22.dp))
             Column(Modifier.weight(1f)) {
@@ -148,7 +149,7 @@ fun ListRow(
                 if (!detail.isNullOrEmpty()) Text(detail, style = Type.footnote, color = LocalContentColor.current.copy(alpha = 0.7f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (trailing != null) Text(trailing, style = Type.footnote, color = LocalContentColor.current.copy(alpha = 0.7f))
-            if (isOn == true) Icon(Icons.Check, contentDescription = "On", Modifier.size(20.dp))
+            if (isOn == true) Icon(Icons.Check, contentDescription = null, Modifier.size(20.dp))
         }
     }
 }

@@ -159,6 +159,9 @@ private fun ServersStep(isAdding: Boolean, error: String?, probing: String?, onP
         // One the TV knows already is listed even when it isn't on this network.
         val known = saved.servers.filter { s -> found.none { it.id == s.id } }.map { DiscoveredServer(it.id, it.name, it.url, listOf(2)) }
         val rows = known + found
+        // Servers turn up a moment after the screen does: the first takes focus from "Enter Address".
+        val focus = LocalPageFocus.current
+        LaunchedEffect(rows.firstOrNull()?.id) { if (rows.isNotEmpty() && focus.last == "address") focus.reset() }
         rows.forEachIndexed { i, server ->
             val address = server.url.toString()
             ListRow(
@@ -173,7 +176,7 @@ private fun ServersStep(isAdding: Boolean, error: String?, probing: String?, onP
                 Text("Looking for servers on this network…", style = Type.callout, color = Colors.ink2)
             }
         }
-        ListRow("Enter Address", onType, Modifier.pageFocus("address"), detail = "Like 192.168.1.20, or strata.example.com", icon = Icons.Add)
+        ListRow("Enter Address", onType, Modifier.pageFocus("address", first = rows.isEmpty()), detail = "Like 192.168.1.20, or strata.example.com", icon = Icons.Add)
     }
 }
 
