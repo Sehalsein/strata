@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Strata mark, in the app icon's geometry. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="46dp" android:height="50dp" android:viewportWidth="476" android:viewportHeight="516">
+    <group android:translateX="-292" android:translateY="-254">
+        <path android:fillColor="#F7C873" android:strokeColor="#F7C873" android:strokeWidth="16" android:strokeLineJoin="round" android:pathData="M300,262 L552,399 L300,399 Z" />
+        <path android:fillColor="#F39256" android:strokeColor="#F39256" android:strokeWidth="16" android:strokeLineJoin="round" android:pathData="M300,443 L633,443 L760,512 L633,581 L300,581 Z" />
+        <path android:fillColor="#D2603F" android:strokeColor="#D2603F" android:strokeWidth="16" android:strokeLineJoin="round" android:pathData="M300,625 L552,625 L300,762 Z" />
+    </group>
+</vector>
