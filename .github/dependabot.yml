@@ -1,0 +1,26 @@
+version: 2
+
+updates:
+  # Every bun.lock in the repo: the root workspace (apps/*) and the dashboard, which has its own.
+  # These are version updates. As far as we could confirm, GitHub has no Dependabot security
+  # updates for Bun, so a fix arrives with the weekly run, not on the day of an advisory.
+  - package-ecosystem: "bun"
+    directories:
+      - "/"
+      - "/apps/server/web"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    # Majors come one per PR; everything else is grouped below.
+    open-pull-requests-limit: 3
+    groups:
+      # The server and the dashboard have to be on the same version of these. First, because
+      # a dependency goes to the first group it matches.
+      better-auth:
+        patterns:
+          - "better-auth"
+          - "@better-auth/*"
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
