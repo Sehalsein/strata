@@ -70,6 +70,7 @@ import com.sehalsein.strata.tv.ui.components.Spinner
 import com.sehalsein.strata.tv.ui.components.StrataButton
 import com.sehalsein.strata.tv.ui.components.TitleLogo
 import com.sehalsein.strata.tv.ui.components.pageFocus
+import com.sehalsein.strata.tv.ui.components.shownWhole
 import com.sehalsein.strata.tv.ui.rememberLoaded
 import com.sehalsein.strata.tv.ui.theme.Colors
 import com.sehalsein.strata.tv.ui.theme.Metrics
@@ -246,7 +247,7 @@ private fun TitleHero(
     art: String?, logo: String?, title: String, tagline: String?, overview: String, facts: List<String>, certification: String?,
     ratings: ExternalRatings?, rating: Double?, play: PlayOptions, credits: List<Pair<String, String>>, buttons: @Composable RowScope.() -> Unit,
 ) {
-    Box(Modifier.fillMaxWidth().height(430.dp)) {
+    Box(Modifier.fillMaxWidth().height(430.dp).shownWhole()) {
         Backdrop(art, 430.dp)
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = Metrics.gutter, end = Metrics.gutter, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
           Row(verticalAlignment = Alignment.Bottom) {

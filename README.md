@@ -25,6 +25,7 @@ Strata runs from the menu bar, starts at login, sets up ffmpeg and keeps itself 
 | `apps/server` | The server: Bun and Hono on Postgres, with a web dashboard. Ships as `Strata.app` on macOS. | [README](apps/server/README.md) |
 | `apps/server/web` | The web dashboard | [README](apps/server/web/README.md) |
 | `apps/apple` | iPhone, iPad and Apple TV apps, in SwiftUI | [README](apps/apple/README.md) |
+| `apps/android-tv` | Android TV and Google TV app, in Kotlin (first version) | [README](apps/android-tv/README.md) |
 | `apps/landing` | The website, strata.sehalsein.com | |
 | `apps/docs` | The knowledge base, docs.strata.sehalsein.com: setup guides | |
 | `deploy/cloud` | The server as a stateless Docker image | [README](deploy/cloud/README.md) |

@@ -21,7 +21,15 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.toRect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.relocation.BringIntoViewModifierNode
+import androidx.compose.ui.relocation.bringIntoView
+import androidx.compose.ui.unit.toSize
 import kotlinx.coroutines.delay
 
 /**
@@ -106,5 +114,22 @@ fun RescueFocus(page: PageFocus, isUp: Boolean) {
         page.reset()
         delay(200)
         if (!focus.moveFocus(FocusDirection.Enter)) focus.moveFocus(FocusDirection.Next)
+    }
+}
+
+/**
+ * Focus on anything inside scrolls to show all of this, not just that: with Play focused, the
+ * title above it stays on screen.
+ */
+fun Modifier.shownWhole(): Modifier = this then ShownWholeElement
+
+private data object ShownWholeElement : ModifierNodeElement<ShownWholeNode>() {
+    override fun create() = ShownWholeNode()
+    override fun update(node: ShownWholeNode) = Unit
+}
+
+private class ShownWholeNode : Modifier.Node(), BringIntoViewModifierNode {
+    override suspend fun bringIntoView(childCoordinates: LayoutCoordinates, boundsProvider: () -> Rect?) {
+        bringIntoView { requireLayoutCoordinates().size.toSize().toRect() }
     }
 }

@@ -2,6 +2,7 @@ package com.sehalsein.strata.tv
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -34,6 +35,14 @@ class RemoteTest {
         waitFor("a poster") { focused?.startsWith("Film ") == true }
         up()
         waitForFocus("Play Ninth Film")
+        up()
+        waitForFocus("Play")
+        assertOnScreen("Movie · 2008")
+    }
+
+    /** All of it, once the page has stopped scrolling. */
+    private fun Rig.assertOnScreen(text: String) = waitFor("“$text” to be on screen") {
+        compose.onAllNodes(hasText(text)).fetchSemanticsNodes().firstOrNull()?.let { it.positionInRoot.y > 0 } == true
     }
 
     @Test fun `a title's page, and back to the card it was opened from`() = library().run {
@@ -43,6 +52,7 @@ class RemoteTest {
         ok()
         waitForFocus("Resume")
         waitForText("A film about tests.")
+        assertOnScreen("First Film")
         shot("movie")
         right(2)
         waitForFocus("Add to My List")

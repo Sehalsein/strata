@@ -3,10 +3,14 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Keeps the network and processor awake while a film plays. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Finding servers on the home network (_strata._tcp). -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <uses-feature android:name="android.software.leanback" android:required="true" />
+    <!-- The multicast permission would otherwise leave out TVs with only a cable. -->
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <!-- Home servers are plain HTTP on the local network, so cleartext is allowed. Backups are

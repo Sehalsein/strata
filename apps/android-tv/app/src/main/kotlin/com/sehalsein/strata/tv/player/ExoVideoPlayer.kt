@@ -21,6 +21,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistTracker
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.inspector.MetadataRetriever
 import com.sehalsein.strata.core.model.MediaInfo
@@ -37,6 +39,15 @@ import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+
+/** A server that says no (an expired link, a stream that's gone) means it: asking again only delays the engine's fresh link. */
+@OptIn(UnstableApi::class)
+private object NoHopeNoRetry : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val status = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        return if (status != null && status in 400..499 && status != 408 && status != 429) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
 
 /** ExoPlayer, as Strata's engine drives it. Main thread only. */
 @OptIn(UnstableApi::class)
@@ -111,9 +122,9 @@ class ExoVideoPlayer(
             HlsMediaSource.Factory(data).setPlaylistTrackerFactory { dataSources, errors, parsers, cmcd, executor ->
                 // The server pauses its work once it's far enough ahead, and the playlist with it: that isn't a stuck stream.
                 DefaultHlsPlaylistTracker(dataSources, errors, parsers, cmcd, NEVER_STUCK, executor)
-            }.createMediaSource(item.build())
+            }.setLoadErrorHandlingPolicy(NoHopeNoRetry).createMediaSource(item.build())
         } else {
-            ProgressiveMediaSource.Factory(data, extractors).createMediaSource(item.build())
+            ProgressiveMediaSource.Factory(data, extractors).setLoadErrorHandlingPolicy(NoHopeNoRetry).createMediaSource(item.build())
         }
         // Always an explicit start: left alone, a growing playlist starts near its end.
         exo.setMediaSource(media, source.startMs)
@@ -152,7 +163,7 @@ class ExoVideoPlayer(
 
     override suspend fun read(url: String): MediaInfo {
         val item = MediaItem.fromUri(url)
-        val retriever = MetadataRetriever.Builder(context, item).setMediaSourceFactory(ProgressiveMediaSource.Factory(data, DefaultExtractorsFactory())).build()
+        val retriever = MetadataRetriever.Builder(context, item).setMediaSourceFactory(ProgressiveMediaSource.Factory(data, DefaultExtractorsFactory()).setLoadErrorHandlingPolicy(NoHopeNoRetry)).build()
         try {
             return withTimeout(READ_TIMEOUT_MS) {
                 val groups = retriever.retrieveTrackGroups().await()

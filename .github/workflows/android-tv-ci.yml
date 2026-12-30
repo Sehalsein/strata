@@ -1,0 +1,71 @@
+name: Android TV CI
+
+# Only when the Android TV app changes, or the JSON fixtures it shares with the Apple apps.
+# It isn't a required check, so a PR that touches neither just doesn't have it.
+on:
+  pull_request:
+    paths:
+      - "apps/android-tv/**"
+      - "apps/apple/Packages/StrataKit/Tests/StrataKitTests/Fixtures/**"
+      - ".github/workflows/android-tv-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-tv-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Android TV
+    # The image has the Android SDK; Gradle fetches the platform the app builds against.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/android-tv
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Restore Gradle and Robolectric downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.m2/repository/org/robolectric
+          key: android-tv-gradle-${{ hashFiles('apps/android-tv/gradle/**', 'apps/android-tv/**/*.gradle.kts') }}
+          restore-keys: android-tv-gradle-
+
+      - name: Test
+        run: ./gradlew :core:test :app:testDebugUnitTest --continue
+
+      - name: Lint
+        run: ./gradlew :app:lintDebug
+
+      # The release build too, unsigned: shrinking it can break what the debug build has.
+      - name: Build
+        run: ./gradlew :app:assembleDebug :app:assembleRelease
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v7
+        with:
+          name: strata-android-tv
+          path: apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-tv-reports
+          if-no-files-found: ignore
+          path: apps/android-tv/*/build/reports

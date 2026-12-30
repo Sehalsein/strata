@@ -43,6 +43,7 @@ import com.sehalsein.strata.tv.ui.components.RoundButton
 import com.sehalsein.strata.tv.ui.components.StrataButton
 import com.sehalsein.strata.tv.ui.components.TitleLogo
 import com.sehalsein.strata.tv.ui.components.pageFocus
+import com.sehalsein.strata.tv.ui.components.shownWhole
 import com.sehalsein.strata.tv.ui.rememberLoaded
 import com.sehalsein.strata.tv.ui.theme.Colors
 import com.sehalsein.strata.tv.ui.theme.Type
@@ -128,7 +129,7 @@ private fun Hero(cards: List<TitleCard>, listed: Set<String>) {
         services.plays.of(card)?.let { plays[card.key] = it } ?: plays.remove(card.key)
     }
 
-    Box(Modifier.height(HERO_HEIGHT)) {
+    Box(Modifier.height(HERO_HEIGHT).shownWhole()) {
         Crossfade(card.backdropUrl ?: card.posterUrl, animationSpec = tween(700), label = "hero") { Backdrop(it, HERO_HEIGHT) }
         Column(
             Modifier.align(Alignment.BottomStart).padding(start = LocalPageStart.current, bottom = 18.dp).focusRestorer().focusGroup(),
