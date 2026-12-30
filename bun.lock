@@ -14,7 +14,7 @@
       "name": "strata-demo",
       "dependencies": {
         "aws4fetch": "1.0.20",
-        "hono": "^4.13.14",
+        "hono": "^5.0.6",
       },
       "devDependencies": {
         "wrangler": "4.156.0",
@@ -79,7 +79,7 @@
         "@noble/hashes": "2.4.0",
         "better-auth": "1.7.16",
         "drizzle-orm": "^0.45.4",
-        "hono": "^4.13.14",
+        "hono": "^5.0.6",
         "zod": "^4.6.7",
       },
       "devDependencies": {
@@ -614,7 +614,7 @@
 
     "graceful-fs": ["graceful-fs@4.2.11", "", {}, "sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ=="],
 
-    "hono": ["hono@4.13.14", "", {}, "sha512-yhRLQ21U6qa9Hsu2N7Qcbh8tE+WKEcoErjIo56LeSGiGXGp9sA7UpE86Ui9uexb61KakiGwuHMn2QdV7w6i6kQ=="],
+    "hono": ["hono@5.0.6", "", {}, "sha512-1mYlei4WmYX7vg/+hN1Ok4MLmC2U6quQBOG4xBfwVIuAzmfWMckdF8N7oNqRNZrsGLF7iuhMvvxt660gf/C5SQ=="],
 
     "html-escaper": ["html-escaper@3.0.3", "", {}, "sha512-RuMffC89BOWQoY0WKGpIhn5gX3iI54O6nRA0yC124NYVtzjmFWBIiFd8M0x+ZdX0P9R4lADg1mgP8C7PxGOWuQ=="],
 
