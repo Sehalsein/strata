@@ -435,6 +435,13 @@ Either way a copy's key follows the tables it belongs to (`storageKey` in
 still, and `people/<person>/images/<image>/…` for a person's. Each copy's key is kept in
 `image_files.storage_key`, so copies made under an older layout are still found.
 
+Profile pictures (`src/avatars`) are in the same bucket, put there by hand:
+`avatars/original/<id>.png` as drawn (kept, never served) and `avatars/512/<id>.webp`, what
+`/api/avatars/<id>.webp` serves. A home server fetches each from the cloud the first time
+it's shown and keeps it in `images/`. They aren't in this repository. To add one, put both
+files in the bucket (`wrangler r2 object put strata/avatars/… --remote`), then list it in
+`catalog.ts`; a new look gets a new id, as clients keep a picture for good.
+
 Uploads (PNG, JPEG, WebP, up to 25 MB) are only ever kept on the server, so they need one
 of these.
 

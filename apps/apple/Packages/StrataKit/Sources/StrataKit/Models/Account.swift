@@ -98,7 +98,7 @@ public struct Me: Codable, Sendable, Hashable {
         /// Display name.
         public var name: String
         public var email: String?
-        /// The profile picture's path on the server (`/api/avatars/<id>.png`); nil for none.
+        /// The profile picture's path on the server (`/api/avatars/<id>.webp`); nil for none.
         public var image: String?
         /// Runs the server (the account made at setup), signed in with a password.
         public var isServerAdmin: Bool
@@ -302,7 +302,7 @@ public struct Avatar: Codable, Sendable, Hashable, Identifiable {
     public var name: String
     /// `#rrggbb`, the picture's background: a placeholder colour while it loads.
     public var background: String
-    /// Path on the server (`/api/avatars/<id>.png`): what a profile's `image` holds.
+    /// Path on the server (`/api/avatars/<id>.webp`): what a profile's `image` holds.
     public var url: String
 
     public init(id: String, name: String, background: String, url: String) {

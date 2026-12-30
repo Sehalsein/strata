@@ -13,7 +13,7 @@ const MAC_DOWNLOAD = "https://github.com/Sehalsein/strata/releases/download/serv
 const LINUX_INSTALL = "https://github.com/Sehalsein/strata/blob/main/apps/server/README.md#install";
 /** The apps for iPhone, iPad and Apple TV. */
 const APP_STORE_URL = "https://apps.apple.com/us/app/strata-tv/id6804102192";
-/** Some of the server's own profile pictures (this site passes /api through to it). */
+/** Little characters drawn for Strata (public/avatars). */
 const AVATARS = ["fox", "panda", "robot", "owl", "dino", "penguin"];
 
 /**
@@ -100,7 +100,7 @@ function Hero() {
         <div className="animate-in fade-in fill-mode-both mt-8 flex items-center gap-3 text-sm text-white/50 delay-[260ms] duration-500 ease-out">
           <div className="flex -space-x-2">
             {AVATARS.slice(0, 4).map((a) => (
-              <img key={a} src={`/api/avatars/${a}.png`} alt="" className="size-8 rounded-full ring-2 ring-[#07080a]" />
+              <img key={a} src={`/avatars/${a}.png`} alt="" className="size-8 rounded-full ring-2 ring-[#07080a]" />
             ))}
           </div>
           Free and open source. A profile for everyone at home.
@@ -190,7 +190,7 @@ function Devices() {
       </div>
       {/* A profile, picked. */}
       <div className="glass absolute -top-5 left-6 hidden items-center gap-2 rounded-full py-1.5 pr-3.5 pl-1.5 text-xs text-white/90 sm:flex">
-        <img src="/api/avatars/fox.png" alt="" className="size-6 rounded-full" />
+        <img src="/avatars/fox.png" alt="" className="size-6 rounded-full" />
         Watching as Maya
       </div>
     </div>

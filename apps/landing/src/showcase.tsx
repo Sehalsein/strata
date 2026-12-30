@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { Reveal, stagger } from "./sections";
 import { GlassMark, Glow, Heading } from "./ui";
 
-/** Some of the server's own profile pictures (this site passes /api through to it). */
+/** Little characters drawn for Strata (public/avatars). */
 const AVATARS = [
   { id: "fox", name: "Maya" },
   { id: "panda", name: "Sam" },
@@ -173,7 +173,7 @@ function ProfilesVisual() {
         {AVATARS.map((a, i) => (
           <div key={a.id} className="flex flex-col items-center gap-2">
             <img
-              src={`/api/avatars/${a.id}.png`}
+              src={`/avatars/${a.id}.png`}
               alt=""
               className={cn("size-14 rounded-2xl transition-[translate] duration-300 ease-out group-hover:-translate-y-1 group-hover:delay-(--d) sm:size-[4.5rem]", i === 0 && "ring-2 ring-white ring-offset-2 ring-offset-[#14161b]")}
               style={{ ["--d" as string]: `${stagger(i, 50)}ms` }}
@@ -192,7 +192,7 @@ function KidsVisual() {
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between text-[11px]">
         <span className="flex items-center gap-1.5 text-white/70">
-          <img src="/api/avatars/dino.png" alt="" className="size-5 rounded-md" /> Kai
+          <img src="/avatars/dino.png" alt="" className="size-5 rounded-md" /> Kai
         </span>
         <span className="glass-thin rounded-full px-2 py-0.5 font-medium text-white">Up to 7+</span>
       </div>
